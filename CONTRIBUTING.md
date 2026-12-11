@@ -51,6 +51,8 @@ dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- terrai
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- correctness-check
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- reliability-check
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- building-api-check
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- stac-building-check
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- cityjson-feature-api-check
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-loading-check
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- context-state-check
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- lod2-atom-check

@@ -27,6 +27,7 @@ A service lets RhinoSpatial request data for the selected area. A provider's cat
 - **WMS or WMTS:** maps and imagery. WMTS support is in development.
 - **WCS:** raster data, often elevation.
 - **ATOM:** a list of downloadable data tiles. Building feeds are supported in 0.4.0; terrain feeds are added in development.
+- **STAC:** a spatial catalogue of downloadable files. Development builds select supported building files for the study area through `Load LoD2 Buildings`. Some building APIs, including 3DBAG, also have a supported CityJSONFeature adapter.
 
 Use the service or capabilities URL supplied by the provider. The address of its ordinary web map or information page may not be a data endpoint.
 

@@ -180,7 +180,50 @@ aligns XY and shares the placement baseline; it does not make different height
 systems equivalent.
 
 The reader follows advertised CityJSON, CityGML and CityJSON-sequence delivery,
-with bounded requests and required-page checks. The current 3DBAG API uses a
-custom wrapper and needs a separate adapter. An HTML file directory also needs
+with bounded requests and required-page checks. The 3DBAG API uses a
+custom wrapper supported by the additional adapter described below. An HTML file directory also needs
 a published spatial index or grid before automatic tile selection can be added.
 Manual building files, folders and ZIP imports remain available.
+
+
+## Spatial building downloads
+
+These routes require the development build. Keep the existing LoD2 component and
+shared context; the source URL determines the delivery protocol.
+
+| Source | `LoD2 Source` | `Layer` | Suggested study |
+| --- | --- | --- | --- |
+| Niedersachsen STAC | `https://lod.stac.lgln.niedersachsen.de/` | `lod2` | Hannover, around longitude 9.7355 / latitude 52.3705; project CRS EPSG:25832 |
+| Niedersachsen collection | `https://lod.stac.lgln.niedersachsen.de/collections/lod2` | Empty | Same study; the collection URL removes ambiguity |
+| 3DBAG | `https://api.3dbag.nl/` | Empty or `pand` | Delft; project CRS EPSG:28992, native bounds `85000,446000,85030,446030` |
+
+No account or API key was required for these tested public requests. Draw a small
+area inside coverage, connect the shared context and recompute. STAC selects the
+intersecting file assets; 3DBAG returns building records for the requested area.
+`Status` reports selection, page/file reuse and conversion. Files may extend beyond
+the area, and a small study still downloads a whole intersecting tile.
+
+The Niedersachsen probe selected `LoD2_32_550_5802_1_ni`, downloaded its 49,838,412-byte
+CityGML file and read its declared AdV UTM32/height reference. Core filtering returned
+13 buildings / 696 surfaces. A repeated request reused the validated file.
+
+The small 3DBAG probe returned six building/part sets / 148 surfaces. A 600 m-wide
+study (`85000,446000,85600,446600`) followed two pages and returned 154 sets / 10,055
+surfaces; its repeat reused both pages. These are source-reader counts. Rhino
+applies additional surface filtering and duplicate removal, so Brep counts differ.
+
+```bash
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release -- building-delivery   stac https://lod.stac.lgln.niedersachsen.de/ EPSG:4326 9.735,52.370,9.736,52.371 lod2
+
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release -- building-delivery   wrapped https://api.3dbag.nl/ EPSG:7415 85000,446000,85600,446600 pand
+```
+
+Native Rhino SDK backend checks produced 295 valid Breps for the Hannover area
+and 15 for the small 3DBAG area after filtering and duplicate removal. These used
+isolated development assemblies; the [validation record](VALIDATION.md#stac-and-wrapped-cityjson-delivery--2026-12-11)
+states the remaining interactive and installed-package checks.
+
+Both loaders keep declared source heights. Check the height reference when
+combining buildings and terrain. Unsupported assets or incomplete required pages
+return errors. The [delivery reference](../docs/technical/SOURCE_COMPATIBILITY.md#spatial-catalogues-and-cityjsonfeature-apis)
+explains budgets, supported catalogue patterns and the current 3DBAG count profile.

@@ -362,10 +362,10 @@ rejection, textured baking in feet and synthetic Google preview conversion.
 
 The NRW root now loads buildings directly in development; the [copyable workflow](../examples/COMPATIBILITY_WORKFLOWS.md#load-buildings-from-an-api)
 records area, collection and results. The generic reader follows advertised 3D
-representations. [3DBAG](https://docs.3dbag.nl/en/delivery/webservices/) remains an
-adapter candidate: its current custom response and coordinate conventions are
-not supported by this reader. Downloaded supported CityJSON remains a separate
-file-import route.
+representations. [3DBAG](https://docs.3dbag.nl/en/delivery/webservices/) uses the
+additional wrapped CityJSONFeature adapter in development. Its native bbox,
+per-page transforms and 0.1 count convention are handled separately from ordinary
+GeoJSON vector data. Downloaded CityJSON remains a separate file-import route.
 
 `building-api-check` has 26 deterministic cases; `osm-loading-check` adds seven
 category/cache/geometry cases. Both run in macOS and Windows CI. Native macOS
@@ -381,6 +381,18 @@ The [provider comparison](technical/BUILDING_DOWNLOAD_PROVIDERS.md) records boun
 metadata probes and integration priorities for Niedersachsen STAC, 3DBAG,
 Bavaria Metalink, Swiss federal STAC and Finland's processing service. Their URLs
 are saved in the source catalogue with explicit unsupported/candidate labels.
-Niedersachsen is the strongest next download integration; a compatible CityGML
-asset and recognized AdV reference were verified, but automatic STAC loading and
-a full-tile Rhino import remain unimplemented.
+Niedersachsen STAC selection and the 3DBAG wrapper adapter are implemented in
+development. Full-tile CityGML reading, bounded wrapped API loading and reuse were
+verified. The [worked examples](../examples/COMPATIBILITY_WORKFLOWS.md#spatial-building-downloads)
+record exact inputs, Core counts and the component validation scope.
+
+
+### Spatial building delivery validation
+
+`stac-building-check` adds 17 deterministic checks for discovery, area filtering,
+pages, totals, asset choice, competing coverage, malformed metadata, cancellation,
+validated file reuse, byte budgets and retry after a required-file failure.
+`cityjson-feature-api-check` adds 13 checks for native requests, per-page decoding,
+projected placement with unchanged Z, malformed/incomplete data, cache reuse and
+the 3DBAG count/empty-page profile. Both run in macOS and Windows CI, alongside
+the fourteen existing suites. The public package remains 0.4.0.

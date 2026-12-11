@@ -58,6 +58,12 @@ jobs:
       - name: Check correctness regressions
         run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- correctness-check
 
+      - name: Check STAC building downloads
+        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- stac-building-check
+
+      - name: Check wrapped CityJSON APIs
+        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- cityjson-feature-api-check
+
       - name: Check building API downloads
         run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- building-api-check
 

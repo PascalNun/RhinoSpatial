@@ -7,15 +7,16 @@ to intersecting files; a processing service prepares a download as a job.
 
 This review checked official documentation and bounded public metadata requests
 on 2026-12-11. It distinguishes available data from implemented import support.
-No national dataset or large building archive was downloaded for the review.
+The original review read metadata only. Subsequent implementation checks loaded
+one Niedersachsen CityGML tile and bounded 3DBAG selections; results are linked below.
 
 ## Recommended integration order
 
 | Source | Delivery and evidence | Current support and next work |
 | --- | --- | --- |
 | [NRW](https://ogc-api.nrw.de/3dg/v1) | Area-filtered CityJSON/CityGML API; live geometry and native Rhino loading verified | Implemented in development. Keep it as a regression source for the shared building API reader. |
-| [Niedersachsen](https://lod.stac.lgln.niedersachsen.de/) | STAC catalogue with `lod1`/`lod2` collections, item coverage and CityGML assets; bounded search and asset prefix verified | Best next addition: implement shared STAC asset selection and validated downloads through the existing LoD2 input. Its tested AdV UTM32/height identifier is already recognized. |
-| [3DBAG, Netherlands](https://docs.3dbag.nl/en/delivery/webservices/) | Building-by-ID and bounding-box API returning wrapped CityJSONFeature content | Add a focused adapter for its response wrapper, native bbox/CRS and paging. The current generic reader does not accept it. |
+| [Niedersachsen](https://lod.stac.lgln.niedersachsen.de/) | STAC catalogue with `lod1`/`lod2` collections, item coverage and CityGML assets; bounded search and asset prefix verified | Implemented in development through shared STAC asset selection and validated downloads. Full-tile Core import and area filtering verified; the AdV UTM32/height identifier is recognized. |
+| [3DBAG, Netherlands](https://docs.3dbag.nl/en/delivery/webservices/) | Building-by-ID and bounding-box API returning wrapped CityJSONFeature content | Implemented in development through the wrapped CityJSONFeature adapter, with native bbox/CRS, per-page decoding and the 0.1 count profile. Bounded live loading and page reuse verified. |
 | [Bavaria](https://geodaten.bayern.de/opengeodata/OpenDataDetail.html?pn=lod2) | Official CityGML downloads, documented 2 km grid and Metalink catalogues | Follow-up for indexed file selection. Reuse download/read infrastructure; do not automate the website's drawing interface or infer an undocumented grid. |
 | [Switzerland](https://www.geo.admin.ch/en/rest-interface-stac-api/) | STAC supports bbox searches. Inspected swissBUILDINGS3D 2.0/3.0 Beta assets were DXF, DWG and FileGDB in EPSG:2056 | Useful second STAC catalogue for discovery tests. It is not currently a compatible LoD2 import source: inspected formats and the Swiss CRS require additional support. |
 | [Finland](https://www.maanmittauslaitos.fi/en/maps-and-spatial-data/datasets-and-interfaces/product-descriptions/buildings-3d) | NLS lists CityGML buildings through its OGC API Processes file service | Later: job submission/polling, user-supplied API-key handling and explicit EPSG:3067/height-reference support. This is a different delivery protocol from the NRW API. |
@@ -26,8 +27,8 @@ collection does not by itself establish access to 3D building surfaces.
 
 ## Saved metadata probes
 
-These requests inspect selection and delivery metadata. They are **not** ready
-LoD2 component inputs unless explicitly marked supported above.
+These requests inspect selection and delivery metadata. Use the supported source
+roots/collection URLs in the worked example for the LoD2 component.
 
 ### Niedersachsen: one intersecting CityGML tile
 
@@ -44,10 +45,11 @@ https://lod2.s3.eu-de.cloud-object-storage.appdomain.cloud/LoD2_32_550_5802_1_ni
 
 A 64 KiB range request returned HTTP 206 and declared
 `urn:adv:crs:ETRS89_UTM32*DE_DHHN2016_NH`. The full file is 49,838,412 bytes;
-only its prefix was read. A small study can therefore still require a substantial
-whole tile. STAC support must enforce file and expanded-data limits, select the
-appropriate asset and preserve source heights. No full-tile Rhino import is
-claimed for this probe.
+the initial review read only its prefix. The implementation check subsequently
+downloaded, validated and filtered that whole tile. A small study can therefore
+still require a substantial file. STAC support must enforce file and expanded-data limits, select the
+appropriate asset and preserve source heights. Source-reader results and component checks are recorded in the
+[worked example](../../examples/COMPATIBILITY_WORKFLOWS.md#spatial-building-downloads).
 
 ### Switzerland: formats matter as well as catalogue support
 
@@ -69,8 +71,8 @@ asset discovery must inspect the actual format rather than choose by provider.
 
 ## Shared acceptance criteria
 
-Start with STAC across the existing building source workflow, then the 3DBAG
-adapter. Follow advertised search, paging and asset links; select only intersecting
+STAC selection and the 3DBAG wrapper adapter now share the existing building
+workflow. Extend them through documented delivery/format patterns. Follow advertised search, paging and asset links; select only intersecting
 coverage and supported representations. Resolve revisions and duplicate coverage
 before downloading. Validate coordinates, bytes, archive contents and required
 files before cache publication. A failed required tile must remain visible.

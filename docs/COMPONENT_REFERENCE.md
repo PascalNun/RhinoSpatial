@@ -340,6 +340,7 @@ One `LoD2 Source` input accepts:
 - a LoD2 WFS service URL
 - an ATOM download-service URL with selectable CityGML tiles; development also accepts supported CityJSON tiles
 - an OGC API root or collection advertising CityJSON, CityGML or CityJSON sequences (development)
+- a spatially searchable STAC collection with supported building assets, or a supported wrapped CityJSONFeature API such as 3DBAG (development)
 - a direct supported building-file or ZIP/GMZ download URL (development)
 - local CityGML/GML/XML
 - local CityJSON
@@ -385,6 +386,29 @@ height references before comparing with terrain. The [compatibility reference](t
 contains exact formats and budgets; the [worked example](../examples/COMPATIBILITY_WORKFLOWS.md#load-buildings-from-an-api)
 records NRW inputs. Arbitrary HTML directories and custom API wrappers are not
 automatically supported.
+
+### Spatial catalogues and wrapped building APIs (development)
+
+STAC collections list files with geographic coverage. Connect an API root or
+collection URL: the component requests items for the shared area, selects a
+supported CityGML/CityJSON representation and reuses validated file downloads.
+For several collections, enter the ID in `Layer`; for Niedersachsen's API root,
+use `lod2`. A collection URL can select it directly.
+
+The 3DBAG adapter follows the same component workflow. Its wrapper contains a
+CityJSON header and feature records with a native projected bbox. The adapter
+transforms the request and decoded XY into the appropriate coordinate systems,
+follows required pages and retains source heights. Ordinary GeoJSON remains a
+vector source. The adapter recognizes the 3DBAG 0.1 count convention separately
+from ordinary feature totals.
+
+STAC requires advertised GET collection-items links, item bboxes and unambiguous
+supported assets. Static catalogues without a spatial items endpoint, POST-only
+paging, competing revisions and unsupported CAD/GDB assets return explicit errors.
+A tiny study can still require a whole file tile. Downloads are limited to 32 files
+and 512 MiB total, with bounded metadata and time limits. No height-datum conversion
+is performed. See the [copyable examples](../examples/COMPATIBILITY_WORKFLOWS.md#spatial-building-downloads)
+and [delivery reference](technical/SOURCE_COMPATIBILITY.md#spatial-catalogues-and-cityjsonfeature-apis).
 
 ### Automatic ATOM downloads
 

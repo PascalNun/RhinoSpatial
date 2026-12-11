@@ -329,13 +329,7 @@ namespace RhinoSpatial
             }
 
             var sourcePoints = features
-                .SelectMany(feature => feature.CenterLine.Points)
-                .ToList();
-
-            if (sourcePoints.Count == 0)
-            {
-                return 0.0;
-            }
+                .SelectMany(feature => feature.CenterLine.Points);
 
             return RhinoSpatialContextTools.ResolveAveragePlacedElevation(spatialContext, sourcePoints);
         }
@@ -351,13 +345,7 @@ namespace RhinoSpatial
 
             var sourcePoints = waterAreas
                 .SelectMany(area => area.OuterRings)
-                .SelectMany(ring => ring.Points)
-                .ToList();
-
-            if (sourcePoints.Count == 0)
-            {
-                return 0.0;
-            }
+                .SelectMany(ring => ring.Points);
 
             return RhinoSpatialContextTools.ResolveAveragePlacedElevation(spatialContext, sourcePoints);
         }

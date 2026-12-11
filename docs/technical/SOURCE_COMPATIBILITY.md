@@ -98,14 +98,55 @@ needs a documented spatial index or grid; arbitrary filenames do not establish
 coverage. Keep this route for official files and providers without a supported
 area-filtered API.
 
-### Other providers
+## Spatial catalogues and CityJSONFeature APIs
 
-The [3DBAG web-service documentation](https://docs.3dbag.nl/en/delivery/webservices/)
-describes a beta API with different response conventions. Its current collection
-metadata advertises GeoJSON while its building responses wrap CityJSONFeature
-content and use a native projected bounding box. It remains a follow-up adapter
-candidate, rather than a second verified live provider for this implementation.
-Generic CityGML and CityJSON-sequence delivery is covered by controlled tests.
+Development extends the existing building input with two shared delivery paths.
+Neither depends on a provider hostname allowlist.
+
+**STAC APIs** follow advertised collection and GET items links. Item requests use
+the shared WGS84 area; next pages retain that area. The client validates item
+coverage, IDs, totals and asset selection before downloading. It prefers an
+unambiguous advertised CityJSON representation, otherwise CityGML, and ignores
+thumbnail/metadata assets. Unsupported or equally ranked alternatives, conflicting
+item revisions and competing items with identical coverage fail explicitly.
+
+Selection allows 16 metadata documents, 128 collections, 64 item pages and 4,096
+items, bounded to 4 MiB per metadata response and 32 MiB per traversal phase.
+Downloads allow 32 files and 512 MiB total, including cached-file sizes. The
+remaining byte budget applies during transfer. Completed payloads use the existing
+checksum-validated persistent cache and file readers; a failed required file does
+not produce an aggregate partial result. Discovery allows two minutes and the
+file batch five minutes within the existing per-file deadline. Static catalogues
+without spatial GET items and POST-only paging remain unsupported.
+
+**Wrapped CityJSONFeature APIs** use an advertised supported 3D/compound storage
+CRS as a discovery hint, then require an actual CityJSON header/feature wrapper.
+The request bbox is transformed into the advertised native CRS. Each page is
+decoded with its own transform and indices; XY is placed into the project CRS,
+while Z and the source reference remain unchanged. The shared CityJSON reader
+continues to choose detail per object. A 2D GeoJSON response is not converted into
+building geometry.
+
+The current 3DBAG 0.1 service counts CityObject rows in `numberMatched`, while
+returning top-level CityJSONFeature records. An intermediate page can contain no
+records and an empty header. This compatibility profile is identified by its
+API/collection version metadata and EPSG:7415 storage reference. It follows all
+next links, including empty intermediate pages, and checks unique CityObject IDs
+against the total. Ordinary wrapped services retain feature-record total checks.
+The behavior was checked against the [provider implementation](https://github.com/3DBAG/3dbag-api/blob/master/app/loading.py)
+and live responses; it is not a general relaxation of paging completeness.
+
+Wrapped requests allow 16 MiB per page, 64 MiB total, 64 pages, 100,000 building/part
+sets and four million output coordinates, with 30-second requests and a two-minute
+operation. Validated decoded pages are reused for five minutes in a 64-entry,
+128 MiB weighted memory cache. Failed or incomplete aggregates are not stored as
+complete studies; valid earlier pages can support a retry. Source heights are
+retained without vertical-datum conversion.
+
+Live Core and Rhino evidence and the remaining cross-provider scope are recorded
+in the [examples](../../examples/COMPATIBILITY_WORKFLOWS.md#spatial-building-downloads)
+and [validation checklist](../../examples/VALIDATION.md). Further provider work
+remains in the [provider comparison](BUILDING_DOWNLOAD_PROVIDERS.md).
 
 ## Validation
 

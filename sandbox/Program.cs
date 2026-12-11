@@ -9,6 +9,9 @@ namespace RhinoSpatial.Sandbox
     {
         static async Task Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "stac-building-check") { await BuildingDeliveryChecks.RunStacAsync(); return; }
+            if (args.Length > 0 && args[0] == "cityjson-feature-api-check") { await BuildingDeliveryChecks.RunWrappedAsync(); return; }
+            if (args.Length > 0 && args[0] == "building-delivery") { try { await BuildingDeliveryChecks.ProbeAsync(args); } catch (Exception ex) { Console.Error.WriteLine(ex.Message); Environment.ExitCode=1; } return; }
             if (args.Length > 0 && args[0] == "building-api") { try { await BuildingApiChecks.ProbeAsync(args); } catch (Exception ex) { Console.Error.WriteLine(ex.Message); Environment.ExitCode=1; } return; }
             if (args.Length > 0 && args[0] == "osm-probe") { try { await OsmLoadingChecks.ProbeAsync(args); } catch (Exception ex) { Console.Error.WriteLine(ex.Message); Environment.ExitCode=1; } return; }
             if (args.Length > 0 && args[0] == "osm-loading-check") { await OsmLoadingChecks.RunAsync(); return; }

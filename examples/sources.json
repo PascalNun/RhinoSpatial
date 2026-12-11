@@ -1245,13 +1245,15 @@
       "type": "Building API candidate",
       "purpose": "Track a custom CityJSON API delivery convention",
       "url": "https://api.3dbag.nl/",
-      "availability": "Not supported by the generic building API reader",
+      "availability": "Development build from main; not included in public 0.4.0",
       "last_verified": "2026-12-11",
       "notes": [
-        "Current collection metadata advertises GeoJSON, with CityJSONFeature content wrapped in a custom response and a native projected bounding box.",
-        "Requires a separate adapter; use supported downloaded CityJSON files for the current import workflow.",
-        "Provider documentation: https://docs.3dbag.nl/en/delivery/webservices/"
-      ]
+        "Load LoD2 Buildings source https://api.3dbag.nl/; Layer empty or pand. Example project CRS EPSG:28992.",
+        "Native EPSG:7415 bbox 85000,446000,85030,446030 returned six building/part sets / 148 surfaces; bbox 85000,446000,85600,446600 followed two pages / 154 sets / 10055 surfaces. Repeats reused decoded pages.",
+        "Wrapped CityJSONFeature adapter uses per-page headers, declared native bbox and the 3DBAG 0.1 CityObject-count profile, including empty intermediate pages.",
+        "No account/key required for tested public requests. Source heights retained; no vertical-datum conversion."
+      ],
+      "example_guide": "COMPATIBILITY_WORKFLOWS.md"
     },
     {
       "id": "lod2-ni-stac-candidate",
@@ -1259,13 +1261,14 @@
       "purpose": "Priority for shared spatial asset discovery",
       "url": "https://lod.stac.lgln.niedersachsen.de/",
       "notes": [
-        "Not implemented as a LoD2 source URL; metadata selection verified without credentials.",
-        "Probe: https://lod.stac.lgln.niedersachsen.de/search?collections=lod2&bbox=9.735,52.370,9.736,52.371&limit=1",
-        "Item LoD2_32_550_5802_1_ni advertises CityGML and 3D Shapefile assets. Only CityGML matches the existing building reader.",
-        "CityGML prefix declares urn:adv:crs:ETRS89_UTM32*DE_DHHN2016_NH; file size 49838412 bytes. Read only a 64 KiB range, no full import."
+        "Connect the STAC root to Load LoD2 Buildings with Layer lod2, or use /collections/lod2 with Layer empty.",
+        "Hannover WGS84 bounds 9.735,52.370,9.736,52.371 selected one 49838412-byte CityGML tile, parsed 13 buildings / 696 surfaces in Core and reused the validated file.",
+        "Native component geometry is filtered further; source heights retain the declared AdV UTM32/DHHN2016 reference without vertical-datum conversion.",
+        "Shared STAC API selection uses advertised GET items links, item bboxes and unambiguous supported assets, with required-page and download limits."
       ],
-      "availability": "Research candidate; automatic loading not implemented",
-      "last_verified": "2026-12-11"
+      "availability": "Development build from main; not included in public 0.4.0",
+      "last_verified": "2026-12-11",
+      "example_guide": "COMPATIBILITY_WORKFLOWS.md"
     },
     {
       "id": "lod2-bavaria-metalink-candidate",

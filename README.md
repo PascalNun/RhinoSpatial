@@ -56,7 +56,7 @@ Try imagery with parcels for a site plan, terrain with buildings for a context m
 | Maps and orthophotos | `Load WMS` | WMS; development also adds WMTS tile services |
 | Georeferenced project imagery | `Load GeoTIFF` | Local GeoTIFF; development also adds world-file imagery and remote COG windows |
 | Ground and elevation | `Load Terrain` | WCS, local DEMs, ASCII Grid and regular XYZ/CSV grids; development also adds ATOM and COG elevation sources |
-| 3D building and roof geometry | `Load LoD2 Buildings` | WFS, supported ATOM services, CityGML, CityJSON, folders and archives; supported 3D APIs in development |
+| 3D building and roof geometry | `Load LoD2 Buildings` | WFS, supported ATOM services, CityGML, CityJSON, folders and archives; supported 3D APIs and STAC downloads in development |
 | Quick urban and landscape context | `Load OSM` | OpenStreetMap buildings, roads, water, green areas and rail |
 | Photogrammetric visual comparison | `3D Tiles Viewer (Google)` | Temporary Google 3D reference using your own API key |
 

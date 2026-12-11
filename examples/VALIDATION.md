@@ -2,7 +2,7 @@
 
 This is the maintainer checklist for a release. For ordinary use, start with the
 [visual workflow](../docs/SHOWCASE.md) or [project-data guide](../docs/WORKING_WITH_PROJECT_DATA.md).
-The development work is merged into `main`; all fourteen automated suites pass locally
+The development work is merged into `main`; all sixteen automated suites pass locally
 and run in CI on macOS and Windows. Unchecked native items below remain pending and are not implied
 by a successful console or CI run. The public package remains 0.4.0.
 
@@ -63,6 +63,33 @@ These results validate the targeted changes, not dense-area speed or public
 Overpass availability. Large-relation handling and bounded geometry unions remain
 planned. Loading-stage callbacks are asynchronous and guarded against obsolete
 solves; broader visual progress/cancellation cases remain on the host checklist.
+
+## STAC and wrapped CityJSON delivery — 2026-12-11
+
+The Release build completes with zero warnings/errors and all sixteen automated
+suites pass locally. `stac-building-check` adds 17 cases and
+`cityjson-feature-api-check` adds 13, including the 3DBAG CityObject-count and
+empty-intermediate-page profile. Both suites run in macOS and Windows CI.
+Component GUIDs and ordered input/output names remain unchanged.
+
+| Live source-reader check | Observed result |
+| --- | --- |
+| Niedersachsen root + `lod2`, Hannover WGS84 bounds `9.735,52.370,9.736,52.371` | One 49,838,412-byte CityGML tile, 13 buildings / 696 surfaces; repeat reused the checksum-validated file |
+| 3DBAG, native EPSG:7415 bounds `85000,446000,85030,446030` | Six building/part sets / 148 surfaces; repeat reused its page |
+| 3DBAG, native bounds `85000,446000,85600,446600` | Two pages, 154 building/part sets / 10,055 surfaces; repeat reused both pages |
+
+Additional native Rhino 8.16 / arm64 .NET 7 SDK checks invoked the LoD2 component's
+source/conversion backend using isolated development assemblies. The Hannover
+area in EPSG:25832 produced 295 valid Breps after surface filtering and duplicate
+removal. The small 3DBAG area in EPSG:28992 produced 15 valid Breps. Only temporary
+owned Grasshopper documents were created and removed; no geometry was baked and
+existing model objects were retained.
+
+These SDK checks do not replace normal Grasshopper task-solver, saved-definition,
+installed-package or native Windows acceptance. The existing installed test build
+was left in place. The recorded counts come from direct backend invocation.
+Complete multi-layer alignment and vertical-reference comparisons remain separate
+checks.
 
 ## Recorded runtime check — 2026-11-02
 

@@ -49,8 +49,16 @@ public sealed class SourceDownloadCache
             "RhinoSpatial", kind == AtomDownloadKind.Buildings ? "Lod2AtomCache" : kind == AtomDownloadKind.Terrain ? "TerrainAtomCache" : "VectorDownloadCache");
     }
 
-    public async Task<Lod2AtomCachedTile> DownloadAsync(Lod2AtomLink tile, Action<string>? progress = null, CancellationToken cancellationToken = default)
+    public Task<Lod2AtomCachedTile> DownloadAsync(Lod2AtomLink tile, Action<string>? progress = null, CancellationToken cancellationToken = default) =>
+        DownloadCoreAsync(tile, progress, cancellationToken, null);
+
+    public Task<Lod2AtomCachedTile> DownloadWithinBudgetAsync(Lod2AtomLink tile, long maximumBytes, Action<string>? progress = null, CancellationToken cancellationToken = default) =>
+        DownloadCoreAsync(tile, progress, cancellationToken, maximumBytes);
+
+    private async Task<Lod2AtomCachedTile> DownloadCoreAsync(Lod2AtomLink tile, Action<string>? progress, CancellationToken cancellationToken, long? maximumBytes)
     {
+        var maximum = Math.Min(_kind == AtomDownloadKind.Vector ? 128L * 1024 * 1024 : 512L * 1024 * 1024, maximumBytes ?? long.MaxValue);
+        if (maximum <= 0) throw new ServiceLimitException("The source download byte budget is exhausted.");
         Directory.CreateDirectory(_directory);
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(tile.Url.AbsoluteUri + "\n" + tile.Revision)));
         var stem = Path.Combine(_directory, key);
@@ -62,10 +70,12 @@ public sealed class SourceDownloadCache
             await using var cacheLock = await LockAsync(stem + ".lock", timeout.Token).ConfigureAwait(false);
             foreach (var suffix in Extensions)
                 if (await ValidCacheAsync(stem + suffix, tile.Revision, timeout.Token).ConfigureAwait(false))
+                {
+                    if (new FileInfo(stem + suffix).Length > maximum) throw new ServiceLimitException("The cached source file exceeds the remaining download budget.");
                     return new Lod2AtomCachedTile(tile, stem + suffix, true);
+                }
             using var response = await _http.GetAsync(tile.Url, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
-            var maximum = _kind == AtomDownloadKind.Vector ? 128L * 1024 * 1024 : 512L * 1024 * 1024;
             var expected = response.Content.Headers.ContentLength;
             if (expected > maximum) throw new InvalidDataException("Download exceeds the supported payload size limit.");
             await using (var input = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false))

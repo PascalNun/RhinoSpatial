@@ -13,7 +13,7 @@ The compatibility work below is merged into `main` for the next release:
 | Area | What improves |
 | --- | --- |
 | Services and downloads | Feature paging, API collection discovery, direct vector/building downloads, terrain ATOM and source metadata |
-| Building APIs and OSM | Area-filtered 3D building downloads, reusable category requests and clearer partial-result diagnostics |
+| Building APIs and OSM | Area-filtered 3D APIs, STAC file selection, wrapped CityJSONFeature delivery, reusable category requests and clearer partial-result diagnostics |
 | Building and image formats | CityJSON detail selection, sequences and templates; affine/world-file imagery; WMTS map services |
 | Remote rasters and local vectors | COG image/elevation windows and read-only GeoPackage feature layers |
 
@@ -112,9 +112,9 @@ CityGML or CityJSON sequences. The [building delivery reference](technical/SOURC
 records NRW loading checks, shared limits and remaining provider differences.
 Indexed directories and custom APIs remain follow-ups; manual file/folder imports
 remain useful for equivalent official datasets. The [provider review](technical/BUILDING_DOWNLOAD_PROVIDERS.md)
-prioritizes shared STAC asset selection, verified against Niedersachsen metadata,
-then a 3DBAG response adapter. Other catalogue protocols and asset formats remain
-separate compatibility work.
+records implemented STAC asset selection and the 3DBAG response adapter, with live
+source checks. Other catalogue protocols and asset formats remain separate
+compatibility work.
 
 ### Useful outputs
 

@@ -23,6 +23,8 @@ namespace RhinoSpatial
         private readonly WfsClient _wfsClient = new();
         private readonly Lod2AtomClient _atomClient = new();
         private readonly BuildingApiClient _buildingApi = new();
+        private readonly StacBuildingClient _stac = new();
+        private readonly CityJsonFeatureApiClient _cityJsonFeatures = new();
 
         public class SolveResults
         {
@@ -108,8 +110,8 @@ namespace RhinoSpatial
 
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
-            pManager.AddTextParameter("LoD2 Source", "LoD2 Source", "LoD2 WFS, building OGC API or ATOM service URL, local CityGML/GML/XML/CityJSON file, folder, or ZIP archive. If left empty, RhinoSpatial will try to inherit a WFS URL from the connected Layer input.", GH_ParamAccess.item);
-            pManager.AddTextParameter("Layer", "Layer", "Optional LoD2 building layer name for WFS sources, or output label for ATOM/local sources.", GH_ParamAccess.item, string.Empty);
+            pManager.AddTextParameter("LoD2 Source", "LoD2 Source", "LoD2 WFS, building OGC API, STAC collection or ATOM service URL, local CityGML/GML/XML/CityJSON file, folder, or ZIP archive. If left empty, RhinoSpatial will try to inherit a WFS URL from the connected Layer input.", GH_ParamAccess.item);
+            pManager.AddTextParameter("Layer", "Layer", "Optional WFS layer name, building API/STAC collection ID, or output label for ATOM/local sources.", GH_ParamAccess.item, string.Empty);
             pManager.AddTextParameter("Spatial Context", "Spatial Context", "Shared RhinoSpatial study area used to select, filter and align LoD2 buildings.", GH_ParamAccess.item);
 
             pManager[0].Optional = true;
@@ -259,7 +261,12 @@ namespace RhinoSpatial
                 var selection = _atomClient.TrySelectAsync(requestData.Source, requestData.SpatialContext, cancellationToken).GetAwaiter().GetResult();
                 if (selection is not null)
                     return ComputeAtomSource(requestData, selection, cancellationToken);
+                var stac = ComputeStacSource(requestData, cancellationToken);
+                if (stac is not null) return stac;
                 var collections = _buildingApi.TryDiscoverAsync(requestData.Source, cancellationToken).GetAwaiter().GetResult();
+                if (collections is { Count: > 0 }) return ComputeBuildingApi(requestData, collections, cancellationToken);
+                var wrapped = WithBuildingProgress(progress => _cityJsonFeatures.TryLoadAsync(requestData.Source, requestData.LayerName, requestData.SpatialContext, progress, cancellationToken).GetAwaiter().GetResult(), cancellationToken);
+                if (wrapped is not null) return BuildApiResult(requestData, wrapped, cancellationToken);
                 if (collections is not null) return ComputeBuildingApi(requestData, collections, cancellationToken);
             }
 
@@ -346,6 +353,11 @@ namespace RhinoSpatial
                     }), token, collections).GetAwaiter().GetResult();
             }
             finally { Volatile.Write(ref active, 0); }
+            return BuildApiResult(request, result, token);
+        }
+
+        private SolveResults BuildApiResult(RequestData request, BuildingApiResult result, CancellationToken token)
+        {
             token.ThrowIfCancellationRequested();
             var buildings = FilterBuildingSurfacesToRequestBounds(result.Buildings, request.SpatialContext.RequestBoundingBox);
             var output = BuildLod2Output(request, buildings, new[] { result.CollectionId }, request.SpatialContext.ResolvedSrs, request.SpatialContext.RequestBoundingBox);
@@ -355,6 +367,35 @@ namespace RhinoSpatial
                 BrepTree = output.BrepTree, BuildingCount = buildings.Count,
                 Status = result.Status + $" Created {output.BuildReport.OutputBrepCount} Brep object(s) inside the selected area.",
                 MessageLevel = buildings.Count == 0 ? GH_RuntimeMessageLevel.Warning : HasLod2BuildWarnings(output.BuildReport) ? GH_RuntimeMessageLevel.Remark : null
+            };
+        }
+
+        private T WithBuildingProgress<T>(Func<Action<string>, T> load, CancellationToken token)
+        {
+            var active = 1;
+            try
+            {
+                return load(text => Eto.Forms.Application.Instance?.AsyncInvoke(() =>
+                {
+                    if (Volatile.Read(ref active) != 0 && !token.IsCancellationRequested && OnPingDocument() is not null)
+                    { Message = text; OnDisplayExpired(false); }
+                }));
+            }
+            finally { Volatile.Write(ref active, 0); }
+        }
+
+        private SolveResults? ComputeStacSource(RequestData request, CancellationToken token)
+        {
+            var downloaded = WithBuildingProgress(progress => _stac.TryDownloadAsync(request.Source, request.LayerName, request.SpatialContext, progress, token).GetAwaiter().GetResult(), token);
+            if (downloaded is null) return null;
+            token.ThrowIfCancellationRequested();
+            if (downloaded.Files.Count == 0) return new SolveResults { Status = "No STAC building files intersect the selected area.", MessageLevel = GH_RuntimeMessageLevel.Warning };
+            var result = ComputeDownloadedBuildings(request, downloaded.Files);
+            token.ThrowIfCancellationRequested();
+            return new SolveResults
+            {
+                BrepTree = result.BrepTree, BuildingCount = result.BuildingCount, MessageLevel = result.MessageLevel,
+                Status = $"STAC collection {downloaded.Selection.CollectionId}: selected {downloaded.Files.Count} file(s) from {downloaded.Selection.Pages} item page(s); reused {downloaded.Files.Count(f => f.UsedCache)} validated file(s). " + result.Status
             };
         }
 
@@ -1440,7 +1481,7 @@ namespace RhinoSpatial
                     Params.Input[0],
                     "LoD2 Source",
                     "LoD2 Source",
-                    "LoD2 WFS, building OGC API or ATOM service URL, local CityGML/GML/XML/CityJSON file, folder, or ZIP archive. If left empty, RhinoSpatial will try to inherit a WFS URL from the connected Layer input.");
+                    "LoD2 WFS, building OGC API, STAC collection or ATOM service URL, local CityGML/GML/XML/CityJSON file, folder, or ZIP archive. If left empty, RhinoSpatial will try to inherit a WFS URL from the connected Layer input.");
                 Params.Input[0].Optional = true;
             }
 
@@ -1450,7 +1491,7 @@ namespace RhinoSpatial
                     Params.Input[1],
                     "Layer",
                     "Layer",
-                    "Optional LoD2 building layer name for WFS sources, or output label for ATOM/local sources.");
+                    "Optional WFS layer name, building API/STAC collection ID, or output label for ATOM/local sources.");
                 Params.Input[1].Optional = true;
             }
 

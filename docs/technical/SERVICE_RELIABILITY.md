@@ -81,7 +81,8 @@ produce a component warning. Ordinary endpoint failures remain distinct from
 deliberate cancellation and resource limits.
 
 Geometry conversion prepares one horizontal transform per polyline and one
-terrain sampler per averaging operation. Raw OSM data can be reused while placed
+terrain sampler per averaging operation. Absolute road/water elevation averaging
+now streams the point sequences instead of allocating flattened copies. Raw OSM data can be reused while placed
 geometry is rebuilt against the current terrain. Component status reports data
 loading time, geometry time and source feature count; these measurements help
 separate service delays from Rhino conversion costs.
@@ -140,6 +141,29 @@ crossing a large water/woodland relation. Compare cold/repeated data time,
 bytes, requests, source features, converted/skipped features and geometry time.
 If geometry caching becomes justified, its identity must include terrain changes,
 placement, model units and tolerance so it cannot reuse an obsolete result.
+
+### Efficiency sequence
+
+A complete OSM rewrite is not required for the demonstrated issues. Keep the
+component interface and shared placement behavior, then improve testable stages:
+
+1. Measure request bytes, duplicated relation IDs, parsing and per-category geometry
+   time. Existing data/geometry timings identify the broad stage, not its detailed cost.
+2. Add operation-wide request coordination and conservative endpoint backoff.
+   Reuse matching in-flight work and adapt expensive selections without multiplying
+   public-server requests. Large relations need a topology-preserving strategy;
+   cropping coordinates and closing the fragments is unsafe.
+3. Process spatially connected road/water groups within explicit geometry budgets.
+   Compare union, cleanup and smoothing costs before changing curve detail. Keep
+   shared edges and hole ownership correct, with cancellation between bounded units.
+4. Consider context-dependent geometry reuse only if measurements justify it.
+   Include terrain revision, context, units, tolerance and conversion settings in
+   its identity; retain raw source caching separately.
+
+The immediate point-list allocation removal preserves traversal order and sampling.
+It does not establish a dense-area speedup. Request planning and bounded unions
+remain the next substantial engineering work; protocol parsing and geometry
+conversion can be separated further as those changes are implemented.
 
 ## Proposed local terrain windows
 

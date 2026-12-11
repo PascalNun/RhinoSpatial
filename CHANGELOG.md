@@ -18,6 +18,9 @@ for feature availability and the general workflow.
 - **OSM:** reuse fresh category/tile results when retrying, keep way/relation IDs distinct and allow features in every applicable category. Report unavailable categories clearly and separate data loading from Rhino geometry time. Reuse prepared coordinate transforms during conversion and terrain sampling.
 - **Map orientation:** use additional API, feed, WMTS, GeoPackage and COG reference metadata without importing geometry or imagery. Saved selections retain priority.
 
+- **Spatial building downloads:** select intersecting CityGML/CityJSON assets from supported STAC APIs and reuse validated files. Add a native-CRS CityJSONFeature wrapper adapter, including 3DBAG paging/count handling. Retain the existing LoD2 component and source heights.
+- Avoid temporary flattened OSM point lists during absolute-elevation averaging; preserve point order and terrain sampling behavior.
+
 ### Placement and correctness
 
 - Convert localized metric geometry and preview to Rhino model units across source loaders, including cached imagery and elevations. Keep source requests, terrain caches and absolute coordinate numbers unchanged.
