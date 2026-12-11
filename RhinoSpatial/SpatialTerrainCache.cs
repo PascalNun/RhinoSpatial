@@ -25,36 +25,26 @@ namespace RhinoSpatial
             EntriesByContext[key] = new Entry(raster.GeoTransform is null ? terrainSrs : raster.SrsName, raster.GeoTransform?.Bounds(raster.Width,raster.Height) ?? boundingBox, raster, elevationBase);
         }
 
-        public static bool TrySamplePlacedElevation(
-            SpatialContext2D spatialContext,
-            string sourceSrs,
-            double sourceX,
-            double sourceY,
-            out double elevation)
+        internal delegate bool ElevationSampler(double x, double y, out double elevation);
+
+        internal static ElevationSampler? CreatePlacedElevationSampler(SpatialContext2D context, string sourceSrs)
         {
-            elevation = 0.0;
-
-            var key = RhinoSpatialContextTools.CreateSpatialContextKey(spatialContext);
-            if (!EntriesByContext.TryGetValue(key, out var entry))
+            if (!EntriesByContext.TryGetValue(RhinoSpatialContextTools.CreateSpatialContextKey(context), out var entry) ||
+                !SpatialReferenceTransform.TryCreateXYTransform(sourceSrs, entry.TerrainSrs, out var transform)) return null;
+            return (double x, double y, out double elevation) =>
             {
-                return false;
-            }
+                elevation = 0;
+                if (!transform(x, y, out var terrainX, out var terrainY) || !TrySampleRaster(entry, terrainX, terrainY, out var raw)) return false;
+                elevation = context.UseAbsoluteCoordinates ? raw : raw - entry.ElevationBase;
+                return true;
+            };
+        }
 
-            if (!SpatialReferenceTransform.TryTransformXY(sourceSrs, entry.TerrainSrs, sourceX, sourceY, out var terrainX, out var terrainY))
-            {
-                return false;
-            }
-
-            if (!TrySampleRaster(entry, terrainX, terrainY, out var rawElevation))
-            {
-                return false;
-            }
-
-            elevation = spatialContext.UseAbsoluteCoordinates
-                ? rawElevation
-                : rawElevation - entry.ElevationBase;
-
-            return true;
+        public static bool TrySamplePlacedElevation(SpatialContext2D context, string sourceSrs, double x, double y, out double elevation)
+        {
+            elevation = 0;
+            var sample = CreatePlacedElevationSampler(context, sourceSrs);
+            return sample is not null && sample(x, y, out elevation);
         }
 
         private static bool TrySampleRaster(Entry entry, double x, double y, out double elevation)

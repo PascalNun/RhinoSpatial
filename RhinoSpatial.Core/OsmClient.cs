@@ -12,7 +12,7 @@ namespace RhinoSpatial.Core
 {
     public class OsmClient
     {
-        private const string CacheSchemaVersion = "osm-v5";
+        private const string CacheSchemaVersion = "osm-v6";
         private static readonly string[] DefaultOverpassUrls =
         {
             "https://overpass-api.de/api/interpreter",
@@ -101,7 +101,7 @@ namespace RhinoSpatial.Core
             var cacheKey = BuildCacheKey(options);
             if (TryGetCachedDataSet(cacheKey, allowStale: false, out var freshCachedDataSet))
             {
-                return freshCachedDataSet;
+                return freshCachedDataSet with { StatusNote = "Reused recent OSM data for the unchanged area and categories." };
             }
 
             var queryBatches = BuildQueryBatches(options);
@@ -110,6 +110,7 @@ namespace RhinoSpatial.Core
             var failureMessages = new List<string>();
             var unavailableCategories = new List<string>();
             var cachedCategories = new List<string>();
+            var successfulBatches = 0;
 
             try
             {
@@ -120,7 +121,15 @@ namespace RhinoSpatial.Core
 
                     try
                     {
+                        if (TryGetCachedDataSet(batchCacheKey, allowStale: false, out var freshBatch))
+                        {
+                            combinedDataSet = MergeDataSets(combinedDataSet, freshBatch);
+                            CheckDataBudget(combinedDataSet);
+                            successfulBatches++;
+                            continue;
+                        }
                         var batchResult = await LoadBatchAsync(queryBatch, failureMessages, token).ConfigureAwait(false);
+                        successfulBatches++;
                         combinedDataSet = MergeDataSets(combinedDataSet, batchResult.DataSet);
                         CheckDataBudget(combinedDataSet);
                         _cache.Store(batchCacheKey,
@@ -155,7 +164,7 @@ namespace RhinoSpatial.Core
                     combinedDataSet.Roads.Count == 0 &&
                     combinedDataSet.WaterAreas.Count == 0 &&
                     combinedDataSet.GreenAreas.Count == 0 &&
-                    combinedDataSet.Rails.Count == 0)
+                    combinedDataSet.Rails.Count == 0 && successfulBatches == 0)
                 {
                     throw new InvalidOperationException(BuildFailureMessage(failureMessages));
                 }
@@ -216,7 +225,7 @@ namespace RhinoSpatial.Core
                 return staleCachedDataSet with
                 {
                     StatusNote = "Using cached OSM result because the live OSM service was temporarily unavailable.",
-                    CachedCategories = new List<string>()
+                    CachedCategories = new[] { options.IncludeBuildings ? "Buildings" : "", options.IncludeRoads ? "Roads" : "", options.IncludeWater ? "Water" : "", options.IncludeGreen ? "Green" : "", options.IncludeRail ? "Rail" : "" }.Where(v => v.Length > 0).ToList()
                 };
             }
 
@@ -357,7 +366,7 @@ namespace RhinoSpatial.Core
             if (!trimmedResponse.StartsWith("{", StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(
-                    "The OSM service returned a non-JSON response. Try again in a moment.");
+                    "The OSM server returned an error page instead of JSON data. Retry later or use a smaller area.");
             }
 
             token.ThrowIfCancellationRequested();
@@ -369,7 +378,7 @@ namespace RhinoSpatial.Core
             if (!document.RootElement.TryGetProperty("elements", out var elementsElement) ||
                 elementsElement.ValueKind != JsonValueKind.Array)
             {
-                return CreateEmptyDataSet();
+                throw new InvalidDataException("The OSM response has no valid elements array.");
             }
 
             if (elementsElement.GetArrayLength() > _policy.MaximumOsmElements)
@@ -400,13 +409,9 @@ namespace RhinoSpatial.Core
 
                 if (options.IncludeBuildings && IsBuilding(tags))
                 {
-                    var rings = ReadAreaRings(element, type, token: token);
-                    if (rings.Count > 0)
-                    {
-                        buildings.Add(new OsmAreaFeature(id, rings, new List<LinearRing>(), tags));
-                    }
-
-                    continue;
+                    var area = ReadAreaGeometry(element, type, token);
+                    if (area.OuterRings.Count > 0)
+                        buildings.Add(new OsmAreaFeature(id, area.OuterRings, area.InnerRings, tags) { SourceType = type });
                 }
 
                 if (options.IncludeRoads &&
@@ -414,8 +419,7 @@ namespace RhinoSpatial.Core
                     IsRoad(highwayValue) &&
                     TryReadLineString(element, out var roadCenterLine, token))
                 {
-                    roads.Add(new OsmLinearFeature(id, roadCenterLine, tags));
-                    continue;
+                    roads.Add(new OsmLinearFeature(id, roadCenterLine, tags) { SourceType = type });
                 }
 
                 if (options.IncludeWater)
@@ -425,8 +429,7 @@ namespace RhinoSpatial.Core
                         var areaGeometry = ReadAreaGeometry(element, type, token);
                         if (areaGeometry.OuterRings.Count > 0)
                         {
-                            waterAreas.Add(new OsmAreaFeature(id, areaGeometry.OuterRings, areaGeometry.InnerRings, tags));
-                            continue;
+                            waterAreas.Add(new OsmAreaFeature(id, areaGeometry.OuterRings, areaGeometry.InnerRings, tags) { SourceType = type });
                         }
                     }
 
@@ -437,8 +440,7 @@ namespace RhinoSpatial.Core
                     var areaGeometry = ReadAreaGeometry(element, type, token);
                     if (areaGeometry.OuterRings.Count > 0)
                     {
-                        greenAreas.Add(new OsmAreaFeature(id, areaGeometry.OuterRings, areaGeometry.InnerRings, tags));
-                        continue;
+                        greenAreas.Add(new OsmAreaFeature(id, areaGeometry.OuterRings, areaGeometry.InnerRings, tags) { SourceType = type });
                     }
                 }
 
@@ -446,7 +448,7 @@ namespace RhinoSpatial.Core
                     IsRail(tags) &&
                     TryReadLineString(element, out var railCenterLine, token))
                 {
-                    rails.Add(new OsmLinearFeature(id, railCenterLine, tags));
+                    rails.Add(new OsmLinearFeature(id, railCenterLine, tags) { SourceType = type });
                 }
             }
 
@@ -712,19 +714,19 @@ namespace RhinoSpatial.Core
 
         private static List<TFeature> MergeById<TFeature>(IEnumerable<TFeature> left, IEnumerable<TFeature> right) where TFeature : class
         {
-            var mergedById = new Dictionary<long, TFeature>();
+            var mergedById = new Dictionary<(string Type, long Id), TFeature>();
 
             foreach (var feature in left.Concat(right))
             {
                 if (feature is OsmAreaFeature areaFeature)
                 {
-                    mergedById[areaFeature.Id] = (TFeature)(object)areaFeature;
+                    mergedById[(areaFeature.SourceType, areaFeature.Id)] = (TFeature)(object)areaFeature;
                     continue;
                 }
 
                 if (feature is OsmLinearFeature linearFeature)
                 {
-                    mergedById[linearFeature.Id] = (TFeature)(object)linearFeature;
+                    mergedById[(linearFeature.SourceType, linearFeature.Id)] = (TFeature)(object)linearFeature;
                 }
             }
 
@@ -736,7 +738,7 @@ namespace RhinoSpatial.Core
             return string.Create(
                 CultureInfo.InvariantCulture,
                 $"{CacheSchemaVersion}|{NormalizeBaseUrlForCache(options.BaseUrl)}|" +
-                $"{options.BoundingBox4326.MinX:F6},{options.BoundingBox4326.MinY:F6},{options.BoundingBox4326.MaxX:F6},{options.BoundingBox4326.MaxY:F6}|" +
+                $"{options.BoundingBox4326.MinX:R},{options.BoundingBox4326.MinY:R},{options.BoundingBox4326.MaxX:R},{options.BoundingBox4326.MaxY:R}|" +
                 $"b:{options.IncludeBuildings}|r:{options.IncludeRoads}|w:{options.IncludeWater}|g:{options.IncludeGreen}|rail:{options.IncludeRail}");
         }
 
@@ -1048,9 +1050,7 @@ namespace RhinoSpatial.Core
                 }
 
                 if (!CoordinatesMatch(current[0], current[^1]))
-                {
-                    current.Add(current[0]);
-                }
+                    throw new InvalidDataException("An OSM relation has incomplete ring geometry. No incomplete area was cached.");
 
                 if (current.Count >= 4)
                 {

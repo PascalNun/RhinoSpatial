@@ -23,7 +23,7 @@ Choose the sources that suit the study. A building-footprint file provides outli
 
 A service lets RhinoSpatial request data for the selected area. A provider's catalogue or information page often links to one of these services:
 
-- **WFS or OGC API Features:** vector data such as parcels, boundaries and roads.
+- **WFS or OGC API Features:** vector data such as parcels, boundaries and roads. Development builds also load building APIs that advertise supported CityJSON or CityGML representations through `Load LoD2 Buildings`.
 - **WMS or WMTS:** maps and imagery. WMTS support is in development.
 - **WCS:** raster data, often elevation.
 - **ATOM:** a list of downloadable data tiles. Building feeds are supported in 0.4.0; terrain feeds are added in development.

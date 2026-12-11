@@ -293,20 +293,12 @@ namespace RhinoSpatial
             IEnumerable<Coordinate2D> sourcePoints,
             string sourceSrs = "EPSG:4326")
         {
-            var sampledElevations = sourcePoints
-                .Select(point => SpatialTerrainCache.TrySamplePlacedElevation(spatialContext, sourceSrs, point.X, point.Y, out var sampledElevation)
-                    ? (double?)sampledElevation
-                    : null)
-                .Where(sampledElevation => sampledElevation.HasValue)
-                .Select(sampledElevation => sampledElevation!.Value)
-                .ToList();
-
-            if (sampledElevations.Count == 0)
-            {
-                return 0.0;
-            }
-
-            return sampledElevations.Average();
+            var sample = SpatialTerrainCache.CreatePlacedElevationSampler(spatialContext, sourceSrs);
+            if (sample is null) return 0;
+            double sum = 0; var count = 0;
+            foreach (var point in sourcePoints)
+                if (sample(point.X, point.Y, out var elevation)) { sum += elevation; count++; }
+            return count == 0 ? 0 : sum / count;
         }
 
         public static bool TryTransformPolyline(
@@ -329,9 +321,10 @@ namespace RhinoSpatial
             var offsetX = spatialContext.UseAbsoluteCoordinates ? 0.0 : spatialContext.PlacementOrigin.X;
             var offsetY = spatialContext.UseAbsoluteCoordinates ? 0.0 : spatialContext.PlacementOrigin.Y;
 
+            if (!SpatialReferenceTransform.TryCreateXYTransform(sourceSrs, spatialContext.ResolvedSrs, out var transform)) return false;
             foreach (var sourcePoint in sourcePoints)
             {
-                if (!SpatialReferenceTransform.TryTransformXY(sourceSrs, spatialContext.ResolvedSrs, sourcePoint.X, sourcePoint.Y, out var x, out var y))
+                if (!transform(sourcePoint.X, sourcePoint.Y, out var x, out var y))
                 {
                     return false;
                 }

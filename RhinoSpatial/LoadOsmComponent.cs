@@ -238,6 +238,7 @@ namespace RhinoSpatial
                 };
             }
 
+            var timer = System.Diagnostics.Stopwatch.StartNew();
             var dataSet = _osmClient.LoadDataAsync(new OsmRequestOptions
             {
                 BaseUrl = requestData.BaseUrl,
@@ -249,6 +250,8 @@ namespace RhinoSpatial
                 IncludeRail = requestData.IncludeRail
             }, token).GetAwaiter().GetResult();
 
+            var dataMilliseconds = timer.ElapsedMilliseconds;
+            timer.Restart();
             var buildingTree = requestData.IncludeBuildings
                 ? RhinoSpatialOsmOutputBuilder.BuildBuildingTree(dataSet.Buildings, requestData.SpatialContext, token)
                 : new GH_Structure<GH_Brep>();
@@ -280,8 +283,8 @@ namespace RhinoSpatial
                 Green = greenTree,
                 Rail = railTree,
                 Status = totalFeatureCount == 0
-                    ? "No OSM context was returned inside the current Spatial Context."
-                    : BuildStatusMessage(requestData, dataSet),
+                    ? "No OSM geometry was returned inside the current Spatial Context. " + dataSet.StatusNote
+                    : BuildStatusMessage(requestData, dataSet) + $" Data: {dataMilliseconds} ms; geometry: {timer.ElapsedMilliseconds} ms; {totalFeatureCount} source features.",
                 MessageLevel = ResolveMessageLevel(totalFeatureCount, dataSet)
             };
         }
@@ -342,7 +345,7 @@ namespace RhinoSpatial
 
         private static GH_RuntimeMessageLevel? ResolveMessageLevel(int totalFeatureCount, OsmDataSet dataSet)
         {
-            if (totalFeatureCount == 0)
+            if (totalFeatureCount == 0 || dataSet.UnavailableCategories.Count > 0 || dataSet.CachedCategories.Count > 0)
             {
                 return GH_RuntimeMessageLevel.Warning;
             }

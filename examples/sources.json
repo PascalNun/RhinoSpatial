@@ -1206,16 +1206,27 @@
     {
       "id": "lod2-nrw-ogc-api",
       "type": "LoD2 OGC API",
-      "purpose": "Candidate for area-filtered official building downloads",
+      "purpose": "Area-filtered official 3D building downloads",
       "url": "https://ogc-api.nrw.de/3dg/v1",
       "notes": [
-        "Research only; API-root routing is not implemented in Load LoD2 Buildings",
-        "Advertised collection building offers CityGML, CityJSON and CityJSON sequences",
-        "Bounded Cologne probe: collections/building/items?f=cityjson&bbox=6.955,50.938,6.960,50.942&limit=1",
-        "HTTP next-page link and distinct building verified on 2026-12-11; each page must retain its own transform and vertex indices",
-        "Default CRS84h and storage EPSG:5555 require explicit support; projected CRS URI requests returned HTTP 400 in the feasibility check",
-        "No complete-area Rhino import or alignment result is claimed"
-      ]
+        "Connect API root to Load LoD2 Buildings; Layer empty or building; select a small Cologne area in the shared Spatial Context. No account or API key required for tested requests.",
+        "Complete Core selection: 2 pages, 764 building/part sets, 11443 surfaces; repeat reuses both pages.",
+        "Native small bounds 6.9560,50.9380,6.9563,50.9383 produced 119 valid Breps and saved/reopened without archive warnings.",
+        "Source CRS84h heights retained; horizontal coordinates transformed to the context. No vertical-datum conversion.",
+        "Automatic HTML-directory tile discovery remains unsupported."
+      ],
+      "context": {
+        "srs": "EPSG:25832",
+        "wgs84_bbox": [
+          6.955,
+          50.938,
+          6.96,
+          50.942
+        ]
+      },
+      "availability": "Development build from main; not included in the public 0.4.0 package",
+      "last_verified": "2026-12-11",
+      "example_guide": "COMPATIBILITY_WORKFLOWS.md"
     },
     {
       "id": "lod2-nrw-citygml-directory",
@@ -1227,6 +1238,19 @@
         "Manual downloaded GML/ZIP import reported working; local GML files and folders do not require ZIP packaging",
         "Automatic directory tile discovery is not implemented; requires a validated published grid or spatial index",
         "Use the same selected area to compare future automatic output with manual file import"
+      ]
+    },
+    {
+      "id": "lod2-3dbag-api-candidate",
+      "type": "Building API candidate",
+      "purpose": "Track a custom CityJSON API delivery convention",
+      "url": "https://api.3dbag.nl/",
+      "availability": "Not supported by the generic building API reader",
+      "last_verified": "2026-12-11",
+      "notes": [
+        "Current collection metadata advertises GeoJSON, with CityJSONFeature content wrapped in a custom response and a native projected bounding box.",
+        "Requires a separate adapter; use supported downloaded CityJSON files for the current import workflow.",
+        "Provider documentation: https://docs.3dbag.nl/en/delivery/webservices/"
       ]
     }
   ]

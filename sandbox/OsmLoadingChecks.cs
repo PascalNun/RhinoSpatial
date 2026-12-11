@@ -1,0 +1,80 @@
+using System.Net;
+using System.Text;
+using RhinoSpatial.Core;
+
+namespace RhinoSpatial.Sandbox;
+
+internal static class OsmLoadingChecks
+{
+    private const string Road = "{\"elements\":[{\"type\":\"way\",\"id\":1,\"tags\":{\"highway\":\"residential\",\"railway\":\"tram\"},\"geometry\":[{\"lon\":7,\"lat\":51},{\"lon\":7.001,\"lat\":51.001}]}]}";
+    private const string AreaWay = "{\"type\":\"way\",\"id\":1,\"tags\":{\"natural\":\"water\"},\"geometry\":[{\"lon\":7,\"lat\":51},{\"lon\":7.001,\"lat\":51},{\"lon\":7.001,\"lat\":51.001},{\"lon\":7,\"lat\":51}]}";
+    private const string AreaRelation = "{\"type\":\"relation\",\"id\":1,\"tags\":{\"natural\":\"water\"},\"members\":[{\"type\":\"way\",\"role\":\"outer\",\"geometry\":[{\"lon\":7.002,\"lat\":51},{\"lon\":7.003,\"lat\":51},{\"lon\":7.003,\"lat\":51.001},{\"lon\":7.002,\"lat\":51}]}]}";
+    private sealed class Handler(Func<string,HttpResponseMessage> send) : HttpMessageHandler
+    {
+        public int Calls;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
+        { Calls++;return send(await request.Content!.ReadAsStringAsync(token)); }
+    }
+    private static HttpResponseMessage Reply(string body)=>new(HttpStatusCode.OK){Content=new StringContent(body,Encoding.UTF8,"application/json")};
+    private static OsmRequestOptions Options=>new(){BaseUrl="https://provider.test/osm",BoundingBox4326=new(7,51,7.001,51.001),IncludeBuildings=false,IncludeRoads=true};
+    private static void Need(bool condition,string message){if(!condition)throw new Exception(message);}
+    public static async Task ProbeAsync(string[] args)
+    {
+        if(args.Length<2)throw new ArgumentException("osm-probe <WGS84 minX,minY,maxX,maxY> [endpoint]");
+        var b=args[1].Split(',').Select(v=>double.Parse(v,System.Globalization.CultureInfo.InvariantCulture)).ToArray();if(b.Length!=4)throw new ArgumentException("Four bounding-box coordinates required.");
+        var options=Options with{BaseUrl=args.Length>2?args[2]:"",BoundingBox4326=new(b[0],b[1],b[2],b[3]),IncludeBuildings=true,IncludeRoads=true,TimeoutSeconds=10};
+        var client=new OsmClient(null,new(){RequestTimeout=TimeSpan.FromSeconds(15),OperationTimeout=TimeSpan.FromSeconds(35)});
+        var timer=System.Diagnostics.Stopwatch.StartNew();var result=await client.LoadDataAsync(options);var cold=timer.ElapsedMilliseconds;timer.Restart();var warm=await client.LoadDataAsync(options);
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{buildings=result.Buildings.Count,roads=result.Roads.Count,result.StatusNote,result.UnavailableCategories,coldMilliseconds=cold,warmMilliseconds=timer.ElapsedMilliseconds,warmStatus=warm.StatusNote},new System.Text.Json.JsonSerializerOptions{WriteIndented=true}));
+    }
+
+    public static async Task RunAsync()
+    {
+        int count=0;
+        async Task Check(string name,Func<Task> run){await run();count++;Console.WriteLine("PASS "+name);}
+        await Check("Partial retry only requests the missing category",async()=>
+        {
+            bool fail=true;int roads=0,water=0;
+            using var h=new Handler(q=>
+            {
+                if(q.Contains("water")){water++;return fail?new(HttpStatusCode.BadRequest){Content=new StringContent("Unavailable")}:Reply("{\"elements\":["+AreaWay+"]}");}
+                roads++;return Reply(Road);
+            });
+            using var http=new HttpClient(h);var client=new OsmClient(http);var options=Options with{IncludeWater=true};
+            var first=await client.LoadDataAsync(options);Need(first.Roads.Count==1&&first.UnavailableCategories.Contains("Water"),"Partial result was hidden");
+            fail=false;var second=await client.LoadDataAsync(options);Need(second.Roads.Count==1&&second.WaterAreas.Count==1&&roads==1&&water==2,"Successful category fetched again or incomplete cache reused");
+            await client.LoadDataAsync(options);Need(h.Calls==3,"Complete result was not reused");
+        });
+        await Check("Valid empty coverage is cached without a provider error",async()=>
+        {
+            using var h=new Handler(_=>Reply("{\"elements\":[]}"));using var http=new HttpClient(h);var c=new OsmClient(http);
+            Need((await c.LoadDataAsync(Options)).Roads.Count==0,"Unexpected empty result");await c.LoadDataAsync(Options);Need(h.Calls==1,"Empty coverage fetched twice");
+        });
+        await Check("Way and relation numeric IDs do not collide",async()=>
+        {
+            using var h=new Handler(_=>Reply("{\"elements\":["+AreaWay+","+AreaRelation+"]}"));using var http=new HttpClient(h);
+            var data=await new OsmClient(http).LoadDataAsync(Options with{IncludeRoads=false,IncludeWater=true});Need(data.WaterAreas.Count==2&&data.WaterAreas.Select(v=>v.SourceType).Distinct().Count()==2,"Way/relation overwrote another feature");
+        });
+        await Check("A shared road/tram way reaches both requested outputs",async()=>
+        {
+            using var h=new Handler(_=>Reply(Road));using var http=new HttpClient(h);var data=await new OsmClient(http).LoadDataAsync(Options with{IncludeRail=true});Need(data.Roads.Count==1&&data.Rails.Count==1,"First category suppressed another selected category");
+        });
+        await Check("Nearby study areas do not alias through rounded cache bounds",async()=>
+        {
+            using var h=new Handler(_=>Reply(Road));using var http=new HttpClient(h);var c=new OsmClient(http);
+            await c.LoadDataAsync(Options with{BoundingBox4326=new(7.00000001,51,7.001,51.001)});await c.LoadDataAsync(Options with{BoundingBox4326=new(7.00000002,51,7.001,51.001)});Need(h.Calls==2,"Different selections shared a rounded cache key");
+        });
+        await Check("Malformed payload is not accepted as empty coverage",async()=>
+        {
+            using var h=new Handler(_=>Reply("{}"));using var http=new HttpClient(h);
+            try{await new OsmClient(http).LoadDataAsync(Options);throw new Exception("Malformed response accepted");}catch(InvalidOperationException){}
+        });
+        await Check("Open relation fragments cannot become invented closed areas",async()=>
+        {
+            var incomplete=AreaRelation.Replace(",{\"lon\":7.002,\"lat\":51}]", "]");
+            using var h=new Handler(_=>Reply("{\"elements\":["+incomplete+"]}"));using var http=new HttpClient(h);
+            try{await new OsmClient(http).LoadDataAsync(Options with{IncludeRoads=false,IncludeWater=true});throw new Exception("Incomplete ring accepted");}catch(InvalidOperationException){}
+        });
+        Console.WriteLine($"OSM loading checks passed: {count}.");
+    }
+}

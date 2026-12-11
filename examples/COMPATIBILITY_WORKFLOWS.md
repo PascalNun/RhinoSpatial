@@ -140,3 +140,47 @@ dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- compat
 
 The deterministic `source-compatibility-check` command uses temporary fixtures
 and makes no external requests. Live probes are deliberately separate from CI.
+
+## Load buildings from an API
+
+This example was checked on 2026-12-11 and requires a development build. Use
+`03-lod2-buildings.gh` as a starting point.
+
+| Input | Value |
+| --- | --- |
+| `LoD2 Source` | `https://ogc-api.nrw.de/3dg/v1` |
+| `Layer` | Leave empty, or enter `building` |
+| Spatial Context SRS | `EPSG:25832` |
+| Study area | A small rectangle near Cologne Cathedral, longitude 6.956 / latitude 50.938 |
+
+Connect the shared context and recompute. No account or API key was required.
+The component finds the advertised 3D collection and requests the selected area;
+you do not need to choose or ZIP individual tiles. Compatible collection and
+items URLs also work. For a service with several supported collections, enter
+its collection ID in `Layer`.
+
+Native Rhino validation used WGS84 bounds
+`6.9560,50.9380,6.9563,50.9383` and produced 119 valid Breps. A complete larger
+Core selection returned two pages, 764 building/part sets and 11,443 surfaces.
+The console probe reproduces that larger selection and measures a repeated load:
+
+```bash
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release -- building-api \
+  https://ogc-api.nrw.de/3dg/v1 EPSG:4326 6.955,50.938,6.960,50.942 building
+```
+
+The first recorded Core load took about 9.6 seconds; the repeated load reused
+both pages and took about 0.3 seconds. These are sample measurements, not service
+speed guarantees. Pages are cached in session memory for five minutes. `Status`
+reports page reuse, building/part sets and Rhino conversion counts.
+
+Source heights are retained without vertical-datum conversion. Check their
+reference when comparing with terrain or downloaded CityGML. The same context
+aligns XY and shares the placement baseline; it does not make different height
+systems equivalent.
+
+The reader follows advertised CityJSON, CityGML and CityJSON-sequence delivery,
+with bounded requests and required-page checks. The current 3DBAG API uses a
+custom wrapper and needs a separate adapter. An HTML file directory also needs
+a published spatial index or grid before automatic tile selection can be added.
+Manual building files, folders and ZIP imports remain available.

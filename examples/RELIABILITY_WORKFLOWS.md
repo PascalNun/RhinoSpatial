@@ -80,3 +80,40 @@ OSM retains explicitly reported category failures and older-data fallback for or
 A controlled 16,777,361-byte multipart response containing a tiny valid TIFF plus padding allocated about 301,088 managed bytes and took 35–60 ms locally. Prepared fixture input is excluded; the assertion checks that transport allocation stays below the response size. This isolates transfer/extraction, not large-raster decoding or native geometry. Timing is recorded rather than used as a fragile pass/fail threshold.
 
 WCS uses reusable buffers and spool files instead of whole-response and whole-part byte-array copies. Terrain mesh conversion prepares its coordinate transform once per mesh. Complete the [native checklist](VALIDATION.md) before a release.
+
+## OSM retry and category checks — 2026-12-11
+
+Run the additional deterministic cases with:
+
+```bash
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release -- osm-loading-check
+```
+
+Seven checks cover retrying only failed categories, caching valid empty results,
+distinct way/relation IDs, features belonging to several categories, exact area
+cache keys, malformed responses and incomplete relation rings. A road request
+succeeded once while the failed water category retried; the road was not fetched
+again. Partial studies are not cached as complete results.
+
+Native Grasshopper checks produced all five output categories from controlled
+OSM responses. Repeated loading reused raw source data while geometry recomputed,
+so changing the terrain still changed placed heights. Prepared coordinate
+transforms preserve point placement and avoid rebuilding a transform per vertex.
+`Status` separates data time from geometry time and reports source feature count.
+Unavailable or older cached categories produce a warning.
+
+A small live Cologne probe on the same date did not establish completeness:
+`overpass-api.de` returned HTTP 502, and `overpass.private.coffee` returned an HTML
+backend error despite HTTP 200. These are provider availability failures. The
+loader now gives a clearer error for such pages, but cannot repair the servers.
+For a bounded live comparison, use:
+
+```bash
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release -- osm-probe \
+  6.9560,50.9380,6.9563,50.9383
+```
+
+Continue checking dense areas, category completeness and endpoint recovery in
+Rhino. Start with a small area and the categories needed for the study; compare
+cold and repeated data/geometry timings before attributing a slow solve to either
+the service or Rhino conversion.

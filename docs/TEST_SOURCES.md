@@ -117,7 +117,7 @@ follow the catalogue. For current build and test commands, use
 
 | ID | Region | Source | URL | Current Use |
 | --- | --- | --- | --- | --- |
-| `lod2-nrw-ogc-api` | Germany / NRW | Official building OGC API | `https://ogc-api.nrw.de/3dg/v1` | Research only: bounded CityGML/CityJSON responses and HTTP paging verified on 2026-12-11. Building API routing and 3D CRS handling remain proposed; see [delivery notes](technical/SOURCE_COMPATIBILITY.md#nrw-feasibility-check--2026-12-11). |
+| `lod2-nrw-ogc-api` | Germany / NRW | Official building OGC API | `https://ogc-api.nrw.de/3dg/v1` | Development: area-filtered API loading verified in Core and native Rhino on 2026-12-11, including page reuse and saved-definition reopening. No account/key required. See the [API example](../examples/COMPATIBILITY_WORKFLOWS.md#load-buildings-from-an-api). |
 | `lod2-nrw-citygml-directory` | Germany / NRW | Official individual CityGML tiles | `https://www.opengeodata.nrw.de/produkte/geobasis/3dg/lod2_gml/lod2_gml/` | Manual downloaded GML/ZIP import reported working. Directory declares EPSG:25832; automatic tile selection from the directory is not implemented. |
 | `lod2-berlin-atom` | Germany / Berlin | Official LoD2 ATOM download service | `https://gdi.berlin.de/data/a_lod2/atom/` | Live single- and two-tile discovery, ZIP download, persistent cache reuse and bounded CityGML parsing verified. Declared 1 km EPSG:25833 grid and AdV compound CRS. Visual Rhino validation pending; see the integration notes above. |
 | `lod2-hessen-buildings` | Germany / Hessen | Hessen LoD2 WFS | `https://www.geoportal.hessen.de/mapbender/php/wfs.php?FEATURETYPE_ID=5589&INSPIRE=1&REQUEST=GetCapabilities&SERVICE=WFS&VERSION=2.0.0` | Existing LoD2 WFS baseline. Good for terrain/building alignment. |
@@ -357,3 +357,19 @@ repeat those 42 cases after the fixes and add metre/millimetre/foot measurements
 across six loaders, independent live/cleared/copied map selections, closed-session
 rejection, textured baking in feet and synthetic Google preview conversion.
 `context-state-check` provides 24 offline session/CRS-unit checks in both-platform CI.
+
+### Building API and OSM loading checks — 2026-12-11
+
+The NRW root now loads buildings directly in development; the [copyable workflow](../examples/COMPATIBILITY_WORKFLOWS.md#load-buildings-from-an-api)
+records area, collection and results. The generic reader follows advertised 3D
+representations. [3DBAG](https://docs.3dbag.nl/en/delivery/webservices/) remains an
+adapter candidate: its current custom response and coordinate conventions are
+not supported by this reader. Downloaded supported CityJSON remains a separate
+file-import route.
+
+`building-api-check` has 26 deterministic cases; `osm-loading-check` adds seven
+category/cache/geometry cases. Both run in macOS and Windows CI. Native macOS
+checks cover valid API Breps, definition persistence and all OSM categories using
+controlled responses. Live Overpass returned HTTP 502 or an HTML backend error
+on this date; those probes do not establish live OSM completeness. See the
+[reproduction notes](../examples/RELIABILITY_WORKFLOWS.md#osm-retry-and-category-checks--2026-12-11).

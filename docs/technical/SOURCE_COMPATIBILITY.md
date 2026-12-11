@@ -40,74 +40,72 @@ reference extents.
 
 ## Area-based building APIs and tile directories
 
-Automatic selection should extend the existing `Load LoD2 Buildings` workflow:
-connect a building source URL and the shared Spatial Context, then load only the
-buildings needed for that area. Local CityGML files and folders already work;
-packing downloaded files into a ZIP is optional.
+Development builds accept OGC API building sources through the existing
+`Load LoD2 Buildings` input. Connect the API root or collection URL and the shared
+Spatial Context. A single supported collection is selected automatically; use
+`Layer` for its collection ID when more than one is available.
 
-The next proposed building-delivery extension is OGC API access to CityGML and
-CityJSON. This is separate from the current GeoJSON vector API reader and is
-not implemented in the building component. An API advertising building formats
-can serve a bounded selection without requiring the user to identify file tiles.
+Discovery follows advertised links and 3D representations rather than a list of
+provider domains. Supported collections advertise CityJSON, CityGML or CityJSON
+sequences. Ordinary GeoJSON collections belong in the vector workflow. APIs with
+custom wrappers, such as the current 3DBAG service, need a separate adapter and
+are not accepted as compatible 3D sources merely because they use OGC API routes.
 
-An HTML download directory is a different source type. Automatic tile selection
-would need a documented grid or spatial index, validated CRS and file coverage,
-and bounded listing/download handling. Do not infer arbitrary grids from names
-or download every file to discover the coverage. A provider adapter is appropriate
-where the published convention is explicit; share the download/cache and parsing
-infrastructure with other building sources.
+The loader requests the selected longitude/latitude bounds, follows next-page
+links in HTTP headers and JSON payloads, and decodes each page independently.
+It checks declared coordinates, conflicting duplicate objects, repeated pages
+and advertised totals. Required-page failures return an error. Cancellation
+stops the load before output publication.
 
-### Proposed behavior
+Source XY is transformed into the context CRS. CRS84h/EPSG:4979 and the supported
+ETRS89 UTM compound identifiers retain their declared source reference and Z
+values. **No vertical-datum conversion is performed.** A shared placement baseline
+does not reconcile ellipsoidal and national height systems; check that distinction
+when comparing API buildings with terrain or equivalent downloaded files.
 
-1. Follow advertised collection and CityGML/CityJSON links from a source URL.
-   Require the shared study area before requesting building geometry.
-2. Apply an area filter and follow all required pages within explicit limits.
-   Read paging links in HTTP headers as well as payloads. Decode each CityJSON
-   page with its own transform and vertex indices; retain building/part grouping
-   and detect repeated pages and duplicate objects.
-3. Preserve XYZ, declared horizontal/vertical references and source heights.
-   Support the required 3D coordinate identifiers explicitly; do not silently
-   reinterpret them as an unrelated 2D reference.
-4. Reuse validated downloads, progress and cancellation. A failed page, unsafe
-   tile selection or incomplete response must not be presented as complete output.
-5. Keep component inputs, GUIDs and shared localization/elevation rules unchanged.
-   Compare a bounded automatic load with the equivalent manual file import,
-   including a selection crossing a tile boundary.
+### Limits and reuse
 
-### NRW feasibility check — 2026-12-11
+Building pages have a 16 MiB response limit and a 64 MiB total transfer budget.
+Loads stop at 64 pages, 100,000 building/part sets or four million input
+coordinates. Requests allow 30 seconds each within a two-minute operation.
+Discovery is limited to 16 metadata documents, 128 collections and 4 MiB per
+document. Select a smaller area when a limit is reached.
 
-The [NRW building API](https://ogc-api.nrw.de/3dg/v1) advertises a `building`
-collection with CityGML, CityJSON and CityJSON sequence representations. Its
-[OpenAPI description](https://ogc-api.nrw.de/3dg/v1/api?f=json) provides `bbox`,
-`bbox-crs`, `crs`, `limit` and `offset`. The advertised maximum page size is 10,000
-features; child building parts do not count as separate top-level features.
+Fully parsed, transformable pages can be reused for five minutes in session
+memory, bounded to 64 entries and 64 MiB of retained text. This is separate from
+persistent file-download caches. A failed aggregate is never recorded as a
+complete study; validated earlier pages can help a subsequent retry.
 
-A small request near Cologne returned CityJSON with Solid geometry, a transform,
-XYZ vertices and `metadata.referenceSystem` set to `CRS84h`. One top-level building
-contained four BuildingPart objects. Following the HTTP `Link: rel="next"` returned
-a different building. A separate one-building CityGML request also returned XYZ
-geometry with a declared `CRS84h` reference. This establishes service delivery,
-not a completed Rhino import or alignment test.
+### NRW validation — 2026-12-11
 
-A repeatable bounded probe is:
+The public [NRW building API](https://ogc-api.nrw.de/3dg/v1) requires no account
+or API key for the tested requests. It advertises a `building` collection with
+CityGML, CityJSON and CityJSON sequence representations.
 
-```text
-https://ogc-api.nrw.de/3dg/v1/collections/building/items?f=cityjson&bbox=6.955,50.938,6.960,50.942&limit=1
-```
+The complete bounded request for WGS84 bounds `6.955,50.938,6.960,50.942`
+returned two pages, 764 building/part sets and 11,443 surfaces. A repeat reused
+both pages. A small native Rhino check produced 119 valid Breps and saved and
+reopened the Grasshopper definition without archive warnings. These checks
+establish loading and persistence; combined terrain alignment and vertical
+reference equivalence remain separate checks.
 
-This URL deliberately requests only one top-level building per page. It is not
-a complete-area download and is not yet a supported building component input.
-The current transforms do not support the default `CRS84h` or the
-advertised storage CRS `EPSG:5555`. Requests specifying the advertised projected
-CRS URI returned HTTP 400 during this check; resolving CRS negotiation and
-preserving the height reference are acceptance requirements, not completed work.
+See the [building API example](../../examples/COMPATIBILITY_WORKFLOWS.md#load-buildings-from-an-api)
+for copyable component inputs and console commands.
 
 The [NRW CityGML directory](https://www.opengeodata.nrw.de/produkte/geobasis/3dg/lod2_gml/lod2_gml/)
-provides individual GML tiles and declares EPSG:25832. The reported manual
-file/ZIP workflow works, but automatic selection from that directory remains a
-separate proposed route. Prefer the area-filtered API where its 3D format and
-coordinate handling can be verified; retain tile access for equivalent official
-file imports and sources without a suitable API.
+remains a manual file/folder/ZIP source. Automatic selection from an HTML directory
+needs a documented spatial index or grid; arbitrary filenames do not establish
+coverage. Keep this route for official files and providers without a supported
+area-filtered API.
+
+### Other providers
+
+The [3DBAG web-service documentation](https://docs.3dbag.nl/en/delivery/webservices/)
+describes a beta API with different response conventions. Its current collection
+metadata advertises GeoJSON while its building responses wrap CityJSONFeature
+content and use a native projected bounding box. It remains a follow-up adapter
+candidate, rather than a second verified live provider for this implementation.
+Generic CityGML and CityJSON-sequence delivery is covered by controlled tests.
 
 ## Validation
 

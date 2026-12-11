@@ -2,7 +2,7 @@
 
 This is the maintainer checklist for a release. For ordinary use, start with the
 [visual workflow](../docs/SHOWCASE.md) or [project-data guide](../docs/WORKING_WITH_PROJECT_DATA.md).
-The development work is merged into `main`; all twelve automated suites pass locally
+The development work is merged into `main`; all fourteen automated suites pass locally
 and run in CI on macOS and Windows. Unchecked native items below remain pending and are not implied
 by a successful console or CI run. The public package remains 0.4.0.
 
@@ -11,6 +11,34 @@ linked publicly for transparency, but ordinary users do not need to complete it
 before using the plugin.
 
 It is intentionally small and practical. The point is to confirm that the core data layers still feel aligned, usable, and trustworthy after changes.
+
+## Building API and OSM loading — 2026-12-11
+
+The Release build completes with zero warnings/errors. All fourteen console
+suites pass locally, including 26 building-API cases and seven OSM-loading cases;
+both suites are included in macOS/Windows CI. Ten component GUIDs and ordered
+input/output names remain unchanged.
+
+Native checks used Rhino 8.16 (`8.16.25042.13002`), Grasshopper 1.0.0008 and
+arm64 .NET 7.0.0 on macOS, with temporary development assemblies. The original
+Dev and package installations were restored byte-for-byte afterwards. No geometry
+was baked and the test model contained no objects.
+
+| Check | Observed result |
+| --- | --- |
+| Live building API | NRW root plus a small Cologne area in EPSG:25832 produced 12 building/part sets and 119 valid Breps. A repeated solve reused its page. |
+| Saved definition | The building component saved and reopened with 119 Breps and no archive warnings. |
+| OSM categories | Controlled responses produced building, road, water, green and rail geometry, including distinct way/relation IDs and a road also used as rail. |
+| Transform reuse | A 5,000-point OSM polyline retained expected placement with a prepared transform. |
+| Terrain sampling | A synthetic terrain midpoint retained its expected 3 m placed elevation. Updating terrain changed OSM placement even when the raw OSM data was cached. |
+
+A larger live Core API selection returned two pages, 764 building/part sets and
+11,443 surfaces. Live OSM endpoints returned HTTP 502 or an HTML backend error;
+therefore the OSM result above establishes controlled loading and conversion,
+not live-provider completeness or dense-area performance. Complete multi-layer
+studies, vertical reference comparisons and native Windows acceptance remain
+separate requirements. Copyable inputs are in the [API example](COMPATIBILITY_WORKFLOWS.md#load-buildings-from-an-api)
+and [OSM reproduction notes](RELIABILITY_WORKFLOWS.md#osm-retry-and-category-checks--2026-12-11).
 
 ## Recorded runtime check — 2026-11-02
 

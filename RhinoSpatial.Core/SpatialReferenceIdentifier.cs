@@ -28,6 +28,7 @@ internal static partial class SpatialReferenceIdentifier
         var adv = AdvUrn().Match(text);
         // The vertical reference is deliberately not transformed or relabelled.
         if (adv.Success) return "EPSG:258" + adv.Groups[1].Value;
+        if (IsCrs84h(text)) return "EPSG:4979";
         if (IsCrs84(text)) return "EPSG:4326";
         if (TryOgcUrl(text, out var uri))
         {
@@ -43,6 +44,7 @@ internal static partial class SpatialReferenceIdentifier
     public static bool IsCrs84(string? identifier)
     {
         var text = identifier?.Trim() ?? string.Empty;
+        if (IsCrs84h(text)) return true;
         if (text.Equals("CRS84", StringComparison.OrdinalIgnoreCase) ||
             text.Equals("CRS:84", StringComparison.OrdinalIgnoreCase) ||
             text.Equals("OGC:CRS84", StringComparison.OrdinalIgnoreCase) || Crs84Urn().IsMatch(text)) return true;
@@ -50,6 +52,15 @@ internal static partial class SpatialReferenceIdentifier
         var path = DefinitionPath().Match(uri.AbsolutePath);
         return path.Success && path.Groups[1].Value.Equals("OGC", StringComparison.OrdinalIgnoreCase) &&
             path.Groups[3].Value.Equals("CRS84", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsCrs84h(string text)
+    {
+        if (text.Equals("CRS84h", StringComparison.OrdinalIgnoreCase) || text.Equals("OGC:CRS84h", StringComparison.OrdinalIgnoreCase)) return true;
+        if (Regex.IsMatch(text, @"\Aurn:ogc:def:crs:OGC:([0-9]+(?:\.[0-9]+)*)?:CRS84h\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return true;
+        if (!TryOgcUrl(text, out var uri) || uri.Fragment.Length != 0) return false;
+        var path = DefinitionPath().Match(uri.AbsolutePath);
+        return path.Success && path.Groups[1].Value.Equals("OGC", StringComparison.OrdinalIgnoreCase) && path.Groups[3].Value.Equals("CRS84h", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string Epsg(ReadOnlySpan<char> code, string original)

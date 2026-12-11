@@ -150,13 +150,13 @@ namespace RhinoSpatial.Core
         List<LinearRing> OuterRings,
         List<LinearRing> InnerRings,
         Dictionary<string, string?> Tags
-    );
+    ) { public string SourceType { get; init; } = "way"; }
 
     public record OsmLinearFeature(
         long Id,
         LineString CenterLine,
         Dictionary<string, string?> Tags
-    );
+    ) { public string SourceType { get; init; } = "way"; }
 
     public record OsmDataSet(
         List<OsmAreaFeature> Buildings,

@@ -13,6 +13,7 @@ The compatibility work below is merged into `main` for the next release:
 | Area | What improves |
 | --- | --- |
 | Services and downloads | Feature paging, API collection discovery, direct vector/building downloads, terrain ATOM and source metadata |
+| Building APIs and OSM | Area-filtered 3D building downloads, reusable category requests and clearer partial-result diagnostics |
 | Building and image formats | CityJSON detail selection, sequences and templates; affine/world-file imagery; WMTS map services |
 | Remote rasters and local vectors | COG image/elevation windows and read-only GeoPackage feature layers |
 
@@ -44,8 +45,9 @@ records acceptance checks and efficiency measurements.
 | Order | Work | Everyday benefit |
 | --- | --- | --- |
 | Implemented in development | Consistent cancellation, bounded WMS/WCS/OSM transfers and reliable cache publication | Stop slow work, change the study area and retry without reusing an interrupted download |
-| Investigate first | Slow or incomplete OSM loads | Complete selected categories predictably and avoid repeated manual retries |
-| Proposed | Area-based CityGML/CityJSON APIs and indexed building downloads | Connect a source URL and let the shared area select the buildings or tiles |
+| Implemented in development; continue live validation | OSM category retry reuse, distinct source IDs, multi-category output and loading/conversion timings | Recover missing categories without downloading successful ones again and identify partial results |
+| Implemented in development | Area-based CityGML/CityJSON APIs | Connect an advertised 3D API and let the shared area select the buildings |
+| Follow-up | Indexed tile directories and custom building APIs | Extend compatibility where a published index or response convention supports reliable placement |
 | Planned | Windowed local terrain reads | Read the selected area without allocating a whole TIFF elevation grid |
 | Planned | Bounded remote BigTIFF handling | Use supported large raster products through the existing imagery and terrain components |
 
@@ -87,8 +89,10 @@ Continue collecting varied CityGML and CityJSON examples. Retain conservative bu
 
 ### Reliable OSM loading
 
-Reports of long loads, missing context and repeated recomputes need a focused
-reproduction. Record the loaded plugin build, selected area and enabled categories,
+Development fixes repeated successful-category downloads, way/relation ID
+collisions and features suppressed from other applicable categories. Status now
+separates data loading from geometry construction and warns about partial results.
+Continue testing dense real-world areas and public endpoint recovery. Record the loaded plugin build, selected area and enabled categories,
 then measure request time, parsing and Rhino geometry construction
 separately, using the same area and category choices on cold and repeated loads.
 Check tiled/category requests, endpoint retries and cache behavior. Distinguish
@@ -98,10 +102,11 @@ establish performance or completeness for dense real-world areas.
 
 ### Easier building downloads
 
-Extend the existing building source input to supported area-filtered 3D APIs and
-spatially indexed tile catalogues. The [building delivery proposal](technical/SOURCE_COMPATIBILITY.md#area-based-building-apis-and-tile-directories)
-records the NRW feasibility check, current limitations and acceptance criteria.
-Keep the workflow general across providers and retain manual file/folder imports.
+The existing building source input now supports APIs advertising CityJSON,
+CityGML or CityJSON sequences. The [building delivery reference](technical/SOURCE_COMPATIBILITY.md#area-based-building-apis-and-tile-directories)
+records NRW loading checks, shared limits and remaining provider differences.
+Indexed directories and custom APIs remain follow-ups; manual file/folder imports
+remain useful for equivalent official datasets.
 
 ### Useful outputs
 

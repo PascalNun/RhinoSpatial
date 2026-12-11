@@ -4,7 +4,8 @@ using System.Text.Json;
 
 namespace RhinoSpatial.Core;
 
-public record CityJsonSourceMetadata(string SrsName, BoundingBox2D? BoundingBox);
+public record CityJsonSourceMetadata(string SrsName, BoundingBox2D? BoundingBox)
+{ public string OriginalSrs { get; init; } = string.Empty; }
 
 public static class CityJsonReader
 {
@@ -13,15 +14,15 @@ public static class CityJsonReader
 
     public static CityJsonSourceMetadata ReadSourceMetadata(Stream stream, CancellationToken cancellationToken = default)
     {
-        string srs = ""; BoundingBox2D? bounds = null;
+        string srs = "", original = ""; BoundingBox2D? bounds = null;
         foreach (var (root, header) in Records(stream, cancellationToken))
         {
-            srs = ReadSrs(header);
+            original = ReadRawSrs(header); srs = ReadSrs(header);
             if (header.TryGetProperty("metadata", out var metadata) && metadata.TryGetProperty("geographicalExtent", out var extent))
             {
                 var a = extent.EnumerateArray().Select(Number).ToArray();
                 if (a.Length != 6 || a[0] > a[3] || a[1] > a[4]) throw new InvalidDataException("Invalid CityJSON geographicalExtent.");
-                return new(srs, new(a[0], a[1], a[3], a[4]));
+                return new(srs, new(a[0], a[1], a[3], a[4])) { OriginalSrs = original };
             }
             var vertices = Vertices(root, header);
             bounds = Union(bounds, Bounds(vertices));
@@ -31,7 +32,7 @@ public static class CityJsonReader
                         foreach (var g in geometry.EnumerateArray())
                             if (Type(g) == "GeometryInstance") bounds = Union(bounds, Bounds(InstanceVertices(g, header, vertices)));
         }
-        return new(srs, bounds);
+        return new(srs, bounds) { OriginalSrs = original };
     }
 
     public static List<Lod2Building> ReadBuildings(string text, string layer, BoundingBox2D? filterBounds = null)
@@ -146,12 +147,11 @@ public static class CityJsonReader
     private static string Type(JsonElement e) => e.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString()! : "";
     private static double Number(JsonElement e)
     { var n = e.GetDouble(); if (!double.IsFinite(n)) throw new InvalidDataException("CityJSON coordinates must be finite."); return n; }
-    private static string ReadSrs(JsonElement header)
+    private static string ReadSrs(JsonElement header) => SpatialReferenceTransform.NormalizeSrs(ReadRawSrs(header));
+    private static string ReadRawSrs(JsonElement header)
     {
         if (!header.TryGetProperty("metadata", out var m) || !m.TryGetProperty("referenceSystem", out var r)) return "";
-        var name = r.GetString() ?? "";
-        var match = System.Text.RegularExpressions.Regex.Match(name, @"(?:EPSG[/,:]+(?:0[/,:]+)?)(\d+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        return match.Success ? "EPSG:" + match.Groups[1].Value : "";
+        return r.GetString() ?? "";
     }
     private static List<Coordinate3D> Vertices(JsonElement root, JsonElement header)
     {

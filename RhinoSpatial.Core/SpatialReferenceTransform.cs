@@ -122,6 +122,10 @@ namespace RhinoSpatial.Core
             return normalizedSrs switch
             {
                 "EPSG:4326" => GeographicCoordinateSystem.WGS84,
+                "EPSG:4979" => GeographicCoordinateSystem.WGS84,
+                "EPSG:5554" => Utm(31, true),
+                "EPSG:5555" => Utm(32, true),
+                "EPSG:5556" => Utm(33, true),
                 "EPSG:4258" => GeographicCoordinateSystem.WGS84,
                 "EPSG:7415" => AmersfoortRdNew,
                 "EPSG:7423" => GeographicCoordinateSystem.WGS84,

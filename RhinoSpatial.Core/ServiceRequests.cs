@@ -69,7 +69,10 @@ internal static class ServiceRequests
         finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
 
-    internal static async Task<string> TextAsync(HttpResponseMessage response, int maximumBytes, CancellationToken token)
+    internal static async Task<string> TextAsync(HttpResponseMessage response, int maximumBytes, CancellationToken token) =>
+        (await TextWithLengthAsync(response, maximumBytes, token).ConfigureAwait(false)).Text;
+
+    internal static async Task<(string Text, long Bytes)> TextWithLengthAsync(HttpResponseMessage response, int maximumBytes, CancellationToken token)
     {
         using var output = new MemoryStream();
         await CopyAsync(response.Content, output, maximumBytes, token).ConfigureAwait(false);
@@ -85,7 +88,7 @@ internal static class ServiceRequests
         using var reader = new StreamReader(input, string.IsNullOrWhiteSpace(charset) ? Encoding.UTF8 : Encoding.GetEncoding(charset), true);
         var text = await reader.ReadToEndAsync().ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        return text;
+        return (text, output.Length);
     }
 
     internal static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken token)

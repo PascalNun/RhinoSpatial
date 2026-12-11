@@ -574,7 +574,7 @@ namespace RhinoSpatial.Core
         {
             if (!string.IsNullOrWhiteSpace(srsName) &&
                 !SpatialReferenceIdentifier.IsCrs84(srsName) &&
-                (SpatialReferenceTransform.NormalizeSrs(srsName) is "EPSG:4326" or "EPSG:4258" or "EPSG:7423" or "EPSG:4283" or "EPSG:7844"))
+                (SpatialReferenceTransform.NormalizeSrs(srsName) is "EPSG:4979" or "EPSG:4326" or "EPSG:4258" or "EPSG:7423" or "EPSG:4283" or "EPSG:7844"))
             {
                 var firstLooksLikeLatitude = Math.Abs(firstValue) <= 90;
                 var secondLooksLikeLatitude = Math.Abs(secondValue) <= 90;

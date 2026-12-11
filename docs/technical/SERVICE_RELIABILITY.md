@@ -67,6 +67,29 @@ Offline fixtures cover requests, file publication and cache recovery. Interactiv
 retry, obsolete-solve output and map transitions require the pending native
 Rhino checks.
 
+## OSM loading and recovery
+
+Development checks fresh category/tile entries before requesting them again.
+A retry after a water failure can reuse a successful road response, including a
+valid empty response. Incomplete aggregate results are not cached as complete
+studies. Cache keys retain exact selected bounds and distinguish way and relation
+IDs. A feature can contribute to every applicable enabled category.
+
+Malformed responses and open relation fragments fail visibly rather than becoming
+empty coverage or invented area boundaries. Older cached or unavailable categories
+produce a component warning. Ordinary endpoint failures remain distinct from
+deliberate cancellation and resource limits.
+
+Geometry conversion prepares one horizontal transform per polyline and one
+terrain sampler per averaging operation. Raw OSM data can be reused while placed
+geometry is rebuilt against the current terrain. Component status reports data
+loading time, geometry time and source feature count; these measurements help
+separate service delays from Rhino conversion costs.
+
+Seven deterministic cases and targeted native macOS checks are recorded in the
+[reproduction guide](../../examples/RELIABILITY_WORKFLOWS.md#osm-retry-and-category-checks--2026-12-11).
+Public endpoint availability and dense-area performance still require live checks.
+
 ## Proposed local terrain windows
 
 ### Evidence and scope

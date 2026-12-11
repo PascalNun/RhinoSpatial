@@ -14,7 +14,8 @@ for feature availability and the general workflow.
 - **Maps and imagery:** use WMTS through the existing map components and place world-file TIFF/PNG/JPEG images, including rotated footprints and clipped texture coordinates.
 - **Terrain:** load supported ATOM tile feeds as aligned mosaics, retaining missing elevations and rejecting incompatible grids or conflicting overlap heights.
 - **Remote rasters:** read supported COG image and elevation windows with bounded byte ranges, suitable overviews and masks. Unsupported files or servers return clear errors without a whole-file fallback.
-- **3D buildings:** load direct building downloads and additional CityJSON variants, including detail selection, sequences and geometry templates.
+- **3D buildings:** load direct building downloads and additional CityJSON variants, including detail selection, sequences and geometry templates. Discover supported 3D API collections, request buildings for the shared area, follow pages and reuse validated responses. NRW is verified without an account or API key.
+- **OSM:** reuse fresh category/tile results when retrying, keep way/relation IDs distinct and allow features in every applicable category. Report unavailable categories clearly and separate data loading from Rhino geometry time. Reuse prepared coordinate transforms during conversion and terrain sampling.
 - **Map orientation:** use additional API, feed, WMTS, GeoPackage and COG reference metadata without importing geometry or imagery. Saved selections retain priority.
 
 ### Placement and correctness

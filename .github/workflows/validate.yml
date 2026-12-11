@@ -58,6 +58,12 @@ jobs:
       - name: Check correctness regressions
         run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- correctness-check
 
+      - name: Check building API downloads
+        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- building-api-check
+
+      - name: Check OSM loading and recovery
+        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-loading-check
+
       - name: Check context sessions and project units
         run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- context-state-check
 

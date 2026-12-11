@@ -339,6 +339,7 @@ One `LoD2 Source` input accepts:
 
 - a LoD2 WFS service URL
 - an ATOM download-service URL with selectable CityGML tiles; development also accepts supported CityJSON tiles
+- an OGC API root or collection advertising CityJSON, CityGML or CityJSON sequences (development)
 - a direct supported building-file or ZIP/GMZ download URL (development)
 - local CityGML/GML/XML
 - local CityJSON
@@ -349,8 +350,8 @@ For WFS sources, select a building layer when needed. For ATOM and local data, `
 
 Public inputs:
 
-- `LoD2 Source` — WFS/ATOM URL, direct supported download URL, local file, folder, or ZIP path
-- `Layer` — optional WFS layer name or local output label
+- `LoD2 Source` — supported service/API URL, direct building download URL, local file, folder, or ZIP path
+- `Layer` — WFS layer name, building API collection ID when needed, or local output label
 - `Spatial Context` — the shared selected area and placement context
 
 Outputs are `Buildings` as a tree grouped by layer and building, plus `Status`.
@@ -366,6 +367,24 @@ Outputs are `Buildings` as a tree grouped by layer and building, plus `Status`.
 The same workflow applies across supported providers. The [worked examples](../examples/COMPATIBILITY_WORKFLOWS.md)
 and [source catalogue](TEST_SOURCES.md#lod2--citygml-buildings) keep specific URLs,
 sample areas and observed results together.
+
+### Area-based building APIs (development)
+
+Connect a compatible API root or collection and select a small study area.
+The loader discovers advertised 3D formats, requests the area and follows the
+required pages. Leave `Layer` empty for one supported collection; otherwise
+enter its ID. No additional component or manual tile selection is needed.
+
+`Status` reports pages, reused pages, building/part sets and conversion results.
+Validated pages can be reused for five minutes in session memory. A failed
+required page returns an error. Large studies may need a smaller area: limits
+include 64 pages, 64 MiB of data and a two-minute load deadline.
+
+Declared source heights are retained without vertical-datum conversion. Check
+height references before comparing with terrain. The [compatibility reference](technical/SOURCE_COMPATIBILITY.md#area-based-building-apis-and-tile-directories)
+contains exact formats and budgets; the [worked example](../examples/COMPATIBILITY_WORKFLOWS.md#load-buildings-from-an-api)
+records NRW inputs. Arbitrary HTML directories and custom API wrappers are not
+automatically supported.
 
 ### Automatic ATOM downloads
 
@@ -482,7 +501,14 @@ Available geometry outputs are:
 - `Green`
 - `Rail`
 
-The component also returns a `Status` message.
+The component also returns a `Status` message. Development builds report data
+loading and geometry construction time separately. Fresh category/tile downloads
+are reused during retries, including successful empty responses. Features can
+appear in multiple applicable categories, and way/relation IDs remain distinct.
+Unavailable or older cached categories produce a warning; read it before treating
+the output as a complete study. An incomplete relation is reported rather than
+closed with an invented boundary. Public Overpass availability can still limit
+loads; start with a small area and only the categories needed.
 
 OSM is community-maintained and should be treated as contextual reference unless the project explicitly accepts it as a source. The component is intentionally curated and should not become a full OSM query editor.
 
