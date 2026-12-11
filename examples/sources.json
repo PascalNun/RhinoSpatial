@@ -1252,6 +1252,59 @@
         "Requires a separate adapter; use supported downloaded CityJSON files for the current import workflow.",
         "Provider documentation: https://docs.3dbag.nl/en/delivery/webservices/"
       ]
+    },
+    {
+      "id": "lod2-ni-stac-candidate",
+      "type": "Building STAC catalogue",
+      "purpose": "Priority for shared spatial asset discovery",
+      "url": "https://lod.stac.lgln.niedersachsen.de/",
+      "notes": [
+        "Not implemented as a LoD2 source URL; metadata selection verified without credentials.",
+        "Probe: https://lod.stac.lgln.niedersachsen.de/search?collections=lod2&bbox=9.735,52.370,9.736,52.371&limit=1",
+        "Item LoD2_32_550_5802_1_ni advertises CityGML and 3D Shapefile assets. Only CityGML matches the existing building reader.",
+        "CityGML prefix declares urn:adv:crs:ETRS89_UTM32*DE_DHHN2016_NH; file size 49838412 bytes. Read only a 64 KiB range, no full import."
+      ],
+      "availability": "Research candidate; automatic loading not implemented",
+      "last_verified": "2026-12-11"
+    },
+    {
+      "id": "lod2-bavaria-metalink-candidate",
+      "type": "Building Metalink catalogue",
+      "purpose": "Follow-up for indexed tile downloads",
+      "url": "https://geodaten.bayern.de/opengeodata/OpenDataDetail.html?pn=lod2",
+      "notes": [
+        "Provider documents CityGML, EPSG:25832 and a 2 km grid; tile sizes approximately 10-100 MB.",
+        "Published index: https://geodaten.bayern.de/odd/a/lod2/citygml/meta/metalink/09.meta4",
+        "Automatic Metalink selection is not implemented. Documentation review, no full-tile import."
+      ],
+      "availability": "Research candidate; automatic loading not implemented",
+      "last_verified": "2026-12-11"
+    },
+    {
+      "id": "lod2-swiss-stac-candidate",
+      "type": "Building STAC catalogue",
+      "purpose": "Cross-provider asset format and CRS discovery",
+      "url": "https://data.geo.admin.ch/api/stac/v1/collections/ch.swisstopo.swissbuildings3d_2",
+      "notes": [
+        "Public metadata and bbox request verified without credentials; no building asset downloaded.",
+        "Probe: https://data.geo.admin.ch/api/stac/v1/collections/ch.swisstopo.swissbuildings3d_2/items?bbox=8.54,47.376,8.541,47.377&limit=1",
+        "Inspected 2.0 item advertises DXF ZIP; inspected 3.0 Beta item DWG/FileGDB ZIP. EPSG:2056. These formats/coordinates are not currently supported by the LoD2 reader."
+      ],
+      "availability": "Research candidate; automatic loading not implemented",
+      "last_verified": "2026-12-11"
+    },
+    {
+      "id": "lod2-finland-process-candidate",
+      "type": "Building OGC API Processes service",
+      "purpose": "Later queued file-delivery integration",
+      "url": "https://avoin-paikkatieto.maanmittauslaitos.fi/tiedostopalvelu/ogcproc/v1/",
+      "notes": [
+        "Official NLS product/service documentation lists CityGML building downloads, EPSG:3067 and a height reference.",
+        "Free service uses an API key; no authenticated probe was made.",
+        "Not supported by the current building API reader; requires process jobs, authentication and explicit coordinate handling."
+      ],
+      "availability": "Research candidate; automatic loading not implemented",
+      "last_verified": "2026-12-11"
     }
   ]
 }

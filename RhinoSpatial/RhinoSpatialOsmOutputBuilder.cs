@@ -2,6 +2,7 @@ using System.Threading;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Grasshopper.Kernel.Data;
@@ -27,71 +28,37 @@ namespace RhinoSpatial
         private const double DefaultBuildingHeight = 4.0;
         private const double DefaultRoadLaneWidth = 3.25;
 
-        public static GH_Structure<GH_Brep> BuildBuildingTree(IReadOnlyList<OsmAreaFeature> buildings, SpatialContext2D spatialContext, CancellationToken token = default)
+        public static GH_Structure<GH_Brep> BuildBuildingTree(IReadOnlyList<OsmAreaFeature> buildings, SpatialContext2D spatialContext, CancellationToken token = default, Action<string>? report = null)
         {
             var tree = new GH_Structure<GH_Brep>();
             var tolerance = RhinoDoc.ActiveDoc?.ModelAbsoluteTolerance ?? 0.01;
-
-            for (var featureIndex = 0; featureIndex < buildings.Count; featureIndex++)
+            for (var index = 0; index < buildings.Count; index++)
             {
                 token.ThrowIfCancellationRequested();
-                var building = buildings[featureIndex];
-                var path = new GH_Path(featureIndex);
-                tree.EnsurePath(path);
-
-                var minHeight = ResolveBuildingMinHeight(building.Tags);
-                var totalHeight = ResolveBuildingHeight(building.Tags);
-                var extrusionHeight = Math.Max(tolerance, totalHeight - minHeight);
-
-                foreach (var ring in building.OuterRings)
+                var building = buildings[index];
+                try
                 {
-                    token.ThrowIfCancellationRequested();
-                    if (!TryTransformRing(ring.Points, spatialContext, out var polyline, out var baseZ))
+                    var minimum = ResolveBuildingMinHeight(building.Tags);
+                    var height = Math.Max(tolerance, ResolveBuildingHeight(building.Tags) - minimum);
+                    var footprints = CreateAreaFootprints(building, spatialContext, minimum, tolerance, token);
+                    var output = new List<Brep>();
+                    foreach (var footprint in footprints)
                     {
-                        continue;
+                        token.ThrowIfCancellationRequested();
+                        var start = footprint.GetBoundingBox(true).Center;
+                        using var path = new LineCurve(start, start + new Vector3d(0, 0, height));
+                        var solid = footprint.Faces[0].CreateExtrusion(path, true);
+                        if (solid is null || !solid.IsValid || !solid.IsSolid)
+                            throw new InvalidDataException("The footprint could not form a closed building volume.");
+                        if (solid.SolidOrientation == BrepSolidOrientation.Inward) solid.Flip();
+                        output.Add(solid);
                     }
-
-                    var basePlaneZ = baseZ + minHeight;
-                    var footprintCurve = CreatePolylineCurveAtZ(polyline, basePlaneZ);
-                    if (footprintCurve is null)
-                    {
-                        continue;
-                    }
-
-                    var planarBreps = Brep.CreatePlanarBreps(footprintCurve, tolerance)?
-                        .Where(brep => brep is not null && brep.IsValid)
-                        .ToList() ?? new List<Brep>();
-                    if (planarBreps.Count == 0)
-                    {
-                        continue;
-                    }
-
-                    if (extrusionHeight > tolerance)
-                    {
-                        var extrusionSurface = Surface.CreateExtrusion(footprintCurve, new Vector3d(0.0, 0.0, extrusionHeight));
-                        if (extrusionSurface is not null)
-                        {
-                            var brep = extrusionSurface.ToBrep();
-                            var cappedBrep = brep?.CapPlanarHoles(tolerance) ?? brep;
-
-                            if (cappedBrep is not null && cappedBrep.IsValid)
-                            {
-                                tree.Append(new GH_Brep(cappedBrep), path);
-                                continue;
-                            }
-                        }
-                    }
-
-                    foreach (var footprint in planarBreps)
-                    {
-                        if (footprint.IsValid)
-                        {
-                            tree.Append(new GH_Brep(footprint), path);
-                        }
-                    }
+                    var branch = new GH_Path(index);
+                    foreach (var solid in output) tree.Append(new GH_Brep(solid), branch);
                 }
+                catch (Exception ex) when (ex is InvalidDataException or ArgumentException or InvalidOperationException)
+                { report?.Invoke($"building {building.SourceType}/{building.Id}: {ex.Message}"); }
             }
-
             return tree;
         }
 
@@ -217,9 +184,9 @@ namespace RhinoSpatial
             return tree;
         }
 
-        public static GH_Structure<IGH_GeometricGoo> BuildGreenTree(IReadOnlyList<OsmAreaFeature> greenAreas, SpatialContext2D spatialContext, CancellationToken token = default)
+        public static GH_Structure<IGH_GeometricGoo> BuildGreenTree(IReadOnlyList<OsmAreaFeature> greenAreas, SpatialContext2D spatialContext, CancellationToken token = default, Action<string>? report = null)
         {
-            return BuildAreaTree(greenAreas, spatialContext, token);
+            return BuildAreaTree(greenAreas, spatialContext, token, report);
         }
 
         public static GH_Structure<IGH_GeometricGoo> BuildRailTree(IReadOnlyList<OsmLinearFeature> rails, SpatialContext2D spatialContext, CancellationToken token = default)
@@ -244,34 +211,64 @@ namespace RhinoSpatial
             return tree;
         }
 
-        private static GH_Structure<IGH_GeometricGoo> BuildAreaTree(IReadOnlyList<OsmAreaFeature> areas, SpatialContext2D spatialContext, CancellationToken token)
+        private static GH_Structure<IGH_GeometricGoo> BuildAreaTree(IReadOnlyList<OsmAreaFeature> areas, SpatialContext2D context, CancellationToken token, Action<string>? report)
         {
             var tree = new GH_Structure<IGH_GeometricGoo>();
             var tolerance = RhinoDoc.ActiveDoc?.ModelAbsoluteTolerance ?? 0.01;
-
-            for (var featureIndex = 0; featureIndex < areas.Count; featureIndex++)
+            for (var index = 0; index < areas.Count; index++)
             {
                 token.ThrowIfCancellationRequested();
-                var area = areas[featureIndex];
-                var path = new GH_Path(featureIndex);
-                tree.EnsurePath(path);
-
-                foreach (var ring in area.OuterRings)
+                var area = areas[index];
+                try
                 {
-                    if (!TryTransformRing(ring.Points, spatialContext, out var polyline, out var baseZ))
-                    {
-                        continue;
-                    }
-
-                    var planarBreps = CreatePlanarBreps(polyline, baseZ, tolerance);
-                    foreach (var brep in planarBreps.Where(candidate => candidate is not null && candidate.IsValid))
-                    {
-                        tree.Append(new GH_Brep(brep), path);
-                    }
+                    var footprints = CreateAreaFootprints(area, context, 0, tolerance, token);
+                    foreach (var footprint in footprints) tree.Append(new GH_Brep(footprint), new GH_Path(index));
                 }
+                catch (Exception ex) when (ex is InvalidDataException or ArgumentException or InvalidOperationException)
+                { report?.Invoke($"green area {area.SourceType}/{area.Id}: {ex.Message}"); }
             }
-
             return tree;
+        }
+
+        private static List<Brep> CreateAreaFootprints(OsmAreaFeature area, SpatialContext2D context, double heightOffset, double tolerance, CancellationToken token)
+        {
+            var shells = new List<(Polyline Outer, double Z, NtsGeometry Region, List<Polyline> Holes)>();
+            foreach (var ring in area.OuterRings)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!TryTransformRing(ring.Points, context, out var outer, out var z) || !TryCreatePolygonRegion(outer, out var region))
+                    throw new InvalidDataException("An outer boundary is invalid or cannot be placed.");
+                shells.Add((outer, z + heightOffset, region, new List<Polyline>()));
+            }
+            foreach (var ring in area.InnerRings)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!RhinoSpatialContextTools.TryTransformPolyline(ring.Points, context, "EPSG:4326", 0, true, out var hole) || !TryCreatePolygonRegion(hole, out var region))
+                    throw new InvalidDataException("An inner boundary is invalid or cannot be placed.");
+                // Attach a hole to its smallest containing shell. Disjoint footprints
+                // keep their own terrain elevation; nested islands keep their shell.
+                var owner = -1;
+                for (var index = 0; index < shells.Count; index++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (shells[index].Region.Covers(region) && (owner < 0 || shells[index].Region.Area < shells[owner].Region.Area)) owner = index;
+                }
+                if (owner < 0) throw new InvalidDataException("An inner boundary lies outside every outer boundary.");
+                shells[owner].Holes.Add(hole);
+            }
+            var result = new List<Brep>();
+            foreach (var shell in shells)
+            {
+                token.ThrowIfCancellationRequested();
+                var boundaries = new List<Curve> { CreatePolylineCurveAtZ(shell.Outer, shell.Z)! };
+                boundaries.AddRange(shell.Holes.Select(hole => (Curve)CreatePolylineCurveAtZ(hole, shell.Z)!));
+                var breps = Brep.CreatePlanarBreps(boundaries, tolerance);
+                if (breps is null || breps.Length != 1 || !breps[0].IsValid)
+                    throw new InvalidDataException("The boundaries could not form a valid footprint with its holes.");
+                result.Add(breps[0]);
+            }
+            if (result.Count == 0) throw new InvalidDataException("No usable outer boundary was provided.");
+            return result;
         }
 
         private static bool TryTransformRing(

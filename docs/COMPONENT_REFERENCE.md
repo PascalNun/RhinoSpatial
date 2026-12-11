@@ -505,6 +505,10 @@ The component also returns a `Status` message. Development builds report data
 loading and geometry construction time separately. Fresh category/tile downloads
 are reused during retries, including successful empty responses. Features can
 appear in multiple applicable categories, and way/relation IDs remain distinct.
+During loading, the component shows the current category/tile, endpoint and
+geometry stage. Building courtyards and green-area holes are retained; skipped
+footprint conversions are reported with source IDs. Within a load, rate-limited
+or repeatedly unavailable endpoints are avoided for subsequent categories.
 Unavailable or older cached categories produce a warning; read it before treating
 the output as a complete study. An incomplete relation is reported rather than
 closed with an invented boundary. Public Overpass availability can still limit

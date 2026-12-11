@@ -31,6 +31,8 @@ for feature availability and the general workflow.
 - Carry cancellation and deadlines through WMS, WCS and OSM loading so interrupted work does not fall back or replace newer output. Reject incomplete Overpass results and avoid caching reduced category results as complete studies.
 - Validate downloaded images and coverages before cache reuse, preserve existing texture assets and avoid reusing failed metadata requests. Stream WCS multipart data with less memory and reuse coordinate transformations during conversion.
 
+- Preserve courtyards and holes in OSM building/green output, retain outward building solids and report skipped footprint conversions. Show active loading/conversion stages and avoid repeated HTTP 429/502/503 endpoint failures across categories within a load.
+
 ### Documentation, dependencies and validation
 
 - Add a [documentation index](docs/README.md), organize technical references by subject and refresh workflow guides around the complete toolkit. Keep provider-specific examples and detailed format information in supporting material.

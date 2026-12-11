@@ -98,7 +98,12 @@ separately, using the same area and category choices on cold and repeated loads.
 Check tiled/category requests, endpoint retries and cache behavior. Distinguish
 missing source data from failed or incomplete requests, make partial results
 clear, and verify cancellation and recovery. Existing synthetic tests do not
-establish performance or completeness for dense real-world areas.
+establish performance or completeness for dense real-world areas. Next, improve
+request coordination and large-relation handling, preserve courtyard/landscape
+holes during conversion, bound costly geometry operations and show live loading
+stages. Hole preservation, per-load HTTP 429/502/503 endpoint handling and
+request/conversion stage messages are now implemented in development. The [OSM improvement plan](technical/SERVICE_RELIABILITY.md#next-osm-improvements)
+records priorities and acceptance checks.
 
 ### Easier building downloads
 
@@ -106,7 +111,10 @@ The existing building source input now supports APIs advertising CityJSON,
 CityGML or CityJSON sequences. The [building delivery reference](technical/SOURCE_COMPATIBILITY.md#area-based-building-apis-and-tile-directories)
 records NRW loading checks, shared limits and remaining provider differences.
 Indexed directories and custom APIs remain follow-ups; manual file/folder imports
-remain useful for equivalent official datasets.
+remain useful for equivalent official datasets. The [provider review](technical/BUILDING_DOWNLOAD_PROVIDERS.md)
+prioritizes shared STAC asset selection, verified against Niedersachsen metadata,
+then a 3DBAG response adapter. Other catalogue protocols and asset formats remain
+separate compatibility work.
 
 ### Useful outputs
 

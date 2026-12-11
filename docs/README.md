@@ -56,6 +56,7 @@ These pages explain supported formats, design constraints, validation methods
 and measured limits.
 
 - [Service and download compatibility](technical/SOURCE_COMPATIBILITY.md)
+- [Building download providers and integration priorities](technical/BUILDING_DOWNLOAD_PROVIDERS.md)
 - [Building and imagery formats](technical/BUILDING_AND_IMAGE_FORMATS.md)
 - [Remote rasters and GeoPackage](technical/REMOTE_RASTERS_AND_GEOPACKAGE.md)
 - [Reader correctness](technical/READER_INTEGRITY.md)

@@ -40,6 +40,30 @@ studies, vertical reference comparisons and native Windows acceptance remain
 separate requirements. Copyable inputs are in the [API example](COMPATIBILITY_WORKFLOWS.md#load-buildings-from-an-api)
 and [OSM reproduction notes](RELIABILITY_WORKFLOWS.md#osm-retry-and-category-checks--2026-12-11).
 
+## OSM footprint and recovery follow-up — 2026-12-11
+
+All fourteen automated suites pass locally, with the OSM loading suite expanded
+to ten cases. The Release build has zero warnings/errors. Existing component
+GUIDs and ordered ports are retained.
+
+[check_osm_geometry.py](check_osm_geometry.py) passed ten checks in native Rhino
+8.16 / Grasshopper 1.0.0008 / arm64 .NET 7: building courtyard volume and outward
+orientation, green-area holes, plain footprints, reversed rings, disjoint parts,
+nested islands, minimum building heights and diagnostics for orphan holes.
+The invalid-hole cases returned no fabricated footprint and reported the source ID.
+
+Four additional component checks passed against the installed development build:
+119 valid live NRW Breps with page reuse, all five OSM categories from controlled
+responses, placement of a 5,000-point polyline and API definition save/reopen with
+no archive warnings. Terrain midpoint sampling remained 3 m, and recomputed OSM
+geometry reflected updated terrain despite cached raw source data. No geometry
+was baked and the model remained empty.
+
+These results validate the targeted changes, not dense-area speed or public
+Overpass availability. Large-relation handling and bounded geometry unions remain
+planned. Loading-stage callbacks are asynchronous and guarded against obsolete
+solves; broader visual progress/cancellation cases remain on the host checklist.
+
 ## Recorded runtime check — 2026-11-02
 
 All eleven console suites also passed using the arm64 .NET 7.0.0 runtime bundled

@@ -86,9 +86,60 @@ geometry is rebuilt against the current terrain. Component status reports data
 loading time, geometry time and source feature count; these measurements help
 separate service delays from Rhino conversion costs.
 
-Seven deterministic cases and targeted native macOS checks are recorded in the
+Ten deterministic loading cases, ten native geometry cases and targeted component checks are recorded in the
 [reproduction guide](../../examples/RELIABILITY_WORKFLOWS.md#osm-retry-and-category-checks--2026-12-11).
 Public endpoint availability and dense-area performance still require live checks.
+
+The component now shows request units/endpoints and geometry stages during work.
+Within a load it stops immediately retrying HTTP 429 responses and avoids reusing
+an endpoint that exhausted its HTTP 502/503 attempts for subsequent categories.
+A later load can try it again. Successful category/tile data remains reusable.
+
+Building and green-area conversion preserve inner rings. Holes are assigned to
+their containing footprint, disjoint parts retain their terrain placement and
+building volumes are oriented outward. Invalid footprints produce skipped-feature
+diagnostics and a warning rather than filled courtyards or silent omissions.
+
+### Next OSM improvements
+
+The next changes should improve the existing loading and geometry pipeline while
+retaining its shared context, component connections and curated categories.
+Code inspection identifies the following priorities; dense-area speed gains still
+need measurements before a particular approach is adopted.
+
+| Priority | Change | Acceptance check |
+| --- | --- | --- |
+| First | Coordinate requests across a solve: reuse identical in-flight work, remember temporarily failing endpoints, respect server backoff and retry only unfinished units | A failed endpoint is not tried again for every category/tile; a recovered category does not refetch successful units; cancellation stops queued work |
+| First | Bound large relation delivery and avoid requesting the same relation through neighboring tiles | A small study intersecting a large lake or forest stays within transfer/coordinate limits and preserves complete boundaries and holes |
+| Implemented in development | Preserve inner rings in building and green-area conversion and report conversion failures | Courtyards and landscape holes remain open; valid source features skipped during conversion have a reason rather than disappearing silently |
+| Next | Bound geometry processing and measure road/water union and smoothing separately | Dense road and water cases record conversion cost and remain interruptible between bounded batches; output stays within an agreed geometric tolerance |
+| Next | Show loading stages, category/tile completion, cache age and the extent of partial output | Users can distinguish a busy provider, local conversion and a finished partial study without repeated recomputes |
+
+Current requests select objects by bounding box and use unrestricted `out geom`.
+A matching relation can therefore bring geometry far beyond the study area, as
+explained in the [Overpass bounding-box documentation](https://dev.overpass-api.de/overpass-doc/en/full_data/bbox.html).
+Cropping the returned coordinates is not sufficient by itself: it can leave
+open relation fragments. Any replacement must preserve boundary topology or
+report unsupported/incomplete geometry, rather than invent closing edges.
+
+Current category/tile batches run sequentially. Unavailable-endpoint information
+is reused within that load; broader request coordination remains planned. Road and water conversion then perform whole-result
+unions; road cleanup and smoothing add several buffer operations. Cancellation
+checks surround loops but cannot interrupt a single geometry-library call. These
+are reasons to investigate request planning and bounded geometry work, not proof
+that either stage dominates every reported slow load.
+
+Public Overpass has shared request slots and rate limits. Follow its
+[resource-sharing guidance](https://dev.overpass-api.de/overpass-doc/en/preface/commons.html)
+when designing the scheduler: reduce duplicated work, use backoff and keep
+concurrency conservative. Adding many parallel requests or rotating endpoints
+is not an acceptance criterion for reliability.
+
+Use controlled failures, dense urban roads, a courtyard building and a small area
+crossing a large water/woodland relation. Compare cold/repeated data time,
+bytes, requests, source features, converted/skipped features and geometry time.
+If geometry caching becomes justified, its identity must include terrain changes,
+placement, model units and tolerance so it cannot reuse an obsolete result.
 
 ## Proposed local terrain windows
 

@@ -12,8 +12,9 @@ internal static class OsmLoadingChecks
     private sealed class Handler(Func<string,HttpResponseMessage> send) : HttpMessageHandler
     {
         public int Calls;
+        public Func<HttpRequestMessage,string,HttpResponseMessage>? Route;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
-        { Calls++;return send(await request.Content!.ReadAsStringAsync(token)); }
+        { Calls++;var query=await request.Content!.ReadAsStringAsync(token);return Route is null?send(query):Route(request,query); }
     }
     private static HttpResponseMessage Reply(string body)=>new(HttpStatusCode.OK){Content=new StringContent(body,Encoding.UTF8,"application/json")};
     private static OsmRequestOptions Options=>new(){BaseUrl="https://provider.test/osm",BoundingBox4326=new(7,51,7.001,51.001),IncludeBuildings=false,IncludeRoads=true};
@@ -74,6 +75,32 @@ internal static class OsmLoadingChecks
             var incomplete=AreaRelation.Replace(",{\"lon\":7.002,\"lat\":51}]", "]");
             using var h=new Handler(_=>Reply("{\"elements\":["+incomplete+"]}"));using var http=new HttpClient(h);
             try{await new OsmClient(http).LoadDataAsync(Options with{IncludeRoads=false,IncludeWater=true});throw new Exception("Incomplete ring accepted");}catch(InvalidOperationException){}
+        });
+        foreach(var status in new[]{HttpStatusCode.TooManyRequests,HttpStatusCode.BadGateway})
+        await Check("Do not repeat unavailable endpoints across categories: "+status,async()=>
+        {
+            int primary=0,backup=0;bool recover=false;
+            using var h=new Handler(_=>throw new Exception("Unexpected route"));
+            h.Route=(request,query)=>
+            {
+                if(request.RequestUri!.Host=="overpass-api.de")
+                {primary++;if(!recover)return new(status){Content=new StringContent("Unavailable")};}
+                else backup++;
+                return Reply(query.Contains("water")?"{\"elements\":["+AreaWay+"]}":Road);
+            };
+            using var http=new HttpClient(h);var c=new OsmClient(http);var options=Options with{BaseUrl="",IncludeWater=true};
+            var result=await c.LoadDataAsync(options);
+            Need(result.Roads.Count==1&&result.WaterAreas.Count==1&&backup==2,"Fallback lost a category");
+            var failures=status==HttpStatusCode.TooManyRequests?1:2;Need(primary==failures,"Unavailable primary retried for another category");
+            recover=true;await c.LoadDataAsync(options with{BoundingBox4326=new(7,51,7.002,51.002)});
+            Need(primary>failures,"Endpoint failure leaked into a later load");
+        });
+        await Check("Progress identifies request units and cached results",async()=>
+        {
+            using var h=new Handler(q=>Reply(q.Contains("water")?"{\"elements\":["+AreaWay+"]}":Road));
+            using var http=new HttpClient(h);var c=new OsmClient(http);var notes=new List<string>();var options=Options with{IncludeWater=true};
+            await c.LoadDataAsync(options,notes.Add);Need(notes.Any(n=>n.Contains("Roads (1/2)"))&&notes.Any(n=>n.Contains("Water (2/2)")),"Request progress missing");
+            notes.Clear();await c.LoadDataAsync(options,notes.Add);Need(h.Calls==2&&notes.Any(n=>n.Contains("reused recent data")),"Cache progress missing");
         });
         Console.WriteLine($"OSM loading checks passed: {count}.");
     }

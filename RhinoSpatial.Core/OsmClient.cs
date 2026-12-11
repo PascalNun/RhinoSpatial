@@ -83,10 +83,11 @@ namespace RhinoSpatial.Core
         }
 
         public Task<OsmDataSet> LoadDataAsync(OsmRequestOptions options) => LoadDataAsync(options, CancellationToken.None);
-        public Task<OsmDataSet> LoadDataAsync(OsmRequestOptions options, CancellationToken token) =>
-            ServiceRequests.RunAsync(_policy, token, ct => LoadDataCoreAsync(options, ct));
+        public Task<OsmDataSet> LoadDataAsync(OsmRequestOptions options, CancellationToken token) => LoadDataAsync(options, null, token);
+        public Task<OsmDataSet> LoadDataAsync(OsmRequestOptions options, Action<string>? progress, CancellationToken token = default) =>
+            ServiceRequests.RunAsync(_policy, token, ct => LoadDataCoreAsync(options, progress, ct));
 
-        private async Task<OsmDataSet> LoadDataCoreAsync(OsmRequestOptions options, CancellationToken token)
+        private async Task<OsmDataSet> LoadDataCoreAsync(OsmRequestOptions options, Action<string>? progress, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             if (!options.IncludeBuildings &&
@@ -101,6 +102,7 @@ namespace RhinoSpatial.Core
             var cacheKey = BuildCacheKey(options);
             if (TryGetCachedDataSet(cacheKey, allowStale: false, out var freshCachedDataSet))
             {
+                progress?.Invoke("OSM: reused recent data");
                 return freshCachedDataSet with { StatusNote = "Reused recent OSM data for the unchanged area and categories." };
             }
 
@@ -111,6 +113,8 @@ namespace RhinoSpatial.Core
             var unavailableCategories = new List<string>();
             var cachedCategories = new List<string>();
             var successfulBatches = 0;
+            var unavailableEndpoints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var batchIndex = 0;
 
             try
             {
@@ -118,6 +122,7 @@ namespace RhinoSpatial.Core
                 {
                     token.ThrowIfCancellationRequested();
                     var batchCacheKey = BuildCacheKey(queryBatch.Options);
+                    progress?.Invoke($"OSM: {queryBatch.Label} ({++batchIndex}/{queryBatches.Count})");
 
                     try
                     {
@@ -128,7 +133,7 @@ namespace RhinoSpatial.Core
                             successfulBatches++;
                             continue;
                         }
-                        var batchResult = await LoadBatchAsync(queryBatch, failureMessages, token).ConfigureAwait(false);
+                        var batchResult = await LoadBatchAsync(queryBatch, failureMessages, unavailableEndpoints, progress, token).ConfigureAwait(false);
                         successfulBatches++;
                         combinedDataSet = MergeDataSets(combinedDataSet, batchResult.DataSet);
                         CheckDataBudget(combinedDataSet);
@@ -232,14 +237,16 @@ namespace RhinoSpatial.Core
             throw new InvalidOperationException(BuildFailureMessage(failureMessages));
         }
 
-        private async Task<(OsmDataSet DataSet, string StatusNote)> LoadBatchAsync(QueryBatch queryBatch, List<string> failureMessages, CancellationToken token)
+        private async Task<(OsmDataSet DataSet, string StatusNote)> LoadBatchAsync(QueryBatch queryBatch, List<string> failureMessages, HashSet<string> unavailableEndpoints, Action<string>? progress, CancellationToken token)
         {
             var query = BuildOverpassQuery(queryBatch.Options);
             var candidateBaseUrls = ResolveCandidateBaseUrls(queryBatch.Options.BaseUrl);
 
             foreach (var candidateBaseUrl in candidateBaseUrls)
             {
+                if (unavailableEndpoints.Contains(candidateBaseUrl)) continue;
                 var maxAttempts = ShouldRetryEndpoints(queryBatch.Options.BaseUrl) ? 2 : 1;
+                progress?.Invoke($"OSM: {queryBatch.Label} via {new Uri(candidateBaseUrl).Host}");
 
                 for (var attempt = 0; attempt < maxAttempts; attempt++)
                 {
@@ -253,12 +260,17 @@ namespace RhinoSpatial.Core
                     {
                         failureMessages.Add($"{queryBatch.Label}: {ex.Message}");
 
+                        // Rate limiting requires backoff, not an immediate duplicate request.
+                        if (ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests })
+                        { unavailableEndpoints.Add(candidateBaseUrl); break; }
                         if (attempt + 1 < maxAttempts && IsTransientFailure(ex))
                         {
                             await Task.Delay(TimeSpan.FromMilliseconds(250 * (attempt + 1)), token).ConfigureAwait(false);
                             continue;
                         }
 
+                        if (ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.BadGateway or System.Net.HttpStatusCode.ServiceUnavailable })
+                            unavailableEndpoints.Add(candidateBaseUrl);
                         break;
                     }
                 }

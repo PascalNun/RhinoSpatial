@@ -89,7 +89,7 @@ Run the additional deterministic cases with:
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release -- osm-loading-check
 ```
 
-Seven checks cover retrying only failed categories, caching valid empty results,
+Ten checks cover retrying only failed categories, caching valid empty results,
 distinct way/relation IDs, features belonging to several categories, exact area
 cache keys, malformed responses and incomplete relation rings. A road request
 succeeded once while the failed water category retried; the road was not fetched
@@ -117,3 +117,24 @@ Continue checking dense areas, category completeness and endpoint recovery in
 Rhino. Start with a small area and the categories needed for the study; compare
 cold and repeated data/geometry timings before attributing a slow solve to either
 the service or Rhino conversion.
+
+
+### Footprints, stages and endpoint recovery
+
+The loading suite also verifies that rate-limited/unavailable endpoints are not
+retried for every category, later loads can recover, and progress distinguishes
+request units from reused data. HTTP 429 does not trigger an immediate duplicate
+request; exhausted HTTP 502/503 endpoints are skipped for the rest of that load.
+This does not implement a general cross-load scheduler or all Retry-After cases.
+
+Run [check_osm_geometry.py](check_osm_geometry.py) in Rhino 8's Python editor after
+loading Grasshopper and the development build. It checks ten cases without baking:
+courtyard volume, landscape holes, plain footprints, reversed rings, disjoint
+parts, nested islands, minimum heights and invalid-hole diagnostics. Building
+volumes must be valid, closed and outward. Core reader tests alone cannot verify
+these Rhino Brep properties.
+
+The component displays request and geometry stages while work runs. Its final
+status warns about skipped building/green features and gives example source IDs.
+Large-relation delivery and bounded road/water unions remain follow-ups in the
+[OSM improvement plan](../docs/technical/SERVICE_RELIABILITY.md#next-osm-improvements).

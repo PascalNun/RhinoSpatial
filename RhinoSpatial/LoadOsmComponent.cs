@@ -12,6 +12,7 @@ namespace RhinoSpatial
     {
         private const string DefaultOverpassUrl = "https://overpass-api.de/api/interpreter";
         private readonly OsmClient _osmClient = new();
+        private int _progressVersion;
 
         public class SolveResults
         {
@@ -223,7 +224,7 @@ namespace RhinoSpatial
             return true;
         }
 
-        private SolveResults Compute(RequestData requestData, CancellationToken token)
+        private SolveResults Compute(RequestData requestData, CancellationToken token, Action<string> progress)
         {
             if (!RhinoSpatialContextTools.TryResolveBoundingBoxForSrs(
                     requestData.SpatialContext,
@@ -248,22 +249,30 @@ namespace RhinoSpatial
                 IncludeWater = requestData.IncludeWater,
                 IncludeGreen = requestData.IncludeGreen,
                 IncludeRail = requestData.IncludeRail
-            }, token).GetAwaiter().GetResult();
+            }, progress, token).GetAwaiter().GetResult();
 
             var dataMilliseconds = timer.ElapsedMilliseconds;
             timer.Restart();
+            var geometryFailures = 0;
+            var geometryNotes = new System.Collections.Generic.List<string>();
+            void ReportGeometry(string message) { geometryFailures++; if (geometryNotes.Count < 4) geometryNotes.Add(message); }
+            progress("OSM: building geometry");
             var buildingTree = requestData.IncludeBuildings
-                ? RhinoSpatialOsmOutputBuilder.BuildBuildingTree(dataSet.Buildings, requestData.SpatialContext, token)
+                ? RhinoSpatialOsmOutputBuilder.BuildBuildingTree(dataSet.Buildings, requestData.SpatialContext, token, ReportGeometry)
                 : new GH_Structure<GH_Brep>();
+            progress("OSM: road geometry");
             var roadTree = requestData.IncludeRoads
                 ? RhinoSpatialOsmOutputBuilder.BuildRoadTree(dataSet.Roads, requestData.SpatialContext, token)
                 : new GH_Structure<IGH_GeometricGoo>();
+            progress("OSM: water geometry");
             var waterTree = requestData.IncludeWater
                 ? RhinoSpatialOsmOutputBuilder.BuildWaterTree(dataSet.WaterAreas, requestData.SpatialContext, token)
                 : new GH_Structure<IGH_GeometricGoo>();
+            progress("OSM: green geometry");
             var greenTree = requestData.IncludeGreen
-                ? RhinoSpatialOsmOutputBuilder.BuildGreenTree(dataSet.GreenAreas, requestData.SpatialContext, token)
+                ? RhinoSpatialOsmOutputBuilder.BuildGreenTree(dataSet.GreenAreas, requestData.SpatialContext, token, ReportGeometry)
                 : new GH_Structure<IGH_GeometricGoo>();
+            progress("OSM: rail geometry");
             var railTree = requestData.IncludeRail
                 ? RhinoSpatialOsmOutputBuilder.BuildRailTree(dataSet.Rails, requestData.SpatialContext, token)
                 : new GH_Structure<IGH_GeometricGoo>();
@@ -275,6 +284,7 @@ namespace RhinoSpatial
                 dataSet.GreenAreas.Count +
                 dataSet.Rails.Count;
 
+            var geometryNote = geometryFailures == 0 ? "" : $" Skipped {geometryFailures} OSM feature(s) during geometry conversion: {string.Join("; ", geometryNotes)}.";
             return new SolveResults
             {
                 Buildings = buildingTree,
@@ -283,25 +293,37 @@ namespace RhinoSpatial
                 Green = greenTree,
                 Rail = railTree,
                 Status = totalFeatureCount == 0
-                    ? "No OSM geometry was returned inside the current Spatial Context. " + dataSet.StatusNote
-                    : BuildStatusMessage(requestData, dataSet) + $" Data: {dataMilliseconds} ms; geometry: {timer.ElapsedMilliseconds} ms; {totalFeatureCount} source features.",
-                MessageLevel = ResolveMessageLevel(totalFeatureCount, dataSet)
+                    ? "No OSM geometry was returned inside the current Spatial Context. " + dataSet.StatusNote + geometryNote
+                    : BuildStatusMessage(requestData, dataSet) + $" Data: {dataMilliseconds} ms; geometry: {timer.ElapsedMilliseconds} ms; {totalFeatureCount} source features." + geometryNote,
+                MessageLevel = geometryFailures > 0 ? GH_RuntimeMessageLevel.Warning : ResolveMessageLevel(totalFeatureCount, dataSet)
             };
         }
 
         private SolveResults ComputeSafe(RequestData requestData, CancellationToken token)
         {
+            var version = Interlocked.Increment(ref _progressVersion);
+            var active = 1;
+            void Progress(string text) => Eto.Forms.Application.Instance?.AsyncInvoke(() =>
+            {
+                if (Volatile.Read(ref active) != 0 && Volatile.Read(ref _progressVersion) == version && !token.IsCancellationRequested && OnPingDocument() is not null)
+                { Message = text; OnDisplayExpired(false); }
+            });
             try
             {
-                return SourceSolveDeadline.Run(token, ct => Compute(requestData, ct));
+                return SourceSolveDeadline.Run(token, ct => Compute(requestData, ct, Progress));
             }
             catch (Exception ex)
             {
-                return new SolveResults
+                return new SolveResults { Status = ex.Message, MessageLevel = GH_RuntimeMessageLevel.Error };
+            }
+            finally
+            {
+                Volatile.Write(ref active, 0);
+                Eto.Forms.Application.Instance?.AsyncInvoke(() =>
                 {
-                    Status = ex.Message,
-                    MessageLevel = GH_RuntimeMessageLevel.Error
-                };
+                    if (Volatile.Read(ref _progressVersion) == version && OnPingDocument() is not null)
+                    { Message = null; OnDisplayExpired(false); }
+                });
             }
         }
 

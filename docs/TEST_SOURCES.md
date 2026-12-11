@@ -373,3 +373,14 @@ checks cover valid API Breps, definition persistence and all OSM categories usin
 controlled responses. Live Overpass returned HTTP 502 or an HTML backend error
 on this date; those probes do not establish live OSM completeness. See the
 [reproduction notes](../examples/RELIABILITY_WORKFLOWS.md#osm-retry-and-category-checks--2026-12-11).
+
+
+### Additional building delivery candidates
+
+The [provider comparison](technical/BUILDING_DOWNLOAD_PROVIDERS.md) records bounded
+metadata probes and integration priorities for Niedersachsen STAC, 3DBAG,
+Bavaria Metalink, Swiss federal STAC and Finland's processing service. Their URLs
+are saved in the source catalogue with explicit unsupported/candidate labels.
+Niedersachsen is the strongest next download integration; a compatible CityGML
+asset and recognized AdV reference were verified, but automatic STAC loading and
+a full-tile Rhino import remain unimplemented.
