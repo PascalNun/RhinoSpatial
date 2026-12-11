@@ -36,15 +36,18 @@ package remains 0.4.0 until a separately validated release.
 
 ## Next engineering priorities
 
-The next engineering work concentrates on larger raster datasets within the
-existing terrain and imagery workflows. The [reliability design](technical/SERVICE_RELIABILITY.md)
+The next engineering work addresses reported loading reliability and easier
+access to building data within the existing workflows. Larger-raster work
+remains planned. The [reliability design](technical/SERVICE_RELIABILITY.md)
 records acceptance checks and efficiency measurements.
 
 | Order | Work | Everyday benefit |
 | --- | --- | --- |
 | Implemented in development | Consistent cancellation, bounded WMS/WCS/OSM transfers and reliable cache publication | Stop slow work, change the study area and retry without reusing an interrupted download |
-| Next | Windowed local terrain reads | Read the selected area without allocating a whole TIFF elevation grid |
-| Then | Bounded remote BigTIFF handling | Use supported large raster products through the existing imagery and terrain components |
+| Investigate first | Slow or incomplete OSM loads | Complete selected categories predictably and avoid repeated manual retries |
+| Proposed | Area-based CityGML/CityJSON APIs and indexed building downloads | Connect a source URL and let the shared area select the buildings or tiles |
+| Planned | Windowed local terrain reads | Read the selected area without allocating a whole TIFF elevation grid |
+| Planned | Bounded remote BigTIFF handling | Use supported large raster products through the existing imagery and terrain components |
 
 Check complete studies in Rhino alongside this work, including model units,
 actual host runtimes, materials and saved definitions. Units need measurements
@@ -81,6 +84,24 @@ Keep source components consistent in naming, grouping, status messages and failu
 Test actual feature, image and elevation requests across different providers, coordinate systems and file structures. Keep changes in shared readers and placement logic where possible. Distinguish missing source coverage from filtering, parsing and geometry-conversion failures.
 
 Continue collecting varied CityGML and CityJSON examples. Retain conservative building conversion: source problems should remain visible rather than being hidden by invented surfaces.
+
+### Reliable OSM loading
+
+Reports of long loads, missing context and repeated recomputes need a focused
+reproduction. Record the loaded plugin build, selected area and enabled categories,
+then measure request time, parsing and Rhino geometry construction
+separately, using the same area and category choices on cold and repeated loads.
+Check tiled/category requests, endpoint retries and cache behavior. Distinguish
+missing source data from failed or incomplete requests, make partial results
+clear, and verify cancellation and recovery. Existing synthetic tests do not
+establish performance or completeness for dense real-world areas.
+
+### Easier building downloads
+
+Extend the existing building source input to supported area-filtered 3D APIs and
+spatially indexed tile catalogues. The [building delivery proposal](technical/SOURCE_COMPATIBILITY.md#area-based-building-apis-and-tile-directories)
+records the NRW feasibility check, current limitations and acceptance criteria.
+Keep the workflow general across providers and retain manual file/folder imports.
 
 ### Useful outputs
 

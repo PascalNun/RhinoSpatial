@@ -1202,6 +1202,32 @@
       "last_verified": "2026-11-02",
       "availability": "Development build from main; not included in the public 0.4.0 package",
       "example_guide": "REMOTE_RASTERS_AND_GEOPACKAGE.md"
+    },
+    {
+      "id": "lod2-nrw-ogc-api",
+      "type": "LoD2 OGC API",
+      "purpose": "Candidate for area-filtered official building downloads",
+      "url": "https://ogc-api.nrw.de/3dg/v1",
+      "notes": [
+        "Research only; API-root routing is not implemented in Load LoD2 Buildings",
+        "Advertised collection building offers CityGML, CityJSON and CityJSON sequences",
+        "Bounded Cologne probe: collections/building/items?f=cityjson&bbox=6.955,50.938,6.960,50.942&limit=1",
+        "HTTP next-page link and distinct building verified on 2026-12-11; each page must retain its own transform and vertex indices",
+        "Default CRS84h and storage EPSG:5555 require explicit support; projected CRS URI requests returned HTTP 400 in the feasibility check",
+        "No complete-area Rhino import or alignment result is claimed"
+      ]
+    },
+    {
+      "id": "lod2-nrw-citygml-directory",
+      "type": "LoD2 download directory",
+      "purpose": "Candidate for spatially selected CityGML tile downloads",
+      "url": "https://www.opengeodata.nrw.de/produkte/geobasis/3dg/lod2_gml/lod2_gml/",
+      "notes": [
+        "Individual GML tiles, provider-declared EPSG:25832",
+        "Manual downloaded GML/ZIP import reported working; local GML files and folders do not require ZIP packaging",
+        "Automatic directory tile discovery is not implemented; requires a validated published grid or spatial index",
+        "Use the same selected area to compare future automatic output with manual file import"
+      ]
     }
   ]
 }
