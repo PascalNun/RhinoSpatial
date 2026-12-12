@@ -37,10 +37,41 @@ package remains 0.4.0 until a separately validated release.
 
 ## Next engineering priorities
 
-The next engineering work addresses reported loading reliability and easier
-access to building data within the existing workflows. Larger-raster work
-remains planned. The [reliability design](technical/SERVICE_RELIABILITY.md)
-records acceptance checks and efficiency measurements.
+### Complete buildings and faster updates
+
+The next priority is to keep buildings intact at the study boundary and make
+small changes to an OSM study inexpensive. The [geometry and loading tests](../examples/VALIDATION.md#building-solids-and-osm-updates--2026-12-12)
+guide the following work. These are planned changes to the existing components.
+
+1. **Select complete building parts.** Use the study area to choose parts, then
+   keep all their roofs, walls, floors and inner boundaries, even where they
+   extend beyond the selection. Preserve CityGML references and CityJSON solid
+   membership so adjoining parts can each retain their shared wall.
+2. **Create closed polysurfaces automatically.** Aim for one valid solid per
+   source volume, grouped under its building. Keep flat faces editable and
+   split only faces that need it, using the original 3D vertices. Check shared
+   edges, openings, orientation and volume. If a part cannot close reliably,
+   keep its usable surfaces and report its ID and the reason. Never invent a
+   missing wall or fill a courtyard to get a closed result.
+3. **Request only missing OSM layers.** Reuse complete, fresh results from
+   combined requests. Adding Water to Buildings and Roads should fetch Water
+   alone. Turning a layer off should need no download. Retry failed areas or
+   layers separately and distinguish incomplete data from an empty result.
+4. **Reuse geometry where it is safe.** Measure repeated solves before caching
+   decoded building tiles or processed 2D road and water outlines. Bound memory,
+   invalidate changed inputs and recalculate placement when terrain or units
+   change. For large connected road networks, test overlapping sections and
+   check joins, islands and holes against a single continuous result.
+
+Compare source IDs, faces, holes, elevation and volume alongside solve time,
+request counts and memory use. Include multipart buildings, courtyards, missing
+faces and tile boundaries across several providers. Keep existing Grasshopper
+connections and report open parts separately from closed ones.
+
+### Related work
+
+The [reliability design](technical/SERVICE_RELIABILITY.md) records acceptance
+checks and efficiency measurements.
 
 | Order | Work | Everyday benefit |
 | --- | --- | --- |

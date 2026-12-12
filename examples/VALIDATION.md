@@ -94,6 +94,61 @@ solutions still need the checks below.
 - [ ] Exercise an explicit geometry-limit failure and confirm it returns a useful error without silently reducing detail or publishing a complete partial study.
 - [ ] Repeat normal component solutions after terrain and unit changes, then save/reopen the definition. Complete native macOS and Windows acceptance separately from console checks.
 
+## Building solids and OSM updates — 2026-12-12
+
+These experiments inform the [roadmap](../docs/ROADMAP.md#complete-buildings-and-faster-updates).
+They used development code at `ec379a3` and isolated test routines. The development
+component returns individual LoD2 surfaces without a final shell join.
+
+### Can the selected parts close in Rhino?
+
+In the Hannover [STAC study](#stac-and-wrapped-cityjson-delivery--2026-12-11),
+the 13 selected buildings contained 52 source solids. Resolving local polygon
+references identified 33 solids with at least one face whose XY bounds intersected
+the selection. Filtering each face separately removed 142 of their 462 faces,
+leaving 16 parts incomplete. Thirty pairs of faces shared the same vertices
+across distinct solids within a building. Removing duplicates across the whole
+building risks removing a wall needed by a neighboring part.
+
+Each comparison used one join per source solid in Rhino 8.16 on macOS, with
+local coordinates in metres and a 1 mm join tolerance. The first two rows add
+that join to the existing face conversion. The last two test alternative ways
+to construct the faces.
+
+| Input and conversion | Source faces | Faces before joining | Valid, closed, manifold parts | Naked edges |
+| --- | ---: | ---: | ---: | ---: |
+| Faces passing the area filter | 320 | 326 | 9 of 33 | 426 |
+| All faces of selected parts | 462 | 468 | 20 of 33 | 208 |
+| All faces split into triangles at original vertices | 462 | 1,373 | 33 of 33 | 0 |
+| Keep planar faces and split the remainder | 462 | 583 | 33 of 33 | 0 |
+
+The last approach kept 418 planar faces and divided 44 into 165 triangles.
+The strict test allowed a maximum distance of 10⁻⁸ m from the fitted plane.
+For split faces, projection determined the triangle indices only. Construction
+used the original XYZ coordinates. Each part retained all its source vertices
+within 10⁻⁷ m and had positive volume after orienting it outwards.
+
+These parts had no interior rings. Closure and vertex retention alone cannot
+establish that every roof, void or volume is faithful to the source. Compare
+known volumes, boundary loops and surface coverage on further CityGML and
+CityJSON examples before adopting this method. Include a deliberately incomplete
+part and verify that it remains visible and is reported as open.
+
+### What causes repeated OSM work?
+
+For a fixed 0.001° square, a local HTTP test returned successful empty results.
+Buildings and Roads took one combined request. Adding Water made three separate
+requests for Buildings, Roads and Water. Repeating all three took zero requests.
+This isolates the effect of changing categories. Verify reuse with populated
+responses, multi-category features, expired data and interrupted loads as well.
+
+A synthetic 100 × 100 grid with two 60 m road segments per grid point, a 3.5 m
+buffer on each side, flat ends and 4.13 m grouping distance formed one connected
+group. Its 100,000 coordinates exceeded the 65,536 limit and the union stopped
+with an explicit error. This test measures the group size limit.
+Test smaller sections against a continuous reference for gaps, overlaps and
+changed road widths before using them on larger studies.
+
 ## STAC and wrapped CityJSON delivery — 2026-12-11
 
 The Release build completes with zero warnings/errors and all sixteen automated
