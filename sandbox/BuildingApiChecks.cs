@@ -59,6 +59,7 @@ internal static class BuildingApiChecks
             using var h = new Handler((r, _) => Task.FromResult(Reply(r.RequestUri!.AbsolutePath == "/city" ? "{\"links\":[{\"rel\":\"data\",\"href\":\"/catalog\"}]}" : r.RequestUri.AbsolutePath == "/catalog" ? Collections() : City())));
             using var http = new HttpClient(h); var result = await new BuildingApiClient(http).LoadAsync(Root, null, Context);
             Need(result.Buildings.Count == 1 && result.Buildings[0].Surfaces[0].OuterPoints[0] == new Coordinate3D(400000, 5640000, 40), "3D placement changed");
+            Need(result.Buildings[0].Surfaces[0].Part.Id == "a", "API placement lost part ownership");
             Need(h.Requests.Last().Query.Contains("bbox=") && !h.Requests.Last().Query.Contains("crs="), "Area/default CRS request was lost");
         });
         await Check("HTTP next link with several values and independent page transforms", async () =>

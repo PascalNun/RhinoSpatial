@@ -58,6 +58,7 @@ public static class CityJsonReader
                 if (lods.Count > 0 && candidates.Any(c => c.Lod is null)) throw new InvalidDataException("CityJSON mixes declared and unspecified geometry LoDs; a complete representation cannot be chosen safely.");
                 decimal? selected = lods.Count == 0 ? null : lods.Where(l => l <= 2.2m).Select(l => (decimal?)l).LastOrDefault() ?? lods[0];
                 var surfaces = new List<SurfacePolygon3D>();
+                int partIndex = 0;
                 foreach (var candidate in candidates.Where(c => c.Lod == selected))
                 {
                     var geometry = candidate.Geometry; IReadOnlyList<Coordinate3D> points = vertices;
@@ -66,13 +67,28 @@ public static class CityJsonReader
                         points = InstanceVertices(geometry, header, vertices);
                         geometry = Template(geometry, header);
                     }
-                    if (Type(geometry) is not ("MultiSurface" or "CompositeSurface" or "Solid" or "MultiSolid" or "CompositeSolid"))
-                        throw new InvalidDataException("Unsupported CityJSON building primitive: " + Type(geometry));
-                    Collect(geometry.GetProperty("boundaries"), points, surfaces);
+                    var boundaries = geometry.GetProperty("boundaries");
+                    switch (Type(geometry))
+                    {
+                        case "MultiSurface":
+                        case "CompositeSurface":
+                            ReadFaces(boundaries, points, surfaces, new(partIndex++, obj.Name, false), 0);
+                            break;
+                        case "Solid":
+                            ReadSolid(boundaries, points, surfaces, new(partIndex++, obj.Name, true));
+                            break;
+                        case "MultiSolid":
+                        case "CompositeSolid":
+                            foreach (var solid in boundaries.EnumerateArray())
+                                ReadSolid(solid, points, surfaces, new(partIndex++, obj.Name, true));
+                            break;
+                        default:
+                            throw new InvalidDataException("Unsupported CityJSON building primitive: " + Type(geometry));
+                    }
                 }
                 pointCount += surfaces.Sum(s => (long)s.OuterPoints.Count + s.InnerRings.Sum(r => r.Count));
                 if (pointCount > 4000000 || result.Count >= 100000) throw new InvalidDataException("CityJSON output exceeds bounded import limits; select a smaller dataset.");
-                if (filterBounds is not null) surfaces = surfaces.Where(s => Intersects(Bounds(s.OuterPoints), filterBounds)).ToList();
+                surfaces = Lod2Selection.SelectParts(surfaces, filterBounds);
                 if (surfaces.Count == 0) continue;
                 result.Add(new(obj.Name, layer, surfaces, new Dictionary<string, string?> { ["source_format"] = "CityJSON", ["source_lod"] = selected?.ToString(CultureInfo.InvariantCulture) ?? "unspecified" }));
             }
@@ -204,25 +220,29 @@ public static class CityJsonReader
         }
         return result;
     }
-    private static void Collect(JsonElement e, IReadOnlyList<Coordinate3D> vertices, List<SurfacePolygon3D> surfaces)
+    private static void ReadSolid(JsonElement solid, IReadOnlyList<Coordinate3D> vertices, List<SurfacePolygon3D> surfaces, Lod2Part part)
     {
-        if (e.ValueKind != JsonValueKind.Array) throw new InvalidDataException("Invalid CityJSON boundaries.");
-        if (e.GetArrayLength() == 0) return;
-        if (e[0].ValueKind == JsonValueKind.Array && e[0].GetArrayLength() > 0 && e[0][0].ValueKind == JsonValueKind.Number)
+        int shellIndex = 0;
+        foreach (var shell in solid.EnumerateArray())
+            ReadFaces(shell, vertices, surfaces, part, shellIndex++);
+    }
+
+    private static void ReadFaces(JsonElement faces, IReadOnlyList<Coordinate3D> vertices, List<SurfacePolygon3D> surfaces, Lod2Part part, int shellIndex)
+    {
+        foreach (var face in faces.EnumerateArray())
         {
+            if (face.GetArrayLength() == 0) throw new InvalidDataException("CityJSON face has no exterior ring.");
             var rings = new List<List<Coordinate3D>>();
-            foreach (var ring in e.EnumerateArray())
+            foreach (var ring in face.EnumerateArray())
             {
                 if (ring.GetArrayLength() < 3) throw new InvalidDataException("CityJSON surface ring requires three vertices.");
                 var points = new List<Coordinate3D>();
                 foreach (var ix in ring.EnumerateArray()) { var i = ix.GetInt32(); if (i < 0 || i >= vertices.Count) throw new InvalidDataException("CityJSON vertex index out of range."); points.Add(vertices[i]); }
                 rings.Add(points);
             }
-            surfaces.Add(new(rings[0], rings.Skip(1).ToList())); return;
+            surfaces.Add(new(rings[0], rings.Skip(1).ToList()) { Part = part, ShellIndex = shellIndex });
         }
-        foreach (var child in e.EnumerateArray()) Collect(child, vertices, surfaces);
     }
     private static BoundingBox2D? Bounds(IReadOnlyList<Coordinate3D> p) => p.Count == 0 ? null : new(p.Min(v => v.X), p.Min(v => v.Y), p.Max(v => v.X), p.Max(v => v.Y));
     private static BoundingBox2D? Union(BoundingBox2D? a, BoundingBox2D? b) => a is null ? b : b is null ? a : new(Math.Min(a.MinX, b.MinX), Math.Min(a.MinY, b.MinY), Math.Max(a.MaxX, b.MaxX), Math.Max(a.MaxY, b.MaxY));
-    private static bool Intersects(BoundingBox2D? a, BoundingBox2D b) => a is not null && a.MinX <= b.MaxX && a.MaxX >= b.MinX && a.MinY <= b.MaxY && a.MaxY >= b.MinY;
 }

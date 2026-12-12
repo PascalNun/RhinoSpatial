@@ -94,6 +94,26 @@ solutions still need the checks below.
 - [ ] Exercise an explicit geometry-limit failure and confirm it returns a useful error without silently reducing detail or publishing a complete partial study.
 - [ ] Repeat normal component solutions after terrain and unit changes, then save/reopen the definition. Complete native macOS and Windows acceptance separately from console checks.
 
+## Building part selection — 2026-12-12
+
+For maintainers checking the development build, run `correctness-check` for
+part selection and both building API suites for ownership after projection.
+Cases include a rectangle between two walls, contact at the selection edge,
+a shared polygon, missing references, nested parts, interior shells and holes.
+
+Direct reader and geometry builder checks in Rhino 8.16 on macOS used a metre
+model with 1 mm tolerance. No geometry was baked.
+
+| Input | Expected result |
+| --- | --- |
+| [Hannover study](#stac-and-wrapped-cityjson-delivery--2026-12-11), EPSG:25832 bounds `550039.613,5802446.166,550108.825,5802558.085` | 13 building branches, 33 selected solids, all 462 source faces converted to 468 valid Breps. No skipped faces. |
+| One 3DBAG CityJSONFeature with a parent footprint and detailed part | 1,220 of 1,221 faces converted. Of 120 three-point triangles, 119 converted and one with a repeated vertex was reported as malformed. |
+| One wall repeated within a solid and shared with a second solid | Two surfaces on the same building branch. Only the duplicate within the first solid was removed. |
+
+These checks cover surface conversion. Automatic joining remains experimental.
+Repeat with a saved Grasshopper definition and the installed build on macOS and
+Windows before release.
+
 ## Building solids and OSM updates — 2026-12-12
 
 These experiments inform the [roadmap](../docs/ROADMAP.md#complete-buildings-and-faster-updates).

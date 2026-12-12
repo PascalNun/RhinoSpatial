@@ -22,6 +22,8 @@ for feature availability and the general workflow.
 
 ### Placement and correctness
 
+- Keep the available faces of selected LoD2 parts together at the study boundary. Preserve shared walls across solids and accept CityJSON triangles with three distinct vertices. Report skipped faces across files and building APIs.
+
 - Convert localized metric geometry and preview to Rhino model units across source loaders, including cached imagery and elevations. Keep source requests, terrain caches and absolute coordinate numbers unchanged.
 - Keep map selections independent between Spatial Context components and definitions. Preserve saved areas in copies, clear them deliberately and reject updates from closed map sessions.
 - Report terrain cancellation without the wrapped task error; preserve useful source and resource-limit diagnostics.

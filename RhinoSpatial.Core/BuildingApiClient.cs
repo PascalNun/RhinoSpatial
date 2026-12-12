@@ -177,7 +177,7 @@ public sealed class BuildingApiClient
                     }
                     var placed = building with
                     {
-                        Surfaces = building.Surfaces.Select(s => new SurfacePolygon3D(s.OuterPoints.Select(Point).ToList(), s.InnerRings.Select(r => r.Select(Point).ToList()).ToList())).ToList(),
+                        Surfaces = building.Surfaces.Select(s => s.Transform(Point)).ToList(),
                         Attributes = new(building.Attributes) { ["source_crs"] = parsed.OriginalSrs, ["height_reference"] = "Source heights retained; no vertical-datum conversion" }
                     };
                     var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(placed.Surfaces))));

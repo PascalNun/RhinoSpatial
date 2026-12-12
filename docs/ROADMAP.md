@@ -39,34 +39,46 @@ package remains 0.4.0 until a separately validated release.
 
 ### Complete buildings and faster updates
 
-The next priority is to keep buildings intact at the study boundary and make
-small changes to an OSM study inexpensive. The [geometry and loading tests](../examples/VALIDATION.md#building-solids-and-osm-updates--2026-12-12)
-guide the following work. These are planned changes to the existing components.
+For designers planning a study and contributors testing the next release,
+the immediate goals are intact building geometry and faster OSM updates.
+The [geometry and loading tests](../examples/VALIDATION.md#building-solids-and-osm-updates--2026-12-12)
+give reference cases for each change.
 
-1. **Select complete building parts.** Use the study area to choose parts, then
-   keep all their roofs, walls, floors and inner boundaries, even where they
-   extend beyond the selection. Preserve CityGML references and CityJSON solid
-   membership so adjoining parts can each retain their shared wall.
-2. **Create closed polysurfaces automatically.** Aim for one valid solid per
-   source volume, grouped under its building. Keep flat faces editable and
-   split only faces that need it, using the original 3D vertices. Check shared
-   edges, openings, orientation and volume. If a part cannot close reliably,
-   keep its usable surfaces and report its ID and the reason. Never invent a
-   missing wall or fill a courtyard to get a closed result.
-3. **Request only missing OSM layers.** Reuse complete, fresh results from
-   combined requests. Adding Water to Buildings and Roads should fetch Water
-   alone. Turning a layer off should need no download. Retry failed areas or
-   layers separately and distinguish incomplete data from an empty result.
-4. **Reuse geometry where it is safe.** Measure repeated solves before caching
-   decoded building tiles or processed 2D road and water outlines. Bound memory,
-   invalidate changed inputs and recalculate placement when terrain or units
-   change. For large connected road networks, test overlapping sections and
-   check joins, islands and holes against a single continuous result.
+1. **Keep selected parts intact · in development.** The area selects parts by
+   their horizontal bounds. CityGML and CityJSON keep the available faces of
+   each selected part together. Two adjoining solids can retain the same wall.
+   [Selection checks](../examples/VALIDATION.md#building-part-selection--2026-12-12)
+   cover both source formats and the Rhino output.
+2. **Build closed polysurfaces · next.** Start with declared solids in projected
+   coordinates. Transform shared vertices once, check edge pairs and preserve
+   inner rings. Keep planar faces editable. Split nonplanar faces only where
+   the original 3D boundary can be retained. Join each shell separately using
+   a consistent physical tolerance. Accept a solid only when all source faces
+   are accounted for, edges close, orientation is outward and volume is positive.
+   Check a known courtyard, an internal void and adjoining parts against expected
+   volumes in metres, millimetres and feet. If a part fails, return its usable
+   faces on the same branch and identify the part and reason in `Status`.
+3. **Download only missing OSM layers · planned.** Track complete results by
+   provider, area, layer and expiry. Test a populated study with Buildings and
+   Roads, then add Water. Only Water should require a request. Disabling a layer
+   should require none. Verify that a retry fetches only failed areas or layers
+   and that empty responses, interrupted requests and features with several
+   uses remain distinct.
+4. **Reuse expensive geometry · planned.** Measure time and peak memory for
+   first and repeated loads. Start with the slowest repeatable step, such as
+   decoding building tiles or merging road outlines. Limit cache size and
+   invalidate entries when source data, projection or geometry settings change.
+   Changing terrain must still update heights. Compare feature IDs, holes and
+   elevations with a fresh solve.
+5. **Process large networks in sections · planned.** Test overlapping sections
+   on connected streets, then on water with islands. Compare the result with a
+   continuous reference at manageable sizes. Check seams, widths, area and
+   holes before testing the larger grid. Cancellation and retry must leave no
+   incomplete result marked as complete.
 
-Compare source IDs, faces, holes, elevation and volume alongside solve time,
-request counts and memory use. Include multipart buildings, courtyards, missing
-faces and tile boundaries across several providers. Keep existing Grasshopper
-connections and report open parts separately from closed ones.
+Keep existing Grasshopper inputs, outputs and building branches throughout.
+Verify saved definitions and normal component solves on both supported platforms
+before release.
 
 ### Related work
 

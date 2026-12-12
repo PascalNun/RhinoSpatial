@@ -27,6 +27,7 @@ internal static class CorrectnessChecks
         try
         {
             var fixtures = Path.Combine("examples", "fixtures", "research");
+            Lod2SelectionChecks.Run(Check);
             var json = File.ReadAllText(Path.Combine(fixtures, "courtyard.geojson"));
             var gml = File.ReadAllText(Path.Combine(fixtures, "courtyard.gml"));
             Check("GeoJSON courtyard and feature association", () => CheckCourtyard(GeoJsonReader.ReadFeatures(json, "site").Single()));

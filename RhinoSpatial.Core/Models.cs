@@ -18,7 +18,17 @@ namespace RhinoSpatial.Core
     public record SurfacePolygon3D(
         List<Coordinate3D> OuterPoints,
         List<List<Coordinate3D>> InnerRings
-    );
+    )
+    {
+        public Lod2Part Part { get; init; } = Lod2Part.Unspecified;
+        public int ShellIndex { get; init; }
+
+        internal SurfacePolygon3D Transform(Func<Coordinate3D, Coordinate3D> transform) => this with
+        {
+            OuterPoints = OuterPoints.Select(transform).ToList(),
+            InnerRings = InnerRings.Select(r => r.Select(transform).ToList()).ToList()
+        };
+    }
 
     public record LineString(List<Coordinate2D> Points);
 
@@ -180,7 +190,10 @@ namespace RhinoSpatial.Core
         string SourceLayerName,
         List<SurfacePolygon3D> Surfaces,
         Dictionary<string, string?> Attributes
-    );
+    )
+    {
+        public int UnassignedReferences { get; init; }
+    }
 
     public record WfsFeature(
         string Id,

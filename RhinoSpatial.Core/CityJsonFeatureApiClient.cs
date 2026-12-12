@@ -107,7 +107,7 @@ public sealed class CityJsonFeatureApiClient
                     if (!double.IsFinite(p.Z) || !transform(p.X, p.Y, out var x, out var y)) throw new InvalidDataException("Invalid building API coordinates.");
                     return new(x, y, p.Z);
                 }
-                var placed = building with { Surfaces = building.Surfaces.Select(s => new SurfacePolygon3D(s.OuterPoints.Select(Point).ToList(), s.InnerRings.Select(r => r.Select(Point).ToList()).ToList())).ToList(), Attributes = new(building.Attributes) { ["source_crs"] = page.Original, ["height_reference"] = "Source heights retained; no vertical-datum conversion" } };
+                var placed = building with { Surfaces = building.Surfaces.Select(s => s.Transform(Point)).ToList(), Attributes = new(building.Attributes) { ["source_crs"] = page.Original, ["height_reference"] = "Source heights retained; no vertical-datum conversion" } };
                 var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(placed.Surfaces))));
                 if (geometryHashes.TryGetValue(placed.Id, out var old)) { if (old != hash) throw new InvalidDataException("Conflicting duplicate building id: " + placed.Id); continue; }
                 if (buildings.Count >= 100000) throw new ServiceLimitException("CityJSON API exceeded 100,000 building/part sets.");

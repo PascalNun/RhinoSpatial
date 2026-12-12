@@ -17,6 +17,8 @@ namespace RhinoSpatial
         {
             public int ParsedBuildingCount { get; set; }
 
+            public int UnresolvedReferences { get; set; }
+
             public int ParsedSurfaceCount { get; set; }
 
             public int BuildingsWithOutputCount { get; set; }
@@ -84,17 +86,23 @@ namespace RhinoSpatial
                 for (int buildingIndex = 0; buildingIndex < layerBuildings.Count; buildingIndex++)
                 {
                     var building = layerBuildings[buildingIndex];
-                    var buildingBreps = BuildBuildingBreps(
-                        building,
-                        sourceSrs,
-                        targetSrs,
-                        sourceBoundingBox,
-                        targetBoundingBox,
-                        offsetX,
-                        offsetY,
-                        elevationBase,
-                        report,
-                        skipBuildingShellPostProcessing);
+                    report.UnresolvedReferences += building.UnassignedReferences;
+                    var buildingBreps = new List<Brep>();
+                    foreach (var part in building.Surfaces.GroupBy(s => s.Part))
+                    {
+                        report.UnresolvedReferences += part.Key.UnresolvedReferences;
+                        foreach (var shell in part.GroupBy(s => s.ShellIndex))
+                        {
+                            buildingBreps.AddRange(BuildShellBreps(
+                                shell, sourceSrs, targetSrs, sourceBoundingBox, targetBoundingBox,
+                                offsetX, offsetY, elevationBase, report, skipBuildingShellPostProcessing));
+                        }
+                    }
+                    if (skipBuildingShellPostProcessing && buildingBreps.Count > 0)
+                    {
+                        report.FastSurfaceOutputBuildingCount++;
+                        report.FastSurfaceOutputBrepCount += buildingBreps.Count;
+                    }
                     if (buildingBreps.Count == 0)
                     {
                         TrackBuildingWithoutOutput(report, building);
@@ -125,8 +133,8 @@ namespace RhinoSpatial
             return brepTree;
         }
 
-        private static List<Brep> BuildBuildingBreps(
-            Lod2Building building,
+        private static List<Brep> BuildShellBreps(
+            IEnumerable<SurfacePolygon3D> surfaces,
             string sourceSrs,
             string targetSrs,
             BoundingBox2D sourceBoundingBox,
@@ -143,7 +151,7 @@ namespace RhinoSpatial
             var snapTolerance = System.Math.Max(VertexTolerance, tolerance);
             var snappedPoints = new Dictionary<string, Point3d>(System.StringComparer.Ordinal);
 
-            foreach (var surface in building.Surfaces)
+            foreach (var surface in surfaces)
             {
                 if (!TryCreateTransformedClosedLoops(
                         surface,
@@ -197,8 +205,6 @@ namespace RhinoSpatial
 
             if (skipBuildingShellPostProcessing)
             {
-                report.FastSurfaceOutputBuildingCount++;
-                report.FastSurfaceOutputBrepCount += buildingBreps.Count;
                 return buildingBreps;
             }
 
@@ -323,7 +329,8 @@ namespace RhinoSpatial
         {
             polyline = new Polyline();
 
-            if (points.Count < 4)
+            // CityJSON rings close implicitly, so a triangle can have just three entries.
+            if (points.Count < 3)
             {
                 return false;
             }
@@ -340,7 +347,7 @@ namespace RhinoSpatial
             polyline.RemoveNearlyEqualSubsequentPoints(VertexTolerance);
             polyline.DeleteShortSegments(VertexTolerance);
 
-            if (polyline.Count < 4)
+            if (polyline.Count < 3)
             {
                 return false;
             }

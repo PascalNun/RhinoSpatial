@@ -119,6 +119,7 @@ internal static class BuildingDeliveryChecks
         {
             using var h=new Handler(r=>Reply(r.RequestUri!.AbsolutePath=="/c"?BagCollection:r.RequestUri.Query.Contains("page=2")?Wrapped("b",85020):Wrapped(next:"?page=2")));using var http=new HttpClient(h);var client=new CityJsonFeatureApiClient(http);
             var result=await client.TryLoadAsync("https://another.test/c",null,BagContext);Need(result!.Pages==2&&result.Buildings.Count==2&&result.Buildings[1].Surfaces[0].OuterPoints[0]==new Coordinate3D(85020,446000,40),"Per-page geometry changed");
+            Need(result.Buildings[1].Surfaces[0].Part.Id == "b", "Wrapped API placement lost part ownership");
             Need(Uri.UnescapeDataString(h.Calls.Last().Query).Contains("bbox=85000,446000,85040,446040"),"Native bbox was not used");
             Need((await client.TryLoadAsync("https://another.test/c",null,BagContext))!.CachedPages==2&&h.Calls.Count==4,"Validated pages fetched again");
         });

@@ -487,6 +487,17 @@ WFS mode requests a small buffered area to reduce provider BBOX edge misses, the
 
 Local folder and ZIP workflows inspect file-level and building-level bounds where available. Files or buildings outside the selected context can be skipped before expensive Rhino geometry conversion. Very large single files may still take longer because they must first be inspected locally.
 
+**Development builds** use the horizontal bounds of each building part to
+select it. A roof or wall can extend past the study rectangle. When the source
+only supplies a group of surfaces, they stay together. This can include geometry
+outside the rectangle, especially for irregular footprints.
+
+CityGML solids can refer to polygons by ID within the same building. CityJSON
+solids retain their individual boundaries, including interior shells. A shared
+wall can appear once for each adjoining solid. Check `Status` for unresolved
+references or skipped faces. The [selection checks](../examples/VALIDATION.md#building-part-selection--2026-12-12)
+show how to verify the result.
+
 ### Outputs and diagnostics
 
 Buildings are converted to Breps grouped by layer and building. The `Status` output distinguishes:
@@ -499,7 +510,7 @@ Buildings are converted to Breps grouped by layer and building. The `Status` out
 - duplicate or invalid source surfaces;
 - conversion failures.
 
-LoD2 processing remains conservative: RhinoSpatial should not invent missing building faces simply to force every source into a closed solid.
+The component returns individual surfaces. Check for open edges before using the geometry for volume calculations. Automatic joining is [planned](ROADMAP.md#complete-buildings-and-faster-updates).
 
 ## Load OSM: lightweight contextual geometry
 

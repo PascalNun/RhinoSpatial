@@ -41,41 +41,18 @@ namespace RhinoSpatial.Core
 
             var buildings = new List<Lod2Building>();
 
-            if (string.Equals(root.Name.LocalName, "FeatureCollection", StringComparison.OrdinalIgnoreCase))
-            {
-                foreach (var memberElement in root.Elements().Where(IsFeatureMemberElement))
-                {
-                    var featureElement = memberElement.Elements().FirstOrDefault();
-                    if (featureElement is null)
-                    {
-                        continue;
-                    }
+            var features = string.Equals(root.Name.LocalName, "FeatureCollection", StringComparison.OrdinalIgnoreCase)
+                ? root.Elements().Where(IsFeatureMemberElement).Select(m => m.Elements().FirstOrDefault()).OfType<XElement>()
+                : EnumerateCityGmlBuildingElements(root);
 
-                    if (!FeatureElementIntersectsBounds(featureElement, filterBounds))
-                    {
-                        continue;
-                    }
-
-                    var building = ReadBuilding(featureElement, sourceLayerName);
-                    if (building.Surfaces.Count == 0)
-                    {
-                        continue;
-                    }
-
-                    buildings.Add(building);
-                }
-
-                return buildings;
-            }
-
-            foreach (var featureElement in EnumerateCityGmlBuildingElements(root))
+            foreach (var featureElement in features)
             {
                 if (!FeatureElementIntersectsBounds(featureElement, filterBounds))
                 {
                     continue;
                 }
 
-                var building = ReadBuilding(featureElement, sourceLayerName);
+                var building = ReadBuilding(featureElement, sourceLayerName, filterBounds);
                 if (building.Surfaces.Count == 0)
                 {
                     continue;
@@ -260,9 +237,9 @@ namespace RhinoSpatial.Core
 
         private static BoundingBox2D? ReadElementBoundingBox(XElement element)
         {
-            var envelopeElement = element
-                .Descendants()
-                .FirstOrDefault(candidate => string.Equals(candidate.Name.LocalName, "Envelope", StringComparison.OrdinalIgnoreCase));
+            // The first nested part's envelope may exclude the rest of the building.
+            var envelopeElement = element.Elements().Where(e => e.Name.LocalName == "boundedBy")
+                .SelectMany(e => e.Elements()).FirstOrDefault(e => e.Name.LocalName == "Envelope");
 
             if (envelopeElement is not null)
             {
@@ -388,7 +365,7 @@ namespace RhinoSpatial.Core
                 .Where(element => !element.Ancestors().Any(ancestor => string.Equals(ancestor.Name.LocalName, "BuildingPart", StringComparison.OrdinalIgnoreCase)));
         }
 
-        private static Lod2Building ReadBuilding(XElement featureElement, string sourceLayerName)
+        private static Lod2Building ReadBuilding(XElement featureElement, string sourceLayerName, BoundingBox2D? bounds)
         {
             var featureId = featureElement.Attributes()
                 .FirstOrDefault(attribute => string.Equals(attribute.Name.LocalName, "id", StringComparison.OrdinalIgnoreCase))
@@ -399,15 +376,17 @@ namespace RhinoSpatial.Core
             TryAddAttribute(attributes, "LocalId", featureElement.Descendants().FirstOrDefault(element => string.Equals(element.Name.LocalName, "localId", StringComparison.OrdinalIgnoreCase))?.Value);
             TryAddAttribute(attributes, "HeightAboveGround", ReadHeightAboveGround(featureElement));
 
+            var surfaces = ReadSurfaces(featureElement, out var unassignedReferences);
             return new Lod2Building(
                 Id: featureId,
                 SourceLayerName: sourceLayerName,
-                Surfaces: ReadSurfaces(featureElement),
-                Attributes: attributes);
+                Surfaces: Lod2Selection.SelectParts(surfaces, bounds),
+                Attributes: attributes) { UnassignedReferences = unassignedReferences };
         }
 
-        private static List<SurfacePolygon3D> ReadSurfaces(XElement featureElement)
+        private static List<SurfacePolygon3D> ReadSurfaces(XElement featureElement, out int unassignedReferences)
         {
+            unassignedReferences = 0;
             var surfaces = new List<SurfacePolygon3D>();
 
             var lod2GeometryContainers = featureElement
@@ -428,20 +407,74 @@ namespace RhinoSpatial.Core
                 lod2GeometryContainers = new List<XElement> { featureElement };
             }
 
-            foreach (var container in lod2GeometryContainers)
+            var polygons = lod2GeometryContainers.SelectMany(EnumerateSupportedPolygonElements)
+                .Distinct().ToDictionary(p => p, ReadSurface);
+            var byId = new Dictionary<string, XElement?>(StringComparer.Ordinal);
+            foreach (var polygon in polygons.Keys)
             {
-                foreach (var polygonElement in EnumerateSupportedPolygonElements(container))
+                var id = ElementId(polygon);
+                if (id.Length > 0 && !byId.TryAdd(id, polygon)) byId[id] = null;
+            }
+
+            // Resolve only direct polygon references inside this feature. A shared
+            // polygon belongs once to each owning shell, never an extra loose face.
+            var assigned = new HashSet<XElement>();
+            int index = 0;
+            foreach (var solid in featureElement.Descendants().Where(e => e.Name.LocalName == "Solid"))
+            {
+                var members = new List<(XElement Polygon, int Shell)>();
+                int missing = 0, interiorIndex = 0;
+                foreach (var shell in solid.Elements().Where(e => e.Name.LocalName is "exterior" or "interior"))
                 {
-                    var surface = ReadSurface(polygonElement);
-                    if (surface.OuterPoints.Count >= 4)
+                    int shellIndex = shell.Name.LocalName == "exterior" ? 0 : ++interiorIndex;
+                    foreach (var polygon in EnumerateSupportedPolygonElements(shell))
+                        if (polygons.ContainsKey(polygon)) members.Add((polygon, shellIndex));
+
+                    foreach (var member in shell.Descendants().Where(e => e.Name.LocalName == "surfaceMember"))
                     {
-                        surfaces.Add(surface);
+                        var href = member.Attribute(XName.Get("href", "http://www.w3.org/1999/xlink"))?.Value;
+                        if (href is null) continue;
+                        if (href.StartsWith('#') && byId.TryGetValue(href[1..], out var polygon) && polygon is not null)
+                            members.Add((polygon, shellIndex));
+                        else
+                            missing++;
                     }
+                }
+                var owner = PartOwner(solid, featureElement);
+                var id = ElementId(solid);
+                if (!members.Any(m => polygons[m.Polygon].OuterPoints.Count >= 4))
+                {
+                    unassignedReferences += missing;
+                    continue;
+                }
+
+                var part = new Lod2Part(index++, id.Length > 0 ? id : ElementId(owner), true, missing);
+                foreach (var (polygon, shellIndex) in members.Distinct())
+                {
+                    assigned.Add(polygon);
+                    var face = polygons[polygon];
+                    if (face.OuterPoints.Count >= 4)
+                        surfaces.Add(face with { Part = part, ShellIndex = shellIndex });
                 }
             }
 
+            var looseParts = new Dictionary<XElement, Lod2Part>();
+            foreach (var (polygon, face) in polygons)
+            {
+                if (assigned.Contains(polygon) || face.OuterPoints.Count < 4) continue;
+                var owner = PartOwner(polygon, featureElement);
+                if (!looseParts.TryGetValue(owner, out var part))
+                    looseParts[owner] = part = new Lod2Part(index++, ElementId(owner), false);
+                surfaces.Add(face with { Part = part });
+            }
             return surfaces;
         }
+
+        private static XElement PartOwner(XElement element, XElement feature) =>
+            element.Ancestors().FirstOrDefault(e => e.Name.LocalName == "BuildingPart") ?? feature;
+
+        private static string ElementId(XElement element) =>
+            element.Attributes().FirstOrDefault(a => a.Name.LocalName == "id")?.Value ?? string.Empty;
 
         private static IEnumerable<XElement> EnumerateSupportedPolygonElements(XElement container)
         {
