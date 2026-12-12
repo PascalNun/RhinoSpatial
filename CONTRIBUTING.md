@@ -54,6 +54,10 @@ dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- buildi
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- stac-building-check
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- cityjson-feature-api-check
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-loading-check
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-coordination-check
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-pipeline-check
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-ring-assembly-check
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-geometry-check
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- context-state-check
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- lod2-atom-check
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- source-compatibility-check

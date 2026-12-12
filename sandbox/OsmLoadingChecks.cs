@@ -26,7 +26,7 @@ internal static class OsmLoadingChecks
         var options=Options with{BaseUrl=args.Length>2?args[2]:"",BoundingBox4326=new(b[0],b[1],b[2],b[3]),IncludeBuildings=true,IncludeRoads=true,TimeoutSeconds=10};
         var client=new OsmClient(null,new(){RequestTimeout=TimeSpan.FromSeconds(15),OperationTimeout=TimeSpan.FromSeconds(35)});
         var timer=System.Diagnostics.Stopwatch.StartNew();var result=await client.LoadDataAsync(options);var cold=timer.ElapsedMilliseconds;timer.Restart();var warm=await client.LoadDataAsync(options);
-        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{buildings=result.Buildings.Count,roads=result.Roads.Count,result.StatusNote,result.UnavailableCategories,coldMilliseconds=cold,warmMilliseconds=timer.ElapsedMilliseconds,warmStatus=warm.StatusNote},new System.Text.Json.JsonSerializerOptions{WriteIndented=true}));
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{buildings=result.Buildings.Count,roads=result.Roads.Count,result.StatusNote,result.UnavailableCategories,coldMilliseconds=cold,warmMilliseconds=timer.ElapsedMilliseconds,coldMetrics=result.Metrics,warmMetrics=warm.Metrics,warmStatus=warm.StatusNote},new System.Text.Json.JsonSerializerOptions{WriteIndented=true}));
     }
 
     public static async Task RunAsync()

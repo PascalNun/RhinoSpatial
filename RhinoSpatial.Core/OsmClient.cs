@@ -12,7 +12,7 @@ namespace RhinoSpatial.Core
 {
     public class OsmClient
     {
-        private const string CacheSchemaVersion = "osm-v6";
+        private const string CacheSchemaVersion = "osm-v7";
         private static readonly string[] DefaultOverpassUrls =
         {
             "https://overpass-api.de/api/interpreter",
@@ -24,6 +24,20 @@ namespace RhinoSpatial.Core
         private readonly OsmCache _cache;
         private readonly HttpClient _http;
         private readonly ServiceRequestPolicy _policy;
+        private static readonly OsmRelationCache SharedRelations = new();
+        private static readonly OsmRequestCoordinator SharedCoordinator = new();
+        private readonly OsmRelationCache _relations;
+        private readonly OsmRequestCoordinator _coordinator;
+        private sealed record Payload(string Text, long Bytes);
+        private sealed class LoadState
+        {
+            internal int Requests;
+            internal long Bytes;
+            internal readonly System.Diagnostics.Stopwatch Parsing = new();
+            internal readonly OsmRelationResolver Relations;
+            internal LoadState(OsmRelationCache cache) => Relations = new(cache);
+            internal OsmLoadMetrics Metrics => new() { HttpRequestsStarted = Requests, ResponseBytes = Bytes, ParseMilliseconds = Parsing.ElapsedMilliseconds, RelationsFetched = Relations.Fetched, RelationsReused = Relations.Reused };
+        }
 
         public OsmClient() : this(null) { }
         public OsmClient(HttpClient? http, ServiceRequestPolicy? policy = null)
@@ -32,6 +46,8 @@ namespace RhinoSpatial.Core
             _policy = policy ?? new ServiceRequestPolicy();
             _policy.Validate();
             _cache = http is null && policy is null ? SharedCache : new();
+            _relations = http is null && policy is null ? SharedRelations : new();
+            _coordinator = http is null && policy is null ? SharedCoordinator : new();
         }
 
         private static readonly HttpClient SharedHttpClient = new()
@@ -48,7 +64,7 @@ namespace RhinoSpatial.Core
             private long _estimatedBytes;
             internal void Store(string key, OsmDataSet data, CancellationToken token)
             {
-                var weight = CountCoordinates(data);
+                var weight = OsmDataAccumulator.Coordinates(data);
                 var tags = data.Buildings.Concat(data.WaterAreas).Concat(data.GreenAreas).Select(a => a.Tags)
                     .Concat(data.Roads.Concat(data.Rails).Select(l => l.Tags));
                 var estimatedBytes = weight * 40 + tags.Sum(t => 128L + t.Sum(p => 64L + (p.Key.Length + (p.Value?.Length ?? 0)) * 2L));
@@ -70,10 +86,6 @@ namespace RhinoSpatial.Core
                 }
             }
         }
-        private static long CountCoordinates(OsmDataSet data) =>
-            data.Buildings.Concat(data.WaterAreas).Concat(data.GreenAreas)
-                .Sum(a => a.OuterRings.Concat(a.InnerRings).Sum(r => (long)r.Points.Count)) +
-            data.Roads.Concat(data.Rails).Sum(l => (long)l.CenterLine.Points.Count);
         private sealed record QueryBatch(OsmRequestOptions Options, string CategoryLabel, string Label);
 
         static OsmClient()
@@ -85,9 +97,14 @@ namespace RhinoSpatial.Core
         public Task<OsmDataSet> LoadDataAsync(OsmRequestOptions options) => LoadDataAsync(options, CancellationToken.None);
         public Task<OsmDataSet> LoadDataAsync(OsmRequestOptions options, CancellationToken token) => LoadDataAsync(options, null, token);
         public Task<OsmDataSet> LoadDataAsync(OsmRequestOptions options, Action<string>? progress, CancellationToken token = default) =>
-            ServiceRequests.RunAsync(_policy, token, ct => LoadDataCoreAsync(options, progress, ct));
+            ServiceRequests.RunAsync(_policy, token, async ct =>
+            {
+                var state = new LoadState(_relations);
+                var result = await LoadDataCoreAsync(options, progress, state, ct).ConfigureAwait(false);
+                return result with { Metrics = state.Metrics };
+            });
 
-        private async Task<OsmDataSet> LoadDataCoreAsync(OsmRequestOptions options, Action<string>? progress, CancellationToken token)
+        private async Task<OsmDataSet> LoadDataCoreAsync(OsmRequestOptions options, Action<string>? progress, LoadState state, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             if (!options.IncludeBuildings &&
@@ -107,7 +124,7 @@ namespace RhinoSpatial.Core
             }
 
             var queryBatches = BuildQueryBatches(options);
-            var combinedDataSet = CreateEmptyDataSet();
+            var accumulator = new OsmDataAccumulator();
             string? statusNote = null;
             var failureMessages = new List<string>();
             var unavailableCategories = new List<string>();
@@ -128,15 +145,13 @@ namespace RhinoSpatial.Core
                     {
                         if (TryGetCachedDataSet(batchCacheKey, allowStale: false, out var freshBatch))
                         {
-                            combinedDataSet = MergeDataSets(combinedDataSet, freshBatch);
-                            CheckDataBudget(combinedDataSet);
+                            Add(freshBatch);
                             successfulBatches++;
                             continue;
                         }
-                        var batchResult = await LoadBatchAsync(queryBatch, failureMessages, unavailableEndpoints, progress, token).ConfigureAwait(false);
+                        var batchResult = await LoadBatchAsync(queryBatch, failureMessages, unavailableEndpoints, progress, state, token).ConfigureAwait(false);
                         successfulBatches++;
-                        combinedDataSet = MergeDataSets(combinedDataSet, batchResult.DataSet);
-                        CheckDataBudget(combinedDataSet);
+                        Add(batchResult.DataSet);
                         _cache.Store(batchCacheKey,
                             batchResult.DataSet with
                             {
@@ -155,8 +170,7 @@ namespace RhinoSpatial.Core
                         TryGetCachedDataSet(batchCacheKey, allowStale: true, out var cachedBatchDataSet) ||
                         TryGetCachedCategoryDataSet(cacheKey, queryBatch.CategoryLabel, out cachedBatchDataSet)))
                     {
-                        combinedDataSet = MergeDataSets(combinedDataSet, cachedBatchDataSet);
-                        CheckDataBudget(combinedDataSet);
+                        Add(cachedBatchDataSet);
                         cachedCategories.Add(queryBatch.CategoryLabel);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException and not ServiceLimitException && !token.IsCancellationRequested)
@@ -165,6 +179,7 @@ namespace RhinoSpatial.Core
                     }
                 }
 
+                var combinedDataSet = accumulator.Build();
                 if (combinedDataSet.Buildings.Count == 0 &&
                     combinedDataSet.Roads.Count == 0 &&
                     combinedDataSet.WaterAreas.Count == 0 &&
@@ -180,7 +195,8 @@ namespace RhinoSpatial.Core
                         .Distinct(StringComparer.OrdinalIgnoreCase)
                         .ToList();
                     var unavailableNote =
-                        $"Some OSM context groups were temporarily unavailable and were skipped: {string.Join(", ", distinctUnavailableCategories)}.";
+                        $"OSM data is incomplete for {string.Join(", ", distinctUnavailableCategories)}.";
+                    if (failureMessages.Count > 0) unavailableNote += " " + failureMessages[^1];
                     statusNote = string.IsNullOrWhiteSpace(statusNote)
                         ? unavailableNote
                         : $"{statusNote} {unavailableNote}";
@@ -235,9 +251,15 @@ namespace RhinoSpatial.Core
             }
 
             throw new InvalidOperationException(BuildFailureMessage(failureMessages));
+            void Add(OsmDataSet data)
+            {
+                accumulator.Add(data);
+                if (accumulator.PointCount > _policy.MaximumOsmCoordinates || accumulator.FeatureCount > _policy.MaximumOsmElements)
+                    throw new ServiceLimitException("The combined OSM study exceeds its geometry limit. Reduce the study area.");
+            }
         }
 
-        private async Task<(OsmDataSet DataSet, string StatusNote)> LoadBatchAsync(QueryBatch queryBatch, List<string> failureMessages, HashSet<string> unavailableEndpoints, Action<string>? progress, CancellationToken token)
+        private async Task<(OsmDataSet DataSet, string StatusNote)> LoadBatchAsync(QueryBatch queryBatch, List<string> failureMessages, HashSet<string> unavailableEndpoints, Action<string>? progress, LoadState state, CancellationToken token)
         {
             var query = BuildOverpassQuery(queryBatch.Options);
             var candidateBaseUrls = ResolveCandidateBaseUrls(queryBatch.Options.BaseUrl);
@@ -245,6 +267,8 @@ namespace RhinoSpatial.Core
             foreach (var candidateBaseUrl in candidateBaseUrls)
             {
                 if (unavailableEndpoints.Contains(candidateBaseUrl)) continue;
+                var backoff = _coordinator.GetRemainingBackoff(candidateBaseUrl);
+                if (backoff > TimeSpan.Zero) { failureMessages.Add($"{queryBatch.Label}: server backoff; retry in {Math.Ceiling(backoff.TotalSeconds)} seconds."); continue; }
                 var maxAttempts = ShouldRetryEndpoints(queryBatch.Options.BaseUrl) ? 2 : 1;
                 progress?.Invoke($"OSM: {queryBatch.Label} via {new Uri(candidateBaseUrl).Host}");
 
@@ -252,8 +276,26 @@ namespace RhinoSpatial.Core
                 {
                     try
                     {
-                        var responseText = await PostQueryAsync(candidateBaseUrl, query, token).ConfigureAwait(false);
-                        var dataSet = ParseResponse(responseText, queryBatch.Options, token);
+                        var response = await PostQueryAsync(candidateBaseUrl, query, state, progress, token).ConfigureAwait(false);
+                        using var selector = ReadResponseElements(response.Text, state, token);
+                        var elements = selector.Elements;
+                        var dataSet = ParseTimed(elements.Where(e => ElementType(e) != "relation").ToArray(), queryBatch.Options);
+                        var all = queryBatch.Options with { IncludeBuildings = true, IncludeRoads = true, IncludeWater = true, IncludeGreen = true, IncludeRail = true };
+                        var relations = await state.Relations.ResolveAsync(candidateBaseUrl, elements, async (relationQuery, ct) =>
+                        {
+                            progress?.Invoke("OSM: completing relation boundaries");
+                            var body = await PostQueryAsync(candidateBaseUrl, relationQuery, state, progress, ct).ConfigureAwait(false);
+                            return ReadResponseElements(body.Text, state, ct);
+                        }, values => ParseTimed(values, all), queryBatch.Options.TimeoutSeconds, token).ConfigureAwait(false);
+                        var batch = new OsmDataAccumulator(); batch.Add(dataSet);
+                        foreach (var relation in relations) batch.Add(Filter(relation, queryBatch.Options));
+                        dataSet = batch.Build(); CheckDataBudget(dataSet);
+                        OsmDataSet ParseTimed(IReadOnlyList<JsonElement> values, OsmRequestOptions options)
+                        {
+                            state.Parsing.Start();
+                            try { return ParseElements(values, options, token); }
+                            finally { state.Parsing.Stop(); }
+                        }
                         return (dataSet, BuildEndpointStatusNote(candidateBaseUrl, queryBatch.Options.BaseUrl));
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException and not ServiceLimitException && !token.IsCancellationRequested)
@@ -261,7 +303,8 @@ namespace RhinoSpatial.Core
                         failureMessages.Add($"{queryBatch.Label}: {ex.Message}");
 
                         // Rate limiting requires backoff, not an immediate duplicate request.
-                        if (ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests })
+                        if (ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests } ||
+                            _coordinator.GetRemainingBackoff(candidateBaseUrl) > TimeSpan.Zero)
                         { unavailableEndpoints.Add(candidateBaseUrl); break; }
                         if (attempt + 1 < maxAttempts && IsTransientFailure(ex))
                         {
@@ -279,29 +322,41 @@ namespace RhinoSpatial.Core
             throw new InvalidOperationException(BuildFailureMessage(failureMessages));
         }
 
-        private async Task<string> PostQueryAsync(string baseUrl, string query, CancellationToken token)
+        private async Task<Payload> PostQueryAsync(string baseUrl, string query, LoadState state, Action<string>? progress, CancellationToken token)
         {
-            var resolvedBaseUrl = string.IsNullOrWhiteSpace(baseUrl)
-                ? DefaultOverpassUrls[0]
-                : baseUrl.Trim();
-
-            using var content = new FormUrlEncodedContent(new Dictionary<string, string>
+            var payload = await _coordinator.RunAsync(query, baseUrl, async ct =>
             {
-                ["data"] = query
-            });
-
-            using var request = new HttpRequestMessage(HttpMethod.Post, resolvedBaseUrl) { Content = content };
-            return await ServiceRequests.SendAsync(_http, request, _policy, token, async (response, ct) =>
-            {
-                await ServiceRequests.EnsureSuccessAsync(response, ct).ConfigureAwait(false);
-                return await ServiceRequests.TextAsync(response, _policy.MaximumOsmBytes, ct).ConfigureAwait(false);
-            }).ConfigureAwait(false);
+                Interlocked.Increment(ref state.Requests);
+                using var content = new FormUrlEncodedContent(new Dictionary<string, string> { ["data"] = query });
+                using var request = new HttpRequestMessage(HttpMethod.Post, baseUrl) { Content = content };
+                return await ServiceRequests.SendAsync(_http, request, _policy, ct, async (response, transferToken) =>
+                {
+                    if (response.StatusCode is System.Net.HttpStatusCode.TooManyRequests or System.Net.HttpStatusCode.ServiceUnavailable)
+                    {
+                        var retry = response.Headers.RetryAfter;
+                        var delay = retry?.Delta ?? (retry?.Date is { } date ? date - DateTimeOffset.UtcNow : TimeSpan.Zero);
+                        if (delay > TimeSpan.Zero) _coordinator.ReportBackoff(baseUrl, delay);
+                    }
+                    await ServiceRequests.EnsureSuccessAsync(response, transferToken).ConfigureAwait(false);
+                    var body = await ServiceRequests.TextWithLengthAsync(response, _policy.MaximumOsmBytes, transferToken).ConfigureAwait(false);
+                    return new Payload(body.Text, body.Bytes);
+                }).ConfigureAwait(false);
+            }, token, progress).ConfigureAwait(false);
+            state.Bytes += payload.Bytes;
+            if (state.Bytes > 128L * 1024 * 1024) throw new ServiceLimitException("The OSM study exceeded 128 MiB of response data. No partial study was returned.");
+            return payload;
         }
+
+        private static string ElementType(JsonElement element) => element.TryGetProperty("type", out var type) ? type.GetString() ?? "" : "";
+        private static OsmDataSet Filter(OsmDataSet data, OsmRequestOptions options) => new(
+            options.IncludeBuildings ? data.Buildings : new(), options.IncludeRoads ? data.Roads : new(),
+            options.IncludeWater ? data.WaterAreas : new(), options.IncludeGreen ? data.GreenAreas : new(), options.IncludeRail ? data.Rails : new());
 
         private static string BuildOverpassQuery(OsmRequestOptions options)
         {
             var bbox = FormatOverpassBoundingBox(options.BoundingBox4326);
             var builder = new StringBuilder();
+            var relations = new StringBuilder();
 
             builder.Append("[out:json][timeout:");
             builder.Append(Math.Max(10, options.TimeoutSeconds));
@@ -310,9 +365,9 @@ namespace RhinoSpatial.Core
             if (options.IncludeBuildings)
             {
                 AppendAreaQuery(builder, "way", "\"building\"", bbox);
-                AppendAreaQuery(builder, "relation", "\"building\"", bbox);
+                AppendAreaQuery(relations, "relation", "\"building\"", bbox);
                 AppendAreaQuery(builder, "way", "\"building:part\"", bbox);
-                AppendAreaQuery(builder, "relation", "\"building:part\"", bbox);
+                AppendAreaQuery(relations, "relation", "\"building:part\"", bbox);
             }
 
             if (options.IncludeRoads)
@@ -325,23 +380,23 @@ namespace RhinoSpatial.Core
             if (options.IncludeWater)
             {
                 AppendAreaQuery(builder, "way", "\"natural\"=\"water\"", bbox);
-                AppendAreaQuery(builder, "relation", "\"natural\"=\"water\"", bbox);
+                AppendAreaQuery(relations, "relation", "\"natural\"=\"water\"", bbox);
                 AppendAreaQuery(builder, "way", "\"water\"~\"^(river|canal|lake|pond|reservoir)$\"", bbox);
-                AppendAreaQuery(builder, "relation", "\"water\"~\"^(river|canal|lake|pond|reservoir)$\"", bbox);
+                AppendAreaQuery(relations, "relation", "\"water\"~\"^(river|canal|lake|pond|reservoir)$\"", bbox);
                 AppendAreaQuery(builder, "way", "\"landuse\"=\"reservoir\"", bbox);
-                AppendAreaQuery(builder, "relation", "\"landuse\"=\"reservoir\"", bbox);
+                AppendAreaQuery(relations, "relation", "\"landuse\"=\"reservoir\"", bbox);
                 AppendAreaQuery(builder, "way", "\"waterway\"=\"riverbank\"", bbox);
-                AppendAreaQuery(builder, "relation", "\"waterway\"=\"riverbank\"", bbox);
+                AppendAreaQuery(relations, "relation", "\"waterway\"=\"riverbank\"", bbox);
             }
 
             if (options.IncludeGreen)
             {
                 AppendAreaQuery(builder, "way", "\"landuse\"~\"^(grass|meadow)$\"", bbox);
-                AppendAreaQuery(builder, "relation", "\"landuse\"~\"^(grass|meadow)$\"", bbox);
+                AppendAreaQuery(relations, "relation", "\"landuse\"~\"^(grass|meadow)$\"", bbox);
                 AppendAreaQuery(builder, "way", "\"leisure\"=\"park\"", bbox);
-                AppendAreaQuery(builder, "relation", "\"leisure\"=\"park\"", bbox);
+                AppendAreaQuery(relations, "relation", "\"leisure\"=\"park\"", bbox);
                 AppendAreaQuery(builder, "way", "\"natural\"~\"^(wood|grassland)$\"", bbox);
-                AppendAreaQuery(builder, "relation", "\"natural\"~\"^(wood|grassland)$\"", bbox);
+                AppendAreaQuery(relations, "relation", "\"natural\"~\"^(wood|grassland)$\"", bbox);
             }
 
             if (options.IncludeRail)
@@ -352,6 +407,7 @@ namespace RhinoSpatial.Core
             }
 
             builder.Append(");out geom;");
+            if (relations.Length > 0) builder.Append('(').Append(relations).Append(");out tags;");
             return builder.ToString();
         }
 
@@ -372,38 +428,48 @@ namespace RhinoSpatial.Core
                 $"({boundingBox.MinY},{boundingBox.MinX},{boundingBox.MaxY},{boundingBox.MaxX})");
         }
 
-        private OsmDataSet ParseResponse(string responseText, OsmRequestOptions options, CancellationToken token)
+        private OsmElementResponse ReadResponseElements(string responseText, LoadState state, CancellationToken token)
         {
-            var trimmedResponse = responseText.TrimStart();
-            if (!trimmedResponse.StartsWith("{", StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException(
-                    "The OSM server returned an error page instead of JSON data. Retry later or use a smaller area.");
-            }
+            if (!responseText.AsSpan().TrimStart().StartsWith("{", StringComparison.Ordinal))
+                throw new InvalidDataException("The OSM server returned an error page instead of JSON data. Retry later or use a smaller area.");
 
             token.ThrowIfCancellationRequested();
-            using var document = JsonDocument.Parse(responseText);
-            token.ThrowIfCancellationRequested();
-            if (document.RootElement.TryGetProperty("remark", out var remark) && !string.IsNullOrWhiteSpace(remark.ToString()))
-                throw new InvalidDataException("The OSM service reported an incomplete query: " + remark.ToString()[..Math.Min(512, remark.ToString().Length)]);
-
-            if (!document.RootElement.TryGetProperty("elements", out var elementsElement) ||
-                elementsElement.ValueKind != JsonValueKind.Array)
+            state.Parsing.Start();
+            JsonDocument? document = null;
+            try
             {
-                throw new InvalidDataException("The OSM response has no valid elements array.");
-            }
+                document = JsonDocument.Parse(responseText);
+                if (document.RootElement.TryGetProperty("remark", out var remark) && !string.IsNullOrWhiteSpace(remark.ToString()))
+                    throw new InvalidDataException("The OSM service reported an incomplete query: " + remark.ToString()[..Math.Min(512, remark.ToString().Length)]);
 
-            if (elementsElement.GetArrayLength() > _policy.MaximumOsmElements)
-                throw new ServiceLimitException("The OSM response exceeds its element limit. Reduce the study area.");
-            long coordinates = 0;
-            foreach (var element in elementsElement.EnumerateArray()) CountInputCoordinates(element, ref coordinates, token);
+                if (!document.RootElement.TryGetProperty("elements", out var elements) || elements.ValueKind != JsonValueKind.Array)
+                    throw new InvalidDataException("The OSM response has no valid elements array.");
+                if (elements.GetArrayLength() > _policy.MaximumOsmElements)
+                    throw new ServiceLimitException("The OSM response exceeds its element limit.");
+
+                long coordinates = 0;
+                var values = new List<JsonElement>(elements.GetArrayLength());
+                foreach (var element in elements.EnumerateArray())
+                {
+                    CountInputCoordinates(element, ref coordinates, token);
+                    values.Add(element);
+                }
+                token.ThrowIfCancellationRequested();
+                return new OsmElementResponse(document, values);
+            }
+            catch { document?.Dispose(); throw; }
+            finally { state.Parsing.Stop(); }
+        }
+
+        private static OsmDataSet ParseElements(IReadOnlyList<JsonElement> elementsElement, OsmRequestOptions options, CancellationToken token)
+        {
             var buildings = new List<OsmAreaFeature>();
             var roads = new List<OsmLinearFeature>();
             var waterAreas = new List<OsmAreaFeature>();
             var greenAreas = new List<OsmAreaFeature>();
             var rails = new List<OsmLinearFeature>();
 
-            foreach (var element in elementsElement.EnumerateArray())
+            foreach (var element in elementsElement)
             {
                 token.ThrowIfCancellationRequested();
                 var tags = ReadTags(element);
@@ -419,9 +485,12 @@ namespace RhinoSpatial.Core
                     ? parsedId
                     : 0L;
 
+                (List<LinearRing> OuterRings, List<LinearRing> InnerRings)? decodedArea = null;
+                (List<LinearRing> OuterRings, List<LinearRing> InnerRings) Area() => decodedArea ??= ReadAreaGeometry(element, type, token);
+
                 if (options.IncludeBuildings && IsBuilding(tags))
                 {
-                    var area = ReadAreaGeometry(element, type, token);
+                    var area = Area();
                     if (area.OuterRings.Count > 0)
                         buildings.Add(new OsmAreaFeature(id, area.OuterRings, area.InnerRings, tags) { SourceType = type });
                 }
@@ -438,7 +507,7 @@ namespace RhinoSpatial.Core
                 {
                     if (IsWaterArea(tags))
                     {
-                        var areaGeometry = ReadAreaGeometry(element, type, token);
+                        var areaGeometry = Area();
                         if (areaGeometry.OuterRings.Count > 0)
                         {
                             waterAreas.Add(new OsmAreaFeature(id, areaGeometry.OuterRings, areaGeometry.InnerRings, tags) { SourceType = type });
@@ -449,7 +518,7 @@ namespace RhinoSpatial.Core
 
                 if (options.IncludeGreen && IsGreen(tags))
                 {
-                    var areaGeometry = ReadAreaGeometry(element, type, token);
+                    var areaGeometry = Area();
                     if (areaGeometry.OuterRings.Count > 0)
                     {
                         greenAreas.Add(new OsmAreaFeature(id, areaGeometry.OuterRings, areaGeometry.InnerRings, tags) { SourceType = type });
@@ -482,7 +551,7 @@ namespace RhinoSpatial.Core
 
         private void CheckDataBudget(OsmDataSet data)
         {
-            if (CountCoordinates(data) > _policy.MaximumOsmCoordinates ||
+            if (OsmDataAccumulator.Coordinates(data) > _policy.MaximumOsmCoordinates ||
                 (long)data.Buildings.Count + data.Roads.Count + data.WaterAreas.Count + data.GreenAreas.Count + data.Rails.Count > _policy.MaximumOsmElements)
                 throw new ServiceLimitException("The combined OSM study exceeds its geometry limit. Reduce the study area.");
         }
@@ -709,42 +778,6 @@ namespace RhinoSpatial.Core
             };
         }
 
-        private static OsmDataSet MergeDataSets(OsmDataSet left, OsmDataSet right)
-        {
-            return new OsmDataSet(
-                MergeById(left.Buildings, right.Buildings),
-                MergeById(left.Roads, right.Roads),
-                MergeById(left.WaterAreas, right.WaterAreas),
-                MergeById(left.GreenAreas, right.GreenAreas),
-                MergeById(left.Rails, right.Rails))
-            {
-                StatusNote = string.IsNullOrWhiteSpace(left.StatusNote)
-                    ? right.StatusNote
-                    : left.StatusNote
-            };
-        }
-
-        private static List<TFeature> MergeById<TFeature>(IEnumerable<TFeature> left, IEnumerable<TFeature> right) where TFeature : class
-        {
-            var mergedById = new Dictionary<(string Type, long Id), TFeature>();
-
-            foreach (var feature in left.Concat(right))
-            {
-                if (feature is OsmAreaFeature areaFeature)
-                {
-                    mergedById[(areaFeature.SourceType, areaFeature.Id)] = (TFeature)(object)areaFeature;
-                    continue;
-                }
-
-                if (feature is OsmLinearFeature linearFeature)
-                {
-                    mergedById[(linearFeature.SourceType, linearFeature.Id)] = (TFeature)(object)linearFeature;
-                }
-            }
-
-            return mergedById.Values.ToList();
-        }
-
         private static string BuildCacheKey(OsmRequestOptions options)
         {
             return string.Create(
@@ -916,9 +949,7 @@ namespace RhinoSpatial.Core
                 ? failureMessages[^1]
                 : "The OSM service did not return data.";
 
-            return
-                "RhinoSpatial could not reach the public OSM service after retrying the built-in endpoints. " +
-                $"Try again in a moment or use a smaller Spatial Context. Last error: {lastMessage}";
+            return $"Could not load OSM data. {lastMessage}";
         }
 
         private static Dictionary<string, string?> ReadTags(JsonElement element)
@@ -1029,86 +1060,116 @@ namespace RhinoSpatial.Core
 
         private static List<LinearRing> AssembleRelationRings(List<List<Coordinate2D>> segments, CancellationToken token)
         {
+            const long maximumComparisons = 2000000;
             var assembledRings = new List<LinearRing>();
-            var remaining = new List<List<Coordinate2D>>(segments);
-
-            while (remaining.Count > 0)
+            var endpoints = new Dictionary<(long X, long Y), SortedSet<int>>();
+            var used = new bool[segments.Count];
+            long comparisons = 0;
+            for (var index = 0; index < segments.Count; index++)
             {
                 token.ThrowIfCancellationRequested();
-                var current = new List<Coordinate2D>(remaining[0]);
-                remaining.RemoveAt(0);
+                AddEndpoint(segments[index][0], index);
+                AddEndpoint(segments[index][^1], index);
+            }
 
-                var merged = true;
-                while (merged)
+            for (var start = 0; start < segments.Count; start++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (used[start]) continue;
+                Remove(start);
+                var current = new LinkedList<Coordinate2D>(segments[start]);
+                while (true)
                 {
-                    merged = false;
-
-                    for (var index = 0; index < remaining.Count; index++)
+                    token.ThrowIfCancellationRequested();
+                    if (CoordinatesMatch(current.First!.Value, current.Last!.Value))
                     {
-                        if (!TryMergeRingSegment(current, remaining[index]))
-                        {
-                            continue;
-                        }
-
-                        remaining.RemoveAt(index);
-                        merged = true;
+                        if (current.Count < 4)
+                            throw new InvalidDataException("An OSM relation has incomplete or degenerate ring geometry. No incomplete area was cached.");
                         break;
+                    }
+                    var next = int.MaxValue;
+                    FindCandidate(current.First.Value, ref next);
+                    FindCandidate(current.Last!.Value, ref next);
+                    if (next == int.MaxValue) break;
+                    Remove(next);
+                    var candidate = segments[next];
+                    if (CoordinatesMatch(current.Last.Value, candidate[0]))
+                    {
+                        for (var i = 1; i < candidate.Count; i++)
+                        { token.ThrowIfCancellationRequested(); current.AddLast(candidate[i]); }
+                    }
+                    else if (CoordinatesMatch(current.Last.Value, candidate[^1]))
+                    {
+                        for (var i = candidate.Count - 2; i >= 0; i--)
+                        { token.ThrowIfCancellationRequested(); current.AddLast(candidate[i]); }
+                    }
+                    else if (CoordinatesMatch(current.First.Value, candidate[^1]))
+                    {
+                        for (var i = candidate.Count - 2; i >= 0; i--)
+                        { token.ThrowIfCancellationRequested(); current.AddFirst(candidate[i]); }
+                    }
+                    else
+                    {
+                        for (var i = 1; i < candidate.Count; i++)
+                        { token.ThrowIfCancellationRequested(); current.AddFirst(candidate[i]); }
                     }
                 }
 
-                if (current.Count < 3)
-                {
-                    continue;
-                }
-
-                if (!CoordinatesMatch(current[0], current[^1]))
-                    throw new InvalidDataException("An OSM relation has incomplete ring geometry. No incomplete area was cached.");
-
-                if (current.Count >= 4)
-                {
-                    assembledRings.Add(new LinearRing(current));
-                }
+                if (current.Count < 4 || !CoordinatesMatch(current.First!.Value, current.Last!.Value))
+                    throw new InvalidDataException("An OSM relation has incomplete or degenerate ring geometry. No incomplete area was cached.");
+                assembledRings.Add(new LinearRing(current.ToList()));
             }
-
             return assembledRings;
+
+            static (long X, long Y) Bucket(Coordinate2D coordinate) =>
+                ((long)Math.Floor(coordinate.X / (2 * RingEndpointTolerance)), (long)Math.Floor(coordinate.Y / (2 * RingEndpointTolerance)));
+            void AddEndpoint(Coordinate2D point, int index)
+            {
+                var key = Bucket(point);
+                if (!endpoints.TryGetValue(key, out var values)) endpoints[key] = values = new();
+                values.Add(index);
+            }
+            void Remove(int index)
+            {
+                used[index] = true;
+                RemoveEndpoint(segments[index][0], index);
+                RemoveEndpoint(segments[index][^1], index);
+            }
+            void RemoveEndpoint(Coordinate2D point, int index)
+            {
+                var key = Bucket(point);
+                if (endpoints.TryGetValue(key, out var values))
+                { values.Remove(index); if (values.Count == 0) endpoints.Remove(key); }
+            }
+            void FindCandidate(Coordinate2D point, ref int best)
+            {
+                var key = Bucket(point);
+                // Neighboring buckets preserve the existing coordinate tolerance at cell edges.
+                for (var dx = -1; dx <= 1; dx++)
+                for (var dy = -1; dy <= 1; dy++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!endpoints.TryGetValue((key.X + dx, key.Y + dy), out var values)) continue;
+                    foreach (var index in values)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (index >= best) break;
+                        if (++comparisons > maximumComparisons)
+                            throw new ServiceLimitException("OSM relation assembly exceeds its endpoint comparison budget. Select a smaller area.");
+                        var candidate = segments[index];
+                        if (CoordinatesMatch(point, candidate[0]) || CoordinatesMatch(point, candidate[^1]))
+                        { best = index; break; }
+                    }
+                }
+            }
         }
 
-        private static bool TryMergeRingSegment(List<Coordinate2D> current, List<Coordinate2D> candidate)
-        {
-            if (CoordinatesMatch(current[^1], candidate[0]))
-            {
-                current.AddRange(candidate.GetRange(1, candidate.Count - 1));
-                return true;
-            }
-
-            if (CoordinatesMatch(current[^1], candidate[^1]))
-            {
-                candidate.Reverse();
-                current.AddRange(candidate.GetRange(1, candidate.Count - 1));
-                return true;
-            }
-
-            if (CoordinatesMatch(current[0], candidate[^1]))
-            {
-                current.InsertRange(0, candidate.GetRange(0, candidate.Count - 1));
-                return true;
-            }
-
-            if (CoordinatesMatch(current[0], candidate[0]))
-            {
-                candidate.Reverse();
-                current.InsertRange(0, candidate.GetRange(0, candidate.Count - 1));
-                return true;
-            }
-
-            return false;
-        }
+        private const double RingEndpointTolerance = 1e-8;
 
         private static bool CoordinatesMatch(Coordinate2D left, Coordinate2D right)
         {
-            const double epsilon = 1e-8;
-            return Math.Abs(left.X - right.X) <= epsilon &&
-                   Math.Abs(left.Y - right.Y) <= epsilon;
+            return Math.Abs(left.X - right.X) <= RingEndpointTolerance &&
+                   Math.Abs(left.Y - right.Y) <= RingEndpointTolerance;
         }
 
         private static List<Coordinate2D> ReadCoordinates(JsonElement geometryElement, bool closeRing, CancellationToken token)
@@ -1118,13 +1179,13 @@ namespace RhinoSpatial.Core
             foreach (var coordinateElement in geometryElement.EnumerateArray())
             {
                 token.ThrowIfCancellationRequested();
-                if (!coordinateElement.TryGetProperty("lon", out var lonElement) ||
+                if (coordinateElement.ValueKind != JsonValueKind.Object ||
+                    !coordinateElement.TryGetProperty("lon", out var lonElement) ||
                     !coordinateElement.TryGetProperty("lat", out var latElement) ||
-                    !lonElement.TryGetDouble(out var lon) ||
-                    !latElement.TryGetDouble(out var lat))
-                {
-                    continue;
-                }
+                    lonElement.ValueKind != JsonValueKind.Number || latElement.ValueKind != JsonValueKind.Number ||
+                    !lonElement.TryGetDouble(out var lon) || !latElement.TryGetDouble(out var lat) ||
+                    !double.IsFinite(lon) || !double.IsFinite(lat) || lon < -180 || lon > 180 || lat < -90 || lat > 90)
+                    throw new InvalidDataException("OSM geometry contains a missing or invalid longitude/latitude. No incomplete boundary was returned.");
 
                 points.Add(new Coordinate2D(lon, lat));
             }

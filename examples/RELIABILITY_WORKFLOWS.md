@@ -63,17 +63,37 @@ These are metadata/download/parser checks, not Rhino alignment or scale measurem
 | WMS image | 64 MiB encoded; 16,777,216 decoded pixels |
 | WCS response, including multipart framing | 256 MiB; existing terrain allocation guards still apply |
 | Overpass response | 32 MiB, 500,000 elements and two million input/combined output coordinates |
+| OSM study responses | 128 MiB across selection and relation requests |
+| Selected OSM relations | 4,096; missing boundaries requested in batches of at most 64 IDs |
+| Road/water grouping input | 50,000 shapes and two million coordinates; two million candidate-envelope comparisons |
+| Connected geometry union group | 65,536 input coordinates |
+| Individual union, buffer or difference | 131,072 input coordinates and 262,144 output coordinates |
 | Error response | 64 KiB read; at most 1,024 characters in HTTP diagnostics |
 | Request including body | WMS requests and WFS metadata: 30 s; WCS/OSM: 60 s |
 | Complete source operation | Two minutes across discovery, retries and fallback, with processing checkpoints |
 
-These limits do not bound total Rhino memory. Synchronous library/native conversions cannot always be interrupted mid-call; cancellation is checked at processing boundaries. Sequential local text-grid reading and local TIFF windowing remain follow-up work.
+These limits do not bound total Rhino memory or the duration of a geometry call.
+Road/water union uses balanced chunks with a 4,096-coordinate target; a single
+input shape is not split to fit that target and remains subject to the group/call
+limits. Cancellation is checked between operations, including grouping and union
+chunks; a geometry-library call in progress cannot be interrupted. Exceeding a
+limit returns an explicit error. Select a smaller area or fewer categories before
+retrying. Sequential local text-grid reading and local TIFF windowing remain
+follow-up work.
 
 Completed metadata has a five-minute lifetime, at most 64 entries and a 128 MiB text-weight budget per cache. That weight is an admission estimate, not measured parsed-object memory. URL path/query case is retained. Canceled/faulted tasks are not cached; another waiter can retry independently. WFS metadata uses the same bounded helper because reference discovery may probe it before WMS/WCS.
 
 Image/coverage downloads use versioned filenames and length/SHA-256 receipts. Only successfully transferred and validated files can become cache hits. Failed temporary files are removed and concurrent callers coordinate publication. Old texture files are preserved, but unverified legacy files are not trusted as new hits. This work adds no automatic disk cleanup or deletion of saved/baked image assets.
 
 OSM retains explicitly reported category failures and older-data fallback for ordinary provider failures. Fresh data lasts five minutes. Its cache is limited to 64 entries, four million retained coordinates and 128 MiB of estimated geometry/tag storage. Cancellation and resource limits stop the operation. Incomplete-query remarks and reduced category results are not cached as complete successful studies.
+
+Completed relation boundaries have a separate five-minute cache: at most 256
+entries, two million coordinates and 32 MiB of estimated geometry/tag storage.
+This estimate is not a measurement of retained .NET object memory. Active request
+sharing ends when the transfer finishes; it does not replace the completed-data
+caches. Requests to one HTTP origin run sequentially. Positive `Retry-After`
+seconds/dates on HTTP 429/503 apply to that origin, capped at two minutes and
+within the caller's operation deadline. Waiting callers can cancel independently.
 
 ## Efficiency measurement
 
@@ -121,11 +141,12 @@ the service or Rhino conversion.
 
 ### Footprints, stages and endpoint recovery
 
-The loading suite also verifies that rate-limited/unavailable endpoints are not
+The earlier loading checks also verified that rate-limited/unavailable endpoints are not
 retried for every category, later loads can recover, and progress distinguishes
 request units from reused data. HTTP 429 does not trigger an immediate duplicate
 request; exhausted HTTP 502/503 endpoints are skipped for the rest of that load.
-This does not implement a general cross-load scheduler or all Retry-After cases.
+The coordinated-request work below extends this behavior to concurrent callers
+and explicit server backoff.
 
 Run [check_osm_geometry.py](check_osm_geometry.py) in Rhino 8's Python editor after
 loading Grasshopper and the development build. It checks ten cases without baking:
@@ -136,5 +157,61 @@ these Rhino Brep properties.
 
 The component displays request and geometry stages while work runs. Its final
 status warns about skipped building/green features and gives example source IDs.
-Large-relation delivery and bounded road/water unions remain follow-ups in the
-[OSM improvement plan](../docs/technical/SERVICE_RELIABILITY.md#next-osm-improvements).
+These earlier native checks predate the request coordination and grouped geometry
+changes below; they do not establish native acceptance for those changes.
+
+## OSM request and geometry processing (development)
+
+The development pipeline coordinates identical active transfers, waits for one
+request slot per server origin and respects explicit server backoff. Area queries
+select relation IDs/tags, then load complete boundaries in batches. A relation
+already resolved for one tile/category is reused for another. Results merge
+incrementally by source type and ID. This retains complete boundaries within the
+budgets above, rather than clipping relation coordinates into incomplete rings.
+
+Road/water geometry is processed in spatial groups. Road groups include neighbors
+within the possible reach of cleanup and smoothing. Each water polygon includes
+its own holes before merging. This keeps a pond on an island visible even when
+the island is a hole in the surrounding lake.
+
+Run the controlled checks from the repository root:
+
+```bash
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release -- osm-coordination-check
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release -- osm-loading-check
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release -- osm-pipeline-check
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release -- osm-ring-assembly-check
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release -- osm-geometry-check
+```
+
+The coordination cases cover shared transfers, independent callers, same-origin
+queueing, failure recovery, bounded backoff and cancellation. Loading fixtures
+exercise complete boundaries across tiles and categories. Boundary checks cover
+shuffled ways, touching rings, missing coordinates and a 3,000-segment outline.
+Geometry fixtures compare grouped operations with global operations for overlaps,
+touching regions, nearby cleanup neighbors, holes and nested islands. They also
+exercise cancellation between units, invalid input and input/output limits. A
+fixture with thousands of disconnected shapes checks that independent regions do
+not enter one large topology call. These are deterministic behavior checks, not a
+public-service or Rhino performance benchmark.
+
+For a live comparison, retain the exact WGS84 bounds and categories. Use a dense
+urban road study and a small area crossing a larger lake or woodland. Start with
+a small request, respect the provider's limits and record the loaded assembly
+build. Compare a cold load, a repeated load and a retry after one category fails.
+
+| Record | What it helps explain |
+| --- | --- |
+| Waiting/reuse stage and requests started | Shared work, cached data and endpoint/backoff delays |
+| Response bytes and fetched/reused relations | Transfer volume and repeated large-boundary work |
+| Data, parsing and geometry time | Whether waiting, decoding or conversion dominates this selection |
+| Spatial groups, topology calls and peak call coordinates | How geometry work is distributed and whether a resource limit is near |
+| Source/output categories, skipped features and warnings | Whether an apparently finished study is partial or changed during conversion |
+
+A shared transfer may have been started by another load, so its request count
+must be read alongside waiting/reuse information. Repeat the same study after a
+terrain change to verify that cached raw data still produces current placed
+geometry. Cancel during endpoint waiting, relation completion and geometry work;
+then retry and confirm that no canceled or partial study becomes a complete cache
+hit. Complete these cases through normal Grasshopper solutions on macOS and
+Windows before claiming native acceptance or a measured dense-area speedup.

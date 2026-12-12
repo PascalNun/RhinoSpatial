@@ -2,9 +2,10 @@
 
 This is the maintainer checklist for a release. For ordinary use, start with the
 [visual workflow](../docs/SHOWCASE.md) or [project-data guide](../docs/WORKING_WITH_PROJECT_DATA.md).
-The development work is merged into `main`; all sixteen automated suites pass locally
-and run in CI on macOS and Windows. Unchecked native items below remain pending and are not implied
-by a successful console or CI run. The public package remains 0.4.0.
+The `main` branch holds development work for the next release. Recorded results
+below describe their tested scope; automated suites also run in CI on macOS and
+Windows. Unchecked native items remain pending and are not implied by a successful
+console or CI run. The public package remains 0.4.0.
 
 This is the maintainer-facing manual validation set for RhinoSpatial. It is
 linked publicly for transparency, but ordinary users do not need to complete it
@@ -60,9 +61,38 @@ geometry reflected updated terrain despite cached raw source data. No geometry
 was baked and the model remained empty.
 
 These results validate the targeted changes, not dense-area speed or public
-Overpass availability. Large-relation handling and bounded geometry unions remain
-planned. Loading-stage callbacks are asynchronous and guarded against obsolete
-solves; broader visual progress/cancellation cases remain on the host checklist.
+Overpass availability. They precede the request coordination, complete-relation
+and bounded geometry changes described below. Loading-stage callbacks are
+asynchronous and guarded against obsolete solves; broader visual
+progress/cancellation cases remain on the host checklist.
+
+## OSM request and geometry checks — 2026-12-12
+
+The Release build completed without warnings or errors. All 20 automated suites
+passed locally, including 69 OSM cases across loading, coordination, relation
+downloads, ring assembly and geometry processing. In the tiled water and green
+fixture, the loader fetched the shared boundary once. An unchanged repeat
+required no HTTP requests. A shuffled 3,000-segment outline retained every vertex.
+
+Twelve additional checks exercised the development geometry builders directly
+in Rhino 8 on macOS, with the build loaded separately from the installed plugin.
+A 400 m² water outline with a 100 m² island and a separate 16 m² pond produced
+two surfaces totaling 316 m². Other cases covered nested and reversed rings,
+overlapping water, invalid holes, road merging, cancellation and a coordinate
+limit. All 150 disconnected roads produced distinct valid surfaces, with at
+most 69 input coordinates in an individual topology operation.
+
+The small [live probe](RELIABILITY_WORKFLOWS.md#osm-retry-and-category-checks--2026-12-11)
+ended with an error page from the service. The [controlled checks](RELIABILITY_WORKFLOWS.md#osm-request-and-geometry-processing-development)
+establish behavior on known inputs. Dense live studies and normal Grasshopper
+solutions still need the checks below.
+
+- [ ] Compare cold/repeated loads and a failed-category retry in a representative dense area; record bytes, requests, relation reuse, parsing and topology measurements.
+- [ ] Select an area crossing a larger lake/woodland relation and check complete holes and boundary reuse across neighboring tiles/categories.
+- [ ] Compare touching/nearby road regions through cleanup and smoothing; check separate water inside an island remains present.
+- [ ] Cancel while waiting for an endpoint, completing a relation and processing geometry; confirm another shared caller can finish and a later normal solve can recover.
+- [ ] Exercise an explicit geometry-limit failure and confirm it returns a useful error without silently reducing detail or publishing a complete partial study.
+- [ ] Repeat normal component solutions after terrain and unit changes, then save/reopen the definition. Complete native macOS and Windows acceptance separately from console checks.
 
 ## STAC and wrapped CityJSON delivery — 2026-12-11
 

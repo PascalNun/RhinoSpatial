@@ -13,7 +13,7 @@ The compatibility work below is merged into `main` for the next release:
 | Area | What improves |
 | --- | --- |
 | Services and downloads | Feature paging, API collection discovery, direct vector/building downloads, terrain ATOM and source metadata |
-| Building APIs and OSM | Area-filtered 3D APIs, STAC file selection, wrapped CityJSONFeature delivery, reusable category requests and clearer partial-result diagnostics |
+| Building APIs and OSM | Area-filtered 3D APIs, STAC file selection, wrapped CityJSONFeature delivery, coordinated OSM requests, complete area boundaries and bounded road/water processing |
 | Building and image formats | CityJSON detail selection, sequences and templates; affine/world-file imagery; WMTS map services |
 | Remote rasters and local vectors | COG image/elevation windows and read-only GeoPackage feature layers |
 
@@ -45,7 +45,7 @@ records acceptance checks and efficiency measurements.
 | Order | Work | Everyday benefit |
 | --- | --- | --- |
 | Implemented in development | Consistent cancellation, bounded WMS/WCS/OSM transfers and reliable cache publication | Stop slow work, change the study area and retry without reusing an interrupted download |
-| Implemented in development; continue live validation | OSM category retry reuse, distinct source IDs, multi-category output and loading/conversion timings | Recover missing categories without downloading successful ones again and identify partial results |
+| Implemented in development; continue live/native validation | OSM request sharing/backoff, reusable complete relations, incremental merging and bounded geometry groups | Recover missing categories with less repeated work, preserve holes and identify provider delays or processing limits |
 | Implemented in development | Area-based CityGML/CityJSON APIs | Connect an advertised 3D API and let the shared area select the buildings |
 | Follow-up | Indexed tile directories and custom building APIs | Extend compatibility where a published index or response convention supports reliable placement |
 | Planned | Windowed local terrain reads | Read the selected area without allocating a whole TIFF elevation grid |
@@ -89,21 +89,25 @@ Continue collecting varied CityGML and CityJSON examples. Retain conservative bu
 
 ### Reliable OSM loading
 
-Development fixes repeated successful-category downloads, way/relation ID
-collisions and features suppressed from other applicable categories. Status now
-separates data loading from geometry construction and warns about partial results.
-Continue testing dense real-world areas and public endpoint recovery. Record the loaded plugin build, selected area and enabled categories,
-then measure request time, parsing and Rhino geometry construction
-separately, using the same area and category choices on cold and repeated loads.
-Check tiled/category requests, endpoint retries and cache behavior. Distinguish
-missing source data from failed or incomplete requests, make partial results
-clear, and verify cancellation and recovery. Existing synthetic tests do not
-establish performance or completeness for dense real-world areas. Next, improve
-request coordination and large-relation handling, preserve courtyard/landscape
-holes during conversion, bound costly geometry operations and show live loading
-stages. Hole preservation, per-load HTTP 429/502/503 endpoint handling and
-request/conversion stage messages are now implemented in development. The [OSM improvement plan](technical/SERVICE_RELIABILITY.md#next-osm-improvements)
-records priorities and acceptance checks.
+Development reuses successful category data, shares matching active transfers and
+serializes requests to each server origin with explicit server backoff. Relations
+are selected first, then their complete boundaries are resolved once and reused
+across tiles/categories. Typed-ID merging retains multi-category features without
+repeatedly copying the complete study.
+
+Road and water regions use bounded spatial groups with cancellation between
+topology operations. Existing cleanup/smoothing and source detail are retained;
+water holes apply to their own feature before union. Courtyards and landscape
+holes remain open, and separate water inside an island is preserved. Loading
+stages and measurements help distinguish waiting, transfer, parsing and geometry.
+
+Continue testing dense real-world areas and public endpoint recovery. Record the
+loaded build, selected area and enabled categories, then compare cold/repeated
+bytes, request counts, relation reuse and geometry work. Synthetic checks do not
+establish dense-area performance, live completeness or complete Rhino acceptance.
+The [OSM reliability reference](technical/SERVICE_RELIABILITY.md#measurements-and-next-osm-checks)
+records remaining checks, including explicit resource limits, cancellation,
+terrain changes, saved definitions and native Windows behavior.
 
 ### Easier building downloads
 

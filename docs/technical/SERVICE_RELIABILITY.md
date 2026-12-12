@@ -9,7 +9,8 @@ results are in the [service guide](../../examples/RELIABILITY_WORKFLOWS.md).
 
 | Area | Status | Behavior or required evidence |
 | --- | --- | --- |
-| WMS/WCS/OSM service loading | Implemented in development | Cancellable requests, response limits, completed metadata caches and validated file reuse |
+| WMS/WCS/OSM service loading | Implemented in development | Cancellable requests, response limits, completed caches and validated file reuse; OSM also coordinates matching transfers and complete relation boundaries |
+| OSM road and water processing | Implemented in development | Spatial groups, bounded topology operations, preserved holes and measurements; representative dense-area and native checks remain necessary |
 | Local terrain windows | Planned | Read selected TIFF samples without allocating a full elevation grid |
 | Remote BigTIFF | Planned | Bounded 64-bit metadata and offset handling, verified with remote image/elevation fixtures |
 | Native units and complete studies | Scale and selection corrected in development | macOS physical-unit and session regressions pass; Windows and full-study checks remain pending |
@@ -69,101 +70,109 @@ Rhino checks.
 
 ## OSM loading and recovery
 
-Development checks fresh category/tile entries before requesting them again.
-A retry after a water failure can reuse a successful road response, including a
-valid empty response. Incomplete aggregate results are not cached as complete
-studies. Cache keys retain exact selected bounds and distinguish way and relation
-IDs. A feature can contribute to every applicable enabled category.
+These changes are implemented in development and retain the existing component
+connections, shared placement and curated categories. They reduce repeated work
+and put explicit limits around expensive stages. They do not establish a general
+speedup for public Overpass or dense Rhino studies.
 
-Malformed responses and open relation fragments fail visibly rather than becoming
-empty coverage or invented area boundaries. Older cached or unavailable categories
-produce a component warning. Ordinary endpoint failures remain distinct from
-deliberate cancellation and resource limits.
+### Requests, retry and cancellation
+
+Fresh category/tile entries are checked before another request. A retry after a
+water failure can reuse a successful road response, including a valid empty
+response. Matching active endpoint/query transfers are shared between callers in
+the standard client. Canceling one caller releases its wait; the transfer stops
+when its last caller leaves. Failed transfers are removed so a later retry can
+start independently.
+
+Requests to the same HTTP origin run one at a time, including different endpoint
+paths on that origin. Explicit `Retry-After` seconds or dates on HTTP 429/503
+responses delay subsequent work, up to two minutes and within each caller's
+operation deadline. Queueing and backoff remain cancellable. Within a load,
+rate-limited endpoints and endpoints that exhaust HTTP 502/503 attempts are not
+retried for every category. A later load can recover after the remaining delay.
+The coordinator does not increase concurrency to work around provider limits.
+
+Incomplete aggregate results are not cached as complete studies. Exact selected
+bounds remain part of cache identity, and way/relation IDs remain distinct. A
+feature can contribute to every applicable enabled category. Older cached or
+unavailable categories produce a component warning. Ordinary provider failures
+remain distinct from deliberate cancellation and resource limits.
+
+### Complete relation boundaries
+
+Area queries request way geometry and select relation IDs/tags first. Missing
+relation boundaries are then fetched in bounded ID batches. The same relation is
+resolved once per endpoint during a load and reused across neighboring tiles and
+categories. A separate bounded cache holds only completed, decoded relations for
+later loads. Results merge incrementally by source type and ID, avoiding a copy
+of the entire accumulated study after every tile.
+
+Boundary assembly looks up neighboring segment endpoints in a spatial index.
+It can join reversed segments and keeps closed rings separate where they touch.
+The search stops after two million candidate comparisons per set of outer or
+inner rings. A stray fragment, even one with only two points, fails the boundary
+check.
+
+A large lake or woodland can extend well beyond the selected area. Its complete
+boundary is retained within the response and coordinate budgets; returned
+coordinates are not cropped and closed into invented rings. Missing members,
+open rings, nested relation boundaries and malformed responses produce a clear
+failure for the affected category. A boundary that exceeds a resource limit
+stops the load rather than returning an apparently complete fragment.
+
+### Road, water and footprint geometry
+
+Road and water regions are partitioned into spatial groups before union. The
+grouping includes the possible outward reach of subsequent road cleanup and
+smoothing, so nearby regions that can interact stay together. Union proceeds in
+balanced chunks. Union and buffer operations have input and output limits.
+Disconnected groups do not require one final whole-study union.
+
+Grouping preserves the existing geometry operations without automatically
+simplifying curves, discarding small regions or truncating coordinates to meet
+limits. Water holes are subtracted from their own feature before water features
+are combined. A separate water feature inside another feature's island therefore
+remains present. Building and green-area conversion also preserve inner rings:
+holes belong to their containing footprint, disjoint parts retain their terrain
+placement and building volumes are oriented outward. Invalid footprints have
+skipped-feature diagnostics with example source IDs.
+
+Cancellation is checked during grouping, between union chunks and before/after
+topology calls. A single geometry-library call already in progress cannot be
+interrupted. Coordinate and comparison limits bound admitted work, rather than
+guaranteeing a maximum call duration or total Rhino memory. A resource limit is
+reported explicitly, with a smaller study area as the practical next step.
 
 Geometry conversion prepares one horizontal transform per polyline and one
 terrain sampler per averaging operation. Absolute road/water elevation averaging
-now streams the point sequences instead of allocating flattened copies. Raw OSM data can be reused while placed
-geometry is rebuilt against the current terrain. Component status reports data
-loading time, geometry time and source feature count; these measurements help
-separate service delays from Rhino conversion costs.
+streams point sequences instead of allocating flattened copies. Reused raw OSM
+data is converted again against the current context and terrain.
 
-Ten deterministic loading cases, ten native geometry cases and targeted component checks are recorded in the
-[reproduction guide](../../examples/RELIABILITY_WORKFLOWS.md#osm-retry-and-category-checks--2026-12-11).
-Public endpoint availability and dense-area performance still require live checks.
+### Measurements and next OSM checks
 
-The component now shows request units/endpoints and geometry stages during work.
-Within a load it stops immediately retrying HTTP 429 responses and avoids reusing
-an endpoint that exhausted its HTTP 502/503 attempts for subsequent categories.
-A later load can try it again. Successful category/tile data remains reusable.
+Loading stages distinguish category/tile requests, reused data, endpoint waits,
+relation completion and geometry processing. Measurements separate data loading,
+parsing and geometry costs, with request/response counts, relation reuse and
+spatial-group/topology-operation statistics. A request shared with another load
+may not have been started by the observing load; interpret those figures alongside
+cache and waiting stages.
 
-Building and green-area conversion preserve inner rings. Holes are assigned to
-their containing footprint, disjoint parts retain their terrain placement and
-building volumes are oriented outward. Invalid footprints produce skipped-feature
-diagnostics and a warning rather than filled courtyards or silent omissions.
+| Area | Remaining acceptance check |
+| --- | --- |
+| Requests and backoff | Cancel a queued caller and one caller of a shared transfer; verify another caller can finish and later loads recover after backoff |
+| Relations | Select a small area crossing a large lake or woodland; verify complete holes and no repeated boundary download across tiles/categories |
+| Road and water geometry | Compare grouped output with the same global operations for touching, overlapping and nearby regions, holes and separate water inside an island |
+| Dense areas | Record cold/repeated bytes, requests, relation reuse, source features, parsing, conversion and topology work; stop cleanly on budgets |
+| Native Rhino | Check normal Grasshopper solutions, changing terrain/units, partial-result warnings, cancellation and saved definitions on both platforms |
 
-### Next OSM improvements
+The [reproduction guide](../../examples/RELIABILITY_WORKFLOWS.md#osm-request-and-geometry-processing-development)
+separates deterministic checks from earlier native results and remaining live
+acceptance. Timing should be recorded rather than used as a fragile pass/fail
+threshold. Public Overpass availability remains external to these changes.
 
-The next changes should improve the existing loading and geometry pipeline while
-retaining its shared context, component connections and curated categories.
-Code inspection identifies the following priorities; dense-area speed gains still
-need measurements before a particular approach is adopted.
-
-| Priority | Change | Acceptance check |
-| --- | --- | --- |
-| First | Coordinate requests across a solve: reuse identical in-flight work, remember temporarily failing endpoints, respect server backoff and retry only unfinished units | A failed endpoint is not tried again for every category/tile; a recovered category does not refetch successful units; cancellation stops queued work |
-| First | Bound large relation delivery and avoid requesting the same relation through neighboring tiles | A small study intersecting a large lake or forest stays within transfer/coordinate limits and preserves complete boundaries and holes |
-| Implemented in development | Preserve inner rings in building and green-area conversion and report conversion failures | Courtyards and landscape holes remain open; valid source features skipped during conversion have a reason rather than disappearing silently |
-| Next | Bound geometry processing and measure road/water union and smoothing separately | Dense road and water cases record conversion cost and remain interruptible between bounded batches; output stays within an agreed geometric tolerance |
-| Next | Show loading stages, category/tile completion, cache age and the extent of partial output | Users can distinguish a busy provider, local conversion and a finished partial study without repeated recomputes |
-
-Current requests select objects by bounding box and use unrestricted `out geom`.
-A matching relation can therefore bring geometry far beyond the study area, as
-explained in the [Overpass bounding-box documentation](https://dev.overpass-api.de/overpass-doc/en/full_data/bbox.html).
-Cropping the returned coordinates is not sufficient by itself: it can leave
-open relation fragments. Any replacement must preserve boundary topology or
-report unsupported/incomplete geometry, rather than invent closing edges.
-
-Current category/tile batches run sequentially. Unavailable-endpoint information
-is reused within that load; broader request coordination remains planned. Road and water conversion then perform whole-result
-unions; road cleanup and smoothing add several buffer operations. Cancellation
-checks surround loops but cannot interrupt a single geometry-library call. These
-are reasons to investigate request planning and bounded geometry work, not proof
-that either stage dominates every reported slow load.
-
-Public Overpass has shared request slots and rate limits. Follow its
-[resource-sharing guidance](https://dev.overpass-api.de/overpass-doc/en/preface/commons.html)
-when designing the scheduler: reduce duplicated work, use backoff and keep
-concurrency conservative. Adding many parallel requests or rotating endpoints
-is not an acceptance criterion for reliability.
-
-Use controlled failures, dense urban roads, a courtyard building and a small area
-crossing a large water/woodland relation. Compare cold/repeated data time,
-bytes, requests, source features, converted/skipped features and geometry time.
-If geometry caching becomes justified, its identity must include terrain changes,
-placement, model units and tolerance so it cannot reuse an obsolete result.
-
-### Efficiency sequence
-
-A complete OSM rewrite is not required for the demonstrated issues. Keep the
-component interface and shared placement behavior, then improve testable stages:
-
-1. Measure request bytes, duplicated relation IDs, parsing and per-category geometry
-   time. Existing data/geometry timings identify the broad stage, not its detailed cost.
-2. Add operation-wide request coordination and conservative endpoint backoff.
-   Reuse matching in-flight work and adapt expensive selections without multiplying
-   public-server requests. Large relations need a topology-preserving strategy;
-   cropping coordinates and closing the fragments is unsafe.
-3. Process spatially connected road/water groups within explicit geometry budgets.
-   Compare union, cleanup and smoothing costs before changing curve detail. Keep
-   shared edges and hole ownership correct, with cancellation between bounded units.
-4. Consider context-dependent geometry reuse only if measurements justify it.
-   Include terrain revision, context, units, tolerance and conversion settings in
-   its identity; retain raw source caching separately.
-
-The immediate point-list allocation removal preserves traversal order and sampling.
-It does not establish a dense-area speedup. Request planning and bounded unions
-remain the next substantial engineering work; protocol parsing and geometry
-conversion can be separated further as those changes are implemented.
+Future geometry reuse should be justified by measurements and include terrain
+revision, context, model units, tolerance and conversion settings in its identity.
+Raw source caching remains independent of placed geometry.
 
 ## Proposed local terrain windows
 

@@ -1,0 +1,228 @@
+using System.Diagnostics;
+using NetTopologySuite.Geometries;
+using NetTopologySuite.Index.Strtree;
+using NetTopologySuite.Operation.Buffer;
+using NetTopologySuite.Operation.Union;
+
+namespace RhinoSpatial.Core;
+
+/// <summary>Limits individual topology calls as well as a complete OSM conversion.</summary>
+public sealed record OsmGeometryPolicy
+{
+    public int MaximumGeometries { get; init; } = 50000;
+    public int MaximumInputCoordinates { get; init; } = 2000000;
+    public int MaximumComponentCoordinates { get; init; } = 65536;
+    public int MaximumOperationCoordinates { get; init; } = 131072;
+    public int MaximumOutputCoordinates { get; init; } = 262144;
+    public int UnionChunkCoordinates { get; init; } = 4096;
+    public int MaximumEnvelopeComparisons { get; init; } = 2000000;
+
+    internal void Validate()
+    {
+        if (MaximumGeometries <= 0 || MaximumInputCoordinates <= 0 || MaximumComponentCoordinates <= 0 ||
+            MaximumOperationCoordinates <= 0 || MaximumOutputCoordinates <= 0 || UnionChunkCoordinates <= 0 ||
+            MaximumEnvelopeComparisons <= 0 || MaximumComponentCoordinates > MaximumOperationCoordinates ||
+            UnionChunkCoordinates > MaximumOperationCoordinates)
+            throw new ArgumentOutOfRangeException(nameof(OsmGeometryPolicy), "OSM geometry budgets must be positive, with component/chunk sizes no larger than the operation budget.");
+    }
+}
+
+public sealed class OsmGeometryStatistics
+{
+    public int Groups { get; internal set; }
+    public long InputCoordinates { get; internal set; }
+    public long EnvelopeComparisons { get; internal set; }
+    public int UnionOperations { get; internal set; }
+    public int BufferOperations { get; internal set; }
+    public int DifferenceOperations { get; internal set; }
+    public long PeakOperationInputCoordinates { get; internal set; }
+    public int PeakOperationOutputCoordinates { get; internal set; }
+    public double PartitionMilliseconds { get; internal set; }
+    public double TopologyMilliseconds { get; internal set; }
+}
+
+/// <summary>
+/// Per-conversion topology processor. It keeps spatially independent groups separate,
+/// checks complexity before/after each NTS operation and checks cancellation between calls.
+/// A topology-library call already in progress cannot be interrupted.
+/// </summary>
+public sealed class OsmGeometryProcessor
+{
+    public OsmGeometryPolicy Policy { get; }
+    public OsmGeometryStatistics Statistics { get; } = new();
+    private readonly Action<string>? _progress;
+
+    public OsmGeometryProcessor(OsmGeometryPolicy? policy = null, Action<string>? progress = null)
+    {
+        Policy = policy ?? new(); Policy.Validate(); _progress = progress;
+    }
+
+    /// <summary>Can also be called while accumulating buffered source geometry.</summary>
+    public void CheckTotalCoordinates(long count)
+    {
+        if (count < 0 || count > Policy.MaximumInputCoordinates)
+            throw new ServiceLimitException("OSM geometry exceeds its total coordinate budget. Select a smaller area or fewer categories.");
+    }
+
+    /// <summary>
+    /// Groups intersecting expanded envelopes. Expand each input by the full possible
+    /// outward influence of subsequent operations; false-positive grouping is conservative.
+    /// Groups and their members retain input order.
+    /// </summary>
+    public IReadOnlyList<IReadOnlyList<Geometry>> Partition(IReadOnlyList<Geometry> geometries, double influenceDistance = 0, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!double.IsFinite(influenceDistance) || influenceDistance < 0) throw new ArgumentOutOfRangeException(nameof(influenceDistance));
+        if (geometries.Count > Policy.MaximumGeometries) throw new ServiceLimitException("OSM geometry exceeds its shape budget. Select a smaller area.");
+        var timer = Stopwatch.StartNew();
+        var envelopes = new Envelope[geometries.Count]; var parents = new int[geometries.Count];
+        var index = new STRtree<int>(); long count = 0;
+        for (var i = 0; i < geometries.Count; i++)
+        {
+            token.ThrowIfCancellationRequested(); var geometry = geometries[i];
+            ValidateInput(geometry, token); count += geometry.NumPoints; CheckTotalCoordinates(Statistics.InputCoordinates + count);
+            var envelope = new Envelope(geometry.EnvelopeInternal); envelope.ExpandBy(influenceDistance);
+            if (!envelope.IsNull && (!double.IsFinite(envelope.MinX) || !double.IsFinite(envelope.MinY) || !double.IsFinite(envelope.MaxX) || !double.IsFinite(envelope.MaxY)))
+                throw new InvalidDataException("OSM geometry influence produced non-finite bounds.");
+            envelopes[i] = envelope; parents[i] = i;
+            if (!envelope.IsNull) index.Insert(envelope, i);
+        }
+        index.Build();
+        int Find(int value)
+        {
+            while (parents[value] != value) { parents[value] = parents[parents[value]]; value = parents[value]; }
+            return value;
+        }
+        for (var i = 0; i < geometries.Count; i++)
+        {
+            token.ThrowIfCancellationRequested(); if (envelopes[i].IsNull) continue;
+            foreach (var other in index.Query(envelopes[i]))
+            {
+                token.ThrowIfCancellationRequested(); if (other <= i) continue;
+                if (++Statistics.EnvelopeComparisons > Policy.MaximumEnvelopeComparisons)
+                    throw new ServiceLimitException("OSM geometry grouping exceeds its intersection budget. Select a smaller area.");
+                var left = Find(i); var right = Find(other);
+                if (left != right) parents[Math.Max(left, right)] = Math.Min(left, right);
+            }
+        }
+        var groups = new SortedDictionary<int, List<Geometry>>();
+        for (var i = 0; i < geometries.Count; i++)
+        {
+            token.ThrowIfCancellationRequested(); var root = Find(i);
+            if (!groups.TryGetValue(root, out var group)) groups[root] = group = new();
+            group.Add(geometries[i]);
+        }
+        Statistics.InputCoordinates += count;
+        Statistics.Groups += groups.Count; Statistics.PartitionMilliseconds += timer.Elapsed.TotalMilliseconds;
+        _progress?.Invoke($"OSM geometry: {groups.Count} spatial group(s)"); token.ThrowIfCancellationRequested();
+        return groups.Values.Select(g => (IReadOnlyList<Geometry>)g).ToList();
+    }
+
+    /// <summary>Balanced chunked union for one bounded component. No input geometry is modified.</summary>
+    public Geometry Union(IReadOnlyList<Geometry> geometries, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (geometries.Count > Policy.MaximumGeometries) throw new ServiceLimitException("OSM union exceeds its shape budget. Select a smaller area.");
+        long coordinates = 0;
+        foreach (var geometry in geometries)
+        {
+            token.ThrowIfCancellationRequested(); ValidateInput(geometry, token); coordinates += geometry.NumPoints;
+            if (coordinates > Policy.MaximumComponentCoordinates)
+                throw new ServiceLimitException("A connected OSM geometry group exceeds its coordinate budget. Select a smaller area.");
+        }
+        if (geometries.Count == 0) return new GeometryFactory().CreateGeometryCollection();
+        var level = new List<Geometry>(); var chunk = new List<Geometry>(); long chunkCount = 0;
+        void Flush()
+        {
+            if (chunk.Count == 0) return;
+            var input = chunk.ToArray(); level.Add(Call("union", input, () => UnaryUnionOp.Union(input), token));
+            chunk.Clear(); chunkCount = 0;
+        }
+        foreach (var geometry in geometries)
+        {
+            token.ThrowIfCancellationRequested();
+            if (chunk.Count > 0 && chunkCount + geometry.NumPoints > Policy.UnionChunkCoordinates) Flush();
+            chunk.Add(geometry); chunkCount += geometry.NumPoints;
+        }
+        Flush();
+        while (level.Count > 1)
+        {
+            var next = new List<Geometry>((level.Count + 1) / 2);
+            for (var i = 0; i < level.Count; i += 2)
+            {
+                token.ThrowIfCancellationRequested();
+                if (i + 1 == level.Count) next.Add(level[i]);
+                else
+                {
+                    var left = level[i]; var right = level[i + 1];
+                    next.Add(Call("union", new[] { left, right }, () => left.Union(right), token));
+                }
+            }
+            level = next;
+        }
+        return level[0];
+    }
+
+    public Geometry Buffer(Geometry geometry, double distance, BufferParameters parameters, CancellationToken token = default)
+    {
+        if (!double.IsFinite(distance)) throw new ArgumentOutOfRangeException(nameof(distance));
+        ArgumentNullException.ThrowIfNull(parameters);
+        return Call("buffer", new[] { geometry }, () => BufferOp.Buffer(geometry, distance, parameters), token);
+    }
+
+    public Geometry Difference(Geometry left, Geometry right, CancellationToken token = default) =>
+        Call("difference", new[] { left, right }, () => left.Difference(right), token);
+
+    private Geometry Call(string operation, IReadOnlyList<Geometry> input, Func<Geometry> run, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested(); long coordinates = 0;
+        foreach (var geometry in input)
+        {
+            ValidateInput(geometry, token); coordinates += geometry.NumPoints;
+            if (coordinates > Policy.MaximumOperationCoordinates)
+                throw new ServiceLimitException($"OSM {operation} exceeds its per-operation coordinate budget. Select a smaller area.");
+        }
+        _progress?.Invoke($"OSM geometry: {operation}"); token.ThrowIfCancellationRequested();
+        Statistics.PeakOperationInputCoordinates = Math.Max(Statistics.PeakOperationInputCoordinates, coordinates);
+        if (operation == "union") Statistics.UnionOperations++;
+        else if (operation == "buffer") Statistics.BufferOperations++;
+        else Statistics.DifferenceOperations++;
+        Geometry result; var timer = Stopwatch.StartNew();
+        try { result = run(); }
+        catch (Exception ex) when (ex is TopologyException or ArgumentException)
+        { throw new InvalidDataException($"OSM {operation} could not preserve valid geometry: {ex.Message}", ex); }
+        finally { Statistics.TopologyMilliseconds += timer.Elapsed.TotalMilliseconds; }
+        token.ThrowIfCancellationRequested();
+        if (result is null || result.NumPoints > Policy.MaximumOutputCoordinates)
+            throw new ServiceLimitException($"OSM {operation} exceeded its output coordinate budget. No truncated geometry was returned.");
+        ValidateInput(result, token, Policy.MaximumOutputCoordinates);
+        token.ThrowIfCancellationRequested();
+        Statistics.PeakOperationOutputCoordinates = Math.Max(Statistics.PeakOperationOutputCoordinates, result.NumPoints);
+        return result;
+    }
+
+    private void ValidateInput(Geometry geometry, CancellationToken token, int? maximum = null)
+    {
+        ArgumentNullException.ThrowIfNull(geometry);
+        if (geometry.NumPoints < 0 || geometry.NumPoints > (maximum ?? Policy.MaximumOperationCoordinates))
+            throw new ServiceLimitException("An OSM geometry exceeds the per-operation coordinate budget. Select a smaller area.");
+        var filter = new FiniteCoordinates(token); geometry.Apply(filter);
+        token.ThrowIfCancellationRequested();
+        if (!geometry.IsValid) throw new InvalidDataException("OSM topology operations require valid input geometry.");
+        token.ThrowIfCancellationRequested();
+    }
+
+    private sealed class FiniteCoordinates : ICoordinateSequenceFilter
+    {
+        private readonly CancellationToken _token;
+        public FiniteCoordinates(CancellationToken token) { _token = token; }
+        public bool Done => false;
+        public bool GeometryChanged => false;
+        public void Filter(CoordinateSequence sequence, int i)
+        {
+            if ((i & 1023) == 0) _token.ThrowIfCancellationRequested();
+            if (!double.IsFinite(sequence.GetX(i)) || !double.IsFinite(sequence.GetY(i)))
+                throw new InvalidDataException("OSM geometry contains non-finite coordinates.");
+        }
+    }
+}

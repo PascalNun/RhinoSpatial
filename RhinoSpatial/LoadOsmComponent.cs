@@ -260,13 +260,14 @@ namespace RhinoSpatial
             var buildingTree = requestData.IncludeBuildings
                 ? RhinoSpatialOsmOutputBuilder.BuildBuildingTree(dataSet.Buildings, requestData.SpatialContext, token, ReportGeometry)
                 : new GH_Structure<GH_Brep>();
+            var topology = new OsmGeometryProcessor(progress: progress);
             progress("OSM: road geometry");
             var roadTree = requestData.IncludeRoads
-                ? RhinoSpatialOsmOutputBuilder.BuildRoadTree(dataSet.Roads, requestData.SpatialContext, token)
+                ? RhinoSpatialOsmOutputBuilder.BuildRoadTreePrepared(dataSet.Roads, requestData.SpatialContext, token, ReportGeometry, topology)
                 : new GH_Structure<IGH_GeometricGoo>();
             progress("OSM: water geometry");
             var waterTree = requestData.IncludeWater
-                ? RhinoSpatialOsmOutputBuilder.BuildWaterTree(dataSet.WaterAreas, requestData.SpatialContext, token)
+                ? RhinoSpatialOsmOutputBuilder.BuildWaterTreePrepared(dataSet.WaterAreas, requestData.SpatialContext, token, ReportGeometry, topology)
                 : new GH_Structure<IGH_GeometricGoo>();
             progress("OSM: green geometry");
             var greenTree = requestData.IncludeGreen
@@ -284,6 +285,9 @@ namespace RhinoSpatial
                 dataSet.GreenAreas.Count +
                 dataSet.Rails.Count;
 
+            var metrics = dataSet.Metrics;
+            var loadingNote = $" HTTP started: {metrics.HttpRequestsStarted}; response data: {metrics.ResponseBytes / 1024.0:0.#} KiB; relations fetched/reused: {metrics.RelationsFetched}/{metrics.RelationsReused}; parse: {metrics.ParseMilliseconds} ms.";
+            var topologyNote = $" Topology groups: {topology.Statistics.Groups}; operations: {topology.Statistics.UnionOperations + topology.Statistics.BufferOperations + topology.Statistics.DifferenceOperations}; peak input: {topology.Statistics.PeakOperationInputCoordinates} points; topology: {topology.Statistics.TopologyMilliseconds:0} ms.";
             var geometryNote = geometryFailures == 0 ? "" : $" Skipped {geometryFailures} OSM feature(s) during geometry conversion: {string.Join("; ", geometryNotes)}.";
             return new SolveResults
             {
@@ -294,7 +298,7 @@ namespace RhinoSpatial
                 Rail = railTree,
                 Status = totalFeatureCount == 0
                     ? "No OSM geometry was returned inside the current Spatial Context. " + dataSet.StatusNote + geometryNote
-                    : BuildStatusMessage(requestData, dataSet) + $" Data: {dataMilliseconds} ms; geometry: {timer.ElapsedMilliseconds} ms; {totalFeatureCount} source features." + geometryNote,
+                    : BuildStatusMessage(requestData, dataSet) + $" Data: {dataMilliseconds} ms; geometry: {timer.ElapsedMilliseconds} ms; {totalFeatureCount} source features." + loadingNote + topologyNote + geometryNote,
                 MessageLevel = geometryFailures > 0 ? GH_RuntimeMessageLevel.Warning : ResolveMessageLevel(totalFeatureCount, dataSet)
             };
         }
@@ -303,11 +307,22 @@ namespace RhinoSpatial
         {
             var version = Interlocked.Increment(ref _progressVersion);
             var active = 1;
-            void Progress(string text) => Eto.Forms.Application.Instance?.AsyncInvoke(() =>
+            var progressSync = new object();
+            var lastProgress = System.Diagnostics.Stopwatch.StartNew();
+            string? lastText = null;
+            void Progress(string text)
             {
-                if (Volatile.Read(ref active) != 0 && Volatile.Read(ref _progressVersion) == version && !token.IsCancellationRequested && OnPingDocument() is not null)
-                { Message = text; OnDisplayExpired(false); }
-            });
+                lock (progressSync)
+                {
+                    if (text == lastText || lastText is not null && lastProgress.ElapsedMilliseconds < 100) return;
+                    lastText = text; lastProgress.Restart();
+                }
+                Eto.Forms.Application.Instance?.AsyncInvoke(() =>
+                {
+                    if (Volatile.Read(ref active) != 0 && Volatile.Read(ref _progressVersion) == version && !token.IsCancellationRequested && OnPingDocument() is not null)
+                    { Message = text; OnDisplayExpired(false); }
+                });
+            }
             try
             {
                 return SourceSolveDeadline.Run(token, ct => Compute(requestData, ct, Progress));

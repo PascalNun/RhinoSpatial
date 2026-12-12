@@ -70,6 +70,18 @@ jobs:
       - name: Check OSM loading and recovery
         run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-loading-check
 
+      - name: Check OSM request coordination
+        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-coordination-check
+
+      - name: Check OSM relation downloads and reuse
+        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-pipeline-check
+
+      - name: Check OSM boundary assembly
+        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-ring-assembly-check
+
+      - name: Check OSM geometry processing
+        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-geometry-check
+
       - name: Check context sessions and project units
         run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- context-state-check
 

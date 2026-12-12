@@ -15,11 +15,10 @@ for feature availability and the general workflow.
 - **Terrain:** load supported ATOM tile feeds as aligned mosaics, retaining missing elevations and rejecting incompatible grids or conflicting overlap heights.
 - **Remote rasters:** read supported COG image and elevation windows with bounded byte ranges, suitable overviews and masks. Unsupported files or servers return clear errors without a whole-file fallback.
 - **3D buildings:** load direct building downloads and additional CityJSON variants, including detail selection, sequences and geometry templates. Discover supported 3D API collections, request buildings for the shared area, follow pages and reuse validated responses. NRW is verified without an account or API key.
-- **OSM:** reuse fresh category/tile results when retrying, keep way/relation IDs distinct and allow features in every applicable category. Report unavailable categories clearly and separate data loading from Rhino geometry time. Reuse prepared coordinate transforms during conversion and terrain sampling.
+- **OSM:** reuse fresh category/tile results, share identical active transfers and serialize requests to each server origin with explicit server backoff. Select relation IDs first and reuse their complete boundaries across tiles/categories. Merge typed IDs incrementally, retain multi-category features and separate loading, parsing and geometry measurements.
 - **Map orientation:** use additional API, feed, WMTS, GeoPackage and COG reference metadata without importing geometry or imagery. Saved selections retain priority.
 
 - **Spatial building downloads:** select intersecting CityGML/CityJSON assets from supported STAC APIs and reuse validated files. Add a native-CRS CityJSONFeature wrapper adapter, including 3DBAG paging/count handling. Retain the existing LoD2 component and source heights.
-- Avoid temporary flattened OSM point lists during absolute-elevation averaging; preserve point order and terrain sampling behavior.
 
 ### Placement and correctness
 
@@ -34,7 +33,8 @@ for feature availability and the general workflow.
 - Carry cancellation and deadlines through WMS, WCS and OSM loading so interrupted work does not fall back or replace newer output. Reject incomplete Overpass results and avoid caching reduced category results as complete studies.
 - Validate downloaded images and coverages before cache reuse, preserve existing texture assets and avoid reusing failed metadata requests. Stream WCS multipart data with less memory and reuse coordinate transformations during conversion.
 
-- Preserve courtyards and holes in OSM building/green output, retain outward building solids and report skipped footprint conversions. Show active loading/conversion stages and avoid repeated HTTP 429/502/503 endpoint failures across categories within a load.
+- Preserve courtyards and holes in OSM building/green output, retain outward building solids and report skipped footprint conversions. Process roads/water in bounded spatial groups with cancellation between topology calls and explicit geometry limits. Apply water holes to their own feature before union, retaining separate water inside an island. Grouping does not automatically simplify or truncate geometry.
+- Show active OSM loading/conversion stages, endpoint waits, relation reuse and topology measurements. Retain prepared transforms and stream absolute-elevation averaging without temporary flattened point lists; rebuild placed geometry against current terrain.
 
 ### Documentation, dependencies and validation
 
@@ -43,6 +43,7 @@ for feature availability and the general workflow.
 - Document source formats, reader behavior and resource limits in the [technical documentation](docs/README.md#project-direction-and-maintenance). Windowed local terrain reads and remote BigTIFF remain future work.
 - Add managed StbImageNext 1.0.0, Microsoft.Data.Sqlite.Core 8.0.32 and SQLitePCLRaw platform providers. Update dependency notices, license texts and package inspection; no new native SQLite binary is bundled.
 - Add offline regression coverage for source discovery, file formats, reader correctness and service reliability, with CI on macOS and Windows. Native preview, materials, baking and installed-package checks remain on the release checklist. Component names, GUIDs and input/output layouts are retained.
+- Add controlled OSM request-sharing/backoff, complete-relation and grouped-topology cases. Document comparison inputs and measurements separately from live-provider availability, dense-area performance and native acceptance.
 - Record native macOS source, cancellation, material and persistence checks. Repeat the original functional cases after correcting document-unit scale, independent map selection and terrain cancellation diagnostics. Include metre/millimetre/foot measurements, live browser clearing, session removal, copied selections and textured save/reopen in feet.
 
 ## 0.4.0 — 2026-11-01

@@ -62,6 +62,10 @@ Try imagery with parcels for a site plan, terrain with buildings for a context m
 
 `List WFS Layers` and `List WMS Layers` help choose a layer from a service. In development, `List WFS Layers` also lists local GeoPackage feature layers. Component names remain familiar as the supported sources grow.
 
+For a quick site plan, start with the OSM categories you need. If one fails,
+the development build can [retry the missing data](examples/RELIABILITY_WORKFLOWS.md#osm-request-and-geometry-processing-development)
+while reusing recent downloads. Check `Status` for gaps before relying on the result.
+
 For help choosing a service, download or local file, read [Working with project data](docs/WORKING_WITH_PROJECT_DATA.md). Exact formats, inputs and limits are in the [Component and Source Reference](docs/COMPONENT_REFERENCE.md).
 
 ## Working with real project data

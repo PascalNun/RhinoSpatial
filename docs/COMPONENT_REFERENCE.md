@@ -525,18 +525,28 @@ Available geometry outputs are:
 - `Green`
 - `Rail`
 
-The component also returns a `Status` message. Development builds report data
-loading and geometry construction time separately. Fresh category/tile downloads
-are reused during retries, including successful empty responses. Features can
-appear in multiple applicable categories, and way/relation IDs remain distinct.
-During loading, the component shows the current category/tile, endpoint and
-geometry stage. Building courtyards and green-area holes are retained; skipped
-footprint conversions are reported with source IDs. Within a load, rate-limited
-or repeatedly unavailable endpoints are avoided for subsequent categories.
-Unavailable or older cached categories produce a warning; read it before treating
-the output as a complete study. An incomplete relation is reported rather than
-closed with an invented boundary. Public Overpass availability can still limit
-loads; start with a small area and only the categories needed.
+Read `Status` before using the result. It identifies any missing categories or
+older data used when a service was unavailable. In development builds, retrying
+the same study reuses recent successful downloads, including empty results.
+Matching requests share a download and each server handles one request at a
+time. If a server asks for a pause, the loader can try a fallback service.
+
+An OSM *relation* can describe a single lake or woodland using many boundary
+segments. The loader fetches the complete outline once and reuses it across
+tiles and categories. It reports incomplete or unsupported boundaries. A feature
+can appear in several categories, and a way and a relation with the same numeric
+ID remain distinct.
+
+Roads and water are merged in groups that can affect one another. Road cleanup
+and smoothing still apply. Each water feature keeps its own holes, so a pond on
+an island remains visible. Buildings and green areas retain courtyards and
+openings. Warnings include examples of features that could not be converted.
+
+If loading takes a long time, compare the data and geometry times in `Status`.
+Parsing is part of data time. A repeated load can reuse the data and still
+rebuild geometry for the current terrain. Cancellation takes effect between
+geometry operations. If a [processing limit](../examples/RELIABILITY_WORKFLOWS.md#limits-and-cache-behavior)
+is reached, reduce the study area or enable fewer categories.
 
 OSM is community-maintained and should be treated as contextual reference unless the project explicitly accepts it as a source. The component is intentionally curated and should not become a full OSM query editor.
 

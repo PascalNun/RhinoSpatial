@@ -166,6 +166,8 @@ namespace RhinoSpatial.Core
         List<OsmLinearFeature> Rails
     )
     {
+        public OsmLoadMetrics Metrics { get; init; } = new();
+
         public string StatusNote { get; init; } = string.Empty;
 
         public List<string> UnavailableCategories { get; init; } = new();

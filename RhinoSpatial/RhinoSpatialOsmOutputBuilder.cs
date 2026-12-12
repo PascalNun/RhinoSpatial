@@ -9,7 +9,7 @@ using Grasshopper.Kernel.Data;
 using Grasshopper.Kernel.Types;
 using NetTopologySuite.Geometries;
 using NetTopologySuite.Operation.Buffer;
-using NetTopologySuite.Operation.Union;
+using NetTopologySuite.Index.Strtree;
 using Rhino;
 using Rhino.Geometry;
 using RhinoSpatial.Core;
@@ -63,28 +63,49 @@ namespace RhinoSpatial
         }
 
         public static GH_Structure<IGH_GeometricGoo> BuildRoadTree(IReadOnlyList<OsmLinearFeature> roads, SpatialContext2D spatialContext, CancellationToken token = default)
+            => BuildRoadTreePrepared(roads, spatialContext, token, null, new OsmGeometryProcessor());
+
+        public static GH_Structure<IGH_GeometricGoo> BuildRoadTreePrepared(IReadOnlyList<OsmLinearFeature> roads, SpatialContext2D spatialContext,
+            CancellationToken token, Action<string>? report, OsmGeometryProcessor processor)
         {
             var tree = new GH_Structure<IGH_GeometricGoo>();
             var tolerance = RhinoDoc.ActiveDoc?.ModelAbsoluteTolerance ?? 0.01;
             var planZ = ResolveSharedLinearPlanElevation(roads, spatialContext);
             var roadRegions = new List<NtsGeometry>();
             var collectedWidths = new List<double>();
+            long coordinates = 0;
+            if (roads.Count > processor.Policy.MaximumGeometries)
+                throw new ServiceLimitException("OSM roads exceed the shape budget. Select a smaller area.");
 
             for (var featureIndex = 0; featureIndex < roads.Count; featureIndex++)
             {
                 token.ThrowIfCancellationRequested();
                 var road = roads[featureIndex];
+                if (road.CenterLine.Points.Count > processor.Policy.MaximumOperationCoordinates)
+                    throw new ServiceLimitException("An OSM road centerline exceeds the coordinate budget. Select a smaller area.");
                 if (!TryTransformLineAtZ(road.CenterLine.Points, spatialContext, planZ, out var centerLine))
                 {
+                    report?.Invoke($"road {road.SourceType}/{road.Id}: the centerline could not be placed.");
                     continue;
                 }
 
                 var width = ResolveRoadWidth(road.Tags);
-                if (TryCreateBufferedLineRegion(centerLine, width, tolerance, out var roadRegion))
+                try
                 {
-                    roadRegions.Add(roadRegion);
+                    if (!TryCreateBufferedLineRegion(centerLine, width, processor, token, out var roadRegion))
+                        throw new InvalidDataException("The centerline could not form a road region.");
+                    foreach (var polygon in Polygons(roadRegion))
+                    {
+                        coordinates += polygon.NumPoints;
+                        processor.CheckTotalCoordinates(processor.Statistics.InputCoordinates + coordinates);
+                        if (roadRegions.Count >= processor.Policy.MaximumGeometries)
+                            throw new ServiceLimitException("OSM roads exceed the shape budget. Select a smaller area.");
+                        roadRegions.Add(polygon);
+                    }
                     collectedWidths.Add(width);
                 }
+                catch (Exception ex) when (ex is InvalidDataException or ArgumentException)
+                { report?.Invoke($"road {road.SourceType}/{road.Id}: {ex.Message}"); }
             }
 
             if (roadRegions.Count == 0)
@@ -94,21 +115,16 @@ namespace RhinoSpatial
 
             var representativeWidth = ResolveRepresentativeRoadWidth(collectedWidths, tolerance);
             var holeAreaThreshold = ResolveRoadHoleAreaThreshold(representativeWidth, tolerance);
-            var mergedGeometry = UnaryUnionOp.Union(roadRegions);
-            mergedGeometry = CleanMergedRoadGeometry(mergedGeometry, representativeWidth, tolerance);
-            mergedGeometry = SmoothMergedRoadGeometry(
-                mergedGeometry,
-                representativeWidth,
-                tolerance);
-            if (TryAppendRoadGeometry(tree, mergedGeometry, planZ, tolerance, holeAreaThreshold))
-            {
-                return tree;
-            }
-
-            for (var roadIndex = 0; roadIndex < roadRegions.Count; roadIndex++)
+            var influence = ResolveRoadCleanupDistance(representativeWidth, tolerance) + ResolveRoadSmoothingDistance(representativeWidth, tolerance);
+            var groups = processor.Partition(roadRegions, influence, token);
+            var pathIndex = 0;
+            foreach (var group in groups)
             {
                 token.ThrowIfCancellationRequested();
-                TryAppendRoadGeometry(tree, roadRegions[roadIndex], planZ, tolerance, holeAreaThreshold, roadIndex);
+                var merged = processor.Union(group, token);
+                merged = CleanMergedRoadGeometry(merged, representativeWidth, tolerance, processor, token);
+                merged = SmoothMergedRoadGeometry(merged, representativeWidth, tolerance, processor, token);
+                AppendPlanGeometry(tree, merged, planZ, tolerance, holeAreaThreshold, ref pathIndex, "road", report, token);
             }
 
             return tree;
@@ -117,42 +133,85 @@ namespace RhinoSpatial
         public static GH_Structure<IGH_GeometricGoo> BuildWaterTree(
             IReadOnlyList<OsmAreaFeature> waterAreas,
             SpatialContext2D spatialContext, CancellationToken token = default)
+            => BuildWaterTreePrepared(waterAreas, spatialContext, token, null, new OsmGeometryProcessor());
+
+        public static GH_Structure<IGH_GeometricGoo> BuildWaterTreePrepared(IReadOnlyList<OsmAreaFeature> waterAreas,
+            SpatialContext2D spatialContext, CancellationToken token, Action<string>? report, OsmGeometryProcessor processor)
         {
             var tree = new GH_Structure<IGH_GeometricGoo>();
             var tolerance = RhinoDoc.ActiveDoc?.ModelAbsoluteTolerance ?? 0.01;
             var planZ = ResolveSharedWaterPlanElevation(waterAreas, spatialContext);
             var waterRegions = new List<NtsGeometry>();
-            var waterHoleRegions = new List<NtsGeometry>();
+            long coordinates = 0;
+            var comparisons = 0;
+            if (waterAreas.Count > processor.Policy.MaximumGeometries)
+                throw new ServiceLimitException("OSM water exceeds the shape budget. Select a smaller area.");
 
             for (var areaIndex = 0; areaIndex < waterAreas.Count; areaIndex++)
             {
                 token.ThrowIfCancellationRequested();
                 var area = waterAreas[areaIndex];
-                foreach (var ring in area.OuterRings)
+                try
                 {
-                    if (!TryTransformRing(ring.Points, spatialContext, out var polyline, out _))
+                    var shells = new List<(NtsPolygon Region, List<NtsLinearRing> Holes)>();
+                    var index = new STRtree<int>();
+                    NtsPolygon Region(RhinoSpatial.Core.LinearRing ring)
                     {
-                        continue;
+                        token.ThrowIfCancellationRequested();
+                        if (ring.Points.Count > processor.Policy.MaximumComponentCoordinates)
+                            throw new ServiceLimitException("An OSM water boundary exceeds the coordinate budget. Select a smaller area.");
+                        coordinates += ring.Points.Count;
+                        processor.CheckTotalCoordinates(processor.Statistics.InputCoordinates + coordinates);
+                        if (!RhinoSpatialContextTools.TryTransformPolyline(ring.Points, spatialContext, "EPSG:4326", planZ, true, out var polyline) ||
+                            !TryCreatePolygonRegion(polyline, out var region))
+                            throw new InvalidDataException("A water boundary is invalid or cannot be placed.");
+                        return (NtsPolygon)region;
                     }
-
-                    if (TryCreatePolygonRegion(polyline, out var polygonRegion))
+                    foreach (var ring in area.OuterRings)
                     {
-                        waterRegions.Add(polygonRegion);
+                        var shell = Region(ring);
+                        index.Insert(shell.EnvelopeInternal, shells.Count);
+                        shells.Add((shell, new List<NtsLinearRing>()));
                     }
+                    index.Build();
+                    foreach (var ring in area.InnerRings)
+                    {
+                        var hole = Region(ring);
+                        var owner = -1;
+                        foreach (var candidate in index.Query(hole.EnvelopeInternal))
+                        {
+                            token.ThrowIfCancellationRequested();
+                            if (++comparisons > processor.Policy.MaximumEnvelopeComparisons)
+                                throw new ServiceLimitException("OSM water hole assignment exceeds its intersection budget. Select a smaller area.");
+                            var shell = shells[candidate].Region;
+                            if (shell.EnvelopeInternal.Covers(hole.EnvelopeInternal) && shell.Covers(hole) &&
+                                (owner < 0 || shell.Area < shells[owner].Region.Area || shell.Area == shells[owner].Region.Area && candidate < owner))
+                                owner = candidate;
+                            token.ThrowIfCancellationRequested();
+                        }
+                        if (owner < 0) throw new InvalidDataException("An inner water boundary lies outside every outer boundary.");
+                        shells[owner].Holes.Add((NtsLinearRing)hole.ExteriorRing);
+                    }
+                    if (shells.Count == 0) throw new InvalidDataException("No usable outer water boundary was provided.");
+                    // Finish each feature before adding any of it to the study. A hole
+                    // belongs to this feature, never to a separate pond inside it.
+                    var completed = new List<NtsGeometry>();
+                    foreach (var shell in shells)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var polygon = new NtsPolygon((NtsLinearRing)shell.Region.ExteriorRing, shell.Holes.ToArray());
+                        if (polygon.NumPoints > processor.Policy.MaximumComponentCoordinates)
+                            throw new ServiceLimitException("An OSM water polygon exceeds the coordinate budget. Select a smaller area.");
+                        if (!polygon.IsValid) throw new InvalidDataException("Water boundaries do not form a valid area with its holes.");
+                        token.ThrowIfCancellationRequested();
+                        completed.Add(polygon);
+                    }
+                    if (waterRegions.Count + completed.Count > processor.Policy.MaximumGeometries)
+                        throw new ServiceLimitException("OSM water exceeds the shape budget. Select a smaller area.");
+                    waterRegions.AddRange(completed);
                 }
-
-                foreach (var holeRing in area.InnerRings)
-                {
-                    if (!TryTransformRing(holeRing.Points, spatialContext, out var holePolyline, out _))
-                    {
-                        continue;
-                    }
-
-                    if (TryCreatePolygonRegion(holePolyline, out var holeRegion))
-                    {
-                        waterHoleRegions.Add(holeRegion);
-                    }
-                }
+                catch (Exception ex) when (ex is InvalidDataException or ArgumentException)
+                { report?.Invoke($"water area {area.SourceType}/{area.Id}: {ex.Message}"); }
             }
 
             if (waterRegions.Count == 0)
@@ -160,25 +219,12 @@ namespace RhinoSpatial
                 return tree;
             }
 
-            var mergedGeometry = UnaryUnionOp.Union(waterRegions);
-            if (waterHoleRegions.Count > 0)
+            var pathIndex = 0;
+            foreach (var group in processor.Partition(waterRegions, token: token))
             {
-                var mergedHoles = UnaryUnionOp.Union(waterHoleRegions);
-                var clippedGeometry = mergedGeometry.Difference(mergedHoles);
-                if (clippedGeometry is not null && !clippedGeometry.IsEmpty)
-                {
-                    mergedGeometry = clippedGeometry;
-                }
-            }
-
-            if (TryAppendRoadGeometry(tree, mergedGeometry, planZ, tolerance))
-            {
-                return tree;
-            }
-
-            for (var regionIndex = 0; regionIndex < waterRegions.Count; regionIndex++)
-            {
-                TryAppendRoadGeometry(tree, waterRegions[regionIndex], planZ, tolerance, 0.0, regionIndex);
+                token.ThrowIfCancellationRequested();
+                var merged = processor.Union(group, token);
+                AppendPlanGeometry(tree, merged, planZ, tolerance, 0, ref pathIndex, "water", report, token);
             }
 
             return tree;
@@ -374,10 +420,12 @@ namespace RhinoSpatial
             return translatedPolyline.ToPolylineCurve();
         }
 
-        private static bool TryCreateBufferedLineRegion(Polyline centerLine, double width, double tolerance, out NtsGeometry roadRegion)
+        private static bool TryCreateBufferedLineRegion(Polyline centerLine, double width, OsmGeometryProcessor processor, CancellationToken token, out NtsGeometry roadRegion)
         {
             roadRegion = null!;
 
+            if (centerLine.Count > processor.Policy.MaximumOperationCoordinates)
+                throw new ServiceLimitException("An OSM road centerline exceeds the coordinate budget. Select a smaller area.");
             if (!TryCreateLineString(centerLine, out var lineString))
             {
                 return false;
@@ -391,7 +439,7 @@ namespace RhinoSpatial
                 MitreLimit = 2.0
             };
 
-            var candidate = BufferOp.Buffer(lineString, width * 0.5, bufferParameters);
+            var candidate = processor.Buffer(lineString, width * 0.5, bufferParameters, token);
             if (candidate is null || candidate.IsEmpty)
             {
                 return false;
@@ -441,7 +489,7 @@ namespace RhinoSpatial
             return true;
         }
 
-        private static NtsGeometry CleanMergedRoadGeometry(NtsGeometry geometry, double representativeWidth, double tolerance)
+        private static NtsGeometry CleanMergedRoadGeometry(NtsGeometry geometry, double representativeWidth, double tolerance, OsmGeometryProcessor processor, CancellationToken token)
         {
             if (geometry is null || geometry.IsEmpty)
             {
@@ -462,19 +510,19 @@ namespace RhinoSpatial
                 MitreLimit = 2.0
             };
 
-            var expanded = BufferOp.Buffer(geometry, cleanupDistance, bufferParameters);
+            var expanded = processor.Buffer(geometry, cleanupDistance, bufferParameters, token);
             if (expanded is null || expanded.IsEmpty)
             {
                 return geometry;
             }
 
-            var contracted = BufferOp.Buffer(expanded, -cleanupDistance, bufferParameters);
+            var contracted = processor.Buffer(expanded, -cleanupDistance, bufferParameters, token);
             return contracted is null || contracted.IsEmpty
                 ? geometry
                 : contracted;
         }
 
-        private static NtsGeometry SmoothMergedRoadGeometry(NtsGeometry geometry, double representativeWidth, double tolerance)
+        private static NtsGeometry SmoothMergedRoadGeometry(NtsGeometry geometry, double representativeWidth, double tolerance, OsmGeometryProcessor processor, CancellationToken token)
         {
             if (geometry is null || geometry.IsEmpty)
             {
@@ -495,13 +543,13 @@ namespace RhinoSpatial
                 MitreLimit = 2.0
             };
 
-            var eroded = BufferOp.Buffer(geometry, -smoothingRadius, bufferParameters);
+            var eroded = processor.Buffer(geometry, -smoothingRadius, bufferParameters, token);
             if (eroded is null || eroded.IsEmpty)
             {
                 return geometry;
             }
 
-            var restored = BufferOp.Buffer(eroded, smoothingRadius, bufferParameters);
+            var restored = processor.Buffer(eroded, smoothingRadius, bufferParameters, token);
             return restored is null || restored.IsEmpty
                 ? geometry
                 : restored;
@@ -529,50 +577,26 @@ namespace RhinoSpatial
             return lineString.IsValid && !lineString.IsEmpty;
         }
 
-        private static bool TryAppendRoadGeometry(
-            GH_Structure<IGH_GeometricGoo> tree,
-            NtsGeometry geometry,
-            double z,
-            double tolerance,
-            double holeAreaThreshold = 0.0,
-            int pathOffset = 0)
+        private static IEnumerable<NtsPolygon> Polygons(NtsGeometry geometry)
         {
-            if (geometry is null || geometry.IsEmpty)
+            if (geometry is NtsPolygon polygon && !polygon.IsEmpty) yield return polygon;
+            else if (geometry is NtsGeometryCollection collection)
+                for (var index = 0; index < collection.NumGeometries; index++)
+                    foreach (var child in Polygons(collection.GetGeometryN(index))) yield return child;
+        }
+
+        private static void AppendPlanGeometry(GH_Structure<IGH_GeometricGoo> tree, NtsGeometry geometry,
+            double z, double tolerance, double holeAreaThreshold, ref int pathIndex, string category,
+            Action<string>? report, CancellationToken token)
+        {
+            foreach (var polygon in Polygons(geometry))
             {
-                return false;
+                token.ThrowIfCancellationRequested();
+                var index = pathIndex++;
+                if (!TryAppendRoadPolygon(tree, polygon, z, tolerance, holeAreaThreshold, index))
+                    report?.Invoke($"{category} region {index + 1}: the boundaries could not form a valid planar surface.");
+                token.ThrowIfCancellationRequested();
             }
-
-            var appendedAny = false;
-
-            switch (geometry)
-            {
-                case NtsPolygon polygon:
-                    appendedAny |= TryAppendRoadPolygon(tree, polygon, z, tolerance, holeAreaThreshold, pathOffset);
-                    break;
-                case NtsMultiPolygon multiPolygon:
-                    for (var index = 0; index < multiPolygon.NumGeometries; index++)
-                    {
-                        if (multiPolygon.GetGeometryN(index) is NtsPolygon childPolygon)
-                        {
-                            appendedAny |= TryAppendRoadPolygon(tree, childPolygon, z, tolerance, holeAreaThreshold, pathOffset + index);
-                        }
-                    }
-                    break;
-                case NtsGeometryCollection geometryCollection:
-                    for (var index = 0; index < geometryCollection.NumGeometries; index++)
-                    {
-                        appendedAny |= TryAppendRoadGeometry(
-                            tree,
-                            geometryCollection.GetGeometryN(index),
-                            z,
-                            tolerance,
-                            holeAreaThreshold,
-                            pathOffset + index);
-                    }
-                    break;
-            }
-
-            return appendedAny;
         }
 
         private static bool TryAppendRoadPolygon(
@@ -601,10 +625,11 @@ namespace RhinoSpatial
                 {
                     boundaryCurves.Add(holeCurve);
                 }
+                else return false;
             }
 
             var planarBreps = Brep.CreatePlanarBreps(boundaryCurves, tolerance);
-            if (planarBreps is not { Length: > 0 })
+            if (planarBreps is not { Length: 1 } || !planarBreps[0].IsValid)
             {
                 return false;
             }
@@ -612,10 +637,7 @@ namespace RhinoSpatial
             var path = new GH_Path(pathIndex);
             tree.EnsurePath(path);
 
-            foreach (var brep in planarBreps.Where(candidate => candidate is not null && candidate.IsValid))
-            {
-                tree.Append(new GH_Brep(brep), path);
-            }
+            tree.Append(new GH_Brep(planarBreps[0]), path);
 
             return tree.get_Branch(path).Count > 0;
         }
