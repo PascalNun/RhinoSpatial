@@ -44,7 +44,8 @@ namespace RhinoSpatial
                 output.EnsurePath(path);
                 foreach (var item in tree.Branches[i])
                 {
-                    var converted = item.Transform(transform);
+                    // GH_Brep.Transform can modify its input in place.
+                    var converted = item.DuplicateGeometry().Transform(transform);
                     if (converted is not T value)
                         throw new InvalidOperationException("Geometry could not be converted to the Rhino model units.");
                     output.Append(value, path);

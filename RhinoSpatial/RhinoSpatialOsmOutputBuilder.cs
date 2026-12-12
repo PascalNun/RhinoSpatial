@@ -62,11 +62,45 @@ namespace RhinoSpatial
             return tree;
         }
 
+        // Record the ordered boundaries and effective widths, including all ring
+        // breaks. Source lists and tags can change in place between solutions.
+        private static IEnumerable<double> RoadShape(IReadOnlyList<OsmLinearFeature> roads)
+        {
+            foreach (var road in roads)
+            {
+                yield return ResolveRoadWidth(road.Tags);
+                yield return road.CenterLine.Points.Count;
+                foreach (var point in road.CenterLine.Points)
+                {
+                    yield return point.X;
+                    yield return point.Y;
+                }
+            }
+        }
+
+        private static IEnumerable<double> WaterShape(IReadOnlyList<OsmAreaFeature> areas)
+        {
+            foreach (var area in areas)
+            {
+                yield return area.OuterRings.Count;
+                yield return area.InnerRings.Count;
+                foreach (var ring in area.OuterRings.Concat(area.InnerRings))
+                {
+                    yield return ring.Points.Count;
+                    foreach (var point in ring.Points)
+                    {
+                        yield return point.X;
+                        yield return point.Y;
+                    }
+                }
+            }
+        }
+
         public static GH_Structure<IGH_GeometricGoo> BuildRoadTree(IReadOnlyList<OsmLinearFeature> roads, SpatialContext2D spatialContext, CancellationToken token = default)
             => BuildRoadTreePrepared(roads, spatialContext, token, null, new OsmGeometryProcessor());
 
         public static GH_Structure<IGH_GeometricGoo> BuildRoadTreePrepared(IReadOnlyList<OsmLinearFeature> roads, SpatialContext2D spatialContext,
-            CancellationToken token, Action<string>? report, OsmGeometryProcessor processor)
+            CancellationToken token, Action<string>? report, OsmGeometryProcessor processor, OsmPlanCache? cache = null)
         {
             var tree = new GH_Structure<IGH_GeometricGoo>();
             var tolerance = RhinoDoc.ActiveDoc?.ModelAbsoluteTolerance ?? 0.01;
@@ -77,6 +111,15 @@ namespace RhinoSpatial
             if (roads.Count > processor.Policy.MaximumGeometries)
                 throw new ServiceLimitException("OSM roads exceed the shape budget. Select a smaller area.");
 
+            var key = cache is null ? null : OsmPlanCache.Describe(spatialContext, tolerance, processor.Policy, RoadShape(roads), token);
+            if (key != null && cache!.TryCopy(key, planZ, processor, tree, token)) return tree;
+            var initialCount = processor.Statistics.InputCoordinates;
+            void Failure(string message)
+            {
+                key = null;
+                report?.Invoke(message);
+            }
+
             for (var featureIndex = 0; featureIndex < roads.Count; featureIndex++)
             {
                 token.ThrowIfCancellationRequested();
@@ -85,7 +128,7 @@ namespace RhinoSpatial
                     throw new ServiceLimitException("An OSM road centerline exceeds the coordinate budget. Select a smaller area.");
                 if (!TryTransformLineAtZ(road.CenterLine.Points, spatialContext, planZ, out var centerLine))
                 {
-                    report?.Invoke($"road {road.SourceType}/{road.Id}: the centerline could not be placed.");
+                    Failure($"road {road.SourceType}/{road.Id}: the centerline could not be placed.");
                     continue;
                 }
 
@@ -105,7 +148,7 @@ namespace RhinoSpatial
                     collectedWidths.Add(width);
                 }
                 catch (Exception ex) when (ex is InvalidDataException or ArgumentException)
-                { report?.Invoke($"road {road.SourceType}/{road.Id}: {ex.Message}"); }
+                { Failure($"road {road.SourceType}/{road.Id}: {ex.Message}"); }
             }
 
             if (roadRegions.Count == 0)
@@ -124,9 +167,10 @@ namespace RhinoSpatial
                 var merged = processor.Union(group, token);
                 merged = CleanMergedRoadGeometry(merged, representativeWidth, tolerance, processor, token);
                 merged = SmoothMergedRoadGeometry(merged, representativeWidth, tolerance, processor, token);
-                AppendPlanGeometry(tree, merged, planZ, tolerance, holeAreaThreshold, ref pathIndex, "road", report, token);
+                AppendPlanGeometry(tree, merged, planZ, tolerance, holeAreaThreshold, ref pathIndex, "road", Failure, token);
             }
 
+            if (key != null) cache!.Store(key, planZ, processor.Statistics.InputCoordinates - initialCount, tree, token);
             return tree;
         }
 
@@ -136,7 +180,7 @@ namespace RhinoSpatial
             => BuildWaterTreePrepared(waterAreas, spatialContext, token, null, new OsmGeometryProcessor());
 
         public static GH_Structure<IGH_GeometricGoo> BuildWaterTreePrepared(IReadOnlyList<OsmAreaFeature> waterAreas,
-            SpatialContext2D spatialContext, CancellationToken token, Action<string>? report, OsmGeometryProcessor processor)
+            SpatialContext2D spatialContext, CancellationToken token, Action<string>? report, OsmGeometryProcessor processor, OsmPlanCache? cache = null)
         {
             var tree = new GH_Structure<IGH_GeometricGoo>();
             var tolerance = RhinoDoc.ActiveDoc?.ModelAbsoluteTolerance ?? 0.01;
@@ -146,6 +190,15 @@ namespace RhinoSpatial
             var comparisons = 0;
             if (waterAreas.Count > processor.Policy.MaximumGeometries)
                 throw new ServiceLimitException("OSM water exceeds the shape budget. Select a smaller area.");
+
+            var key = cache is null ? null : OsmPlanCache.Describe(spatialContext, tolerance, processor.Policy, WaterShape(waterAreas), token);
+            if (key != null && cache!.TryCopy(key, planZ, processor, tree, token)) return tree;
+            var initialCount = processor.Statistics.InputCoordinates;
+            void Failure(string message)
+            {
+                key = null;
+                report?.Invoke(message);
+            }
 
             for (var areaIndex = 0; areaIndex < waterAreas.Count; areaIndex++)
             {
@@ -211,7 +264,7 @@ namespace RhinoSpatial
                     waterRegions.AddRange(completed);
                 }
                 catch (Exception ex) when (ex is InvalidDataException or ArgumentException)
-                { report?.Invoke($"water area {area.SourceType}/{area.Id}: {ex.Message}"); }
+                { Failure($"water area {area.SourceType}/{area.Id}: {ex.Message}"); }
             }
 
             if (waterRegions.Count == 0)
@@ -224,9 +277,10 @@ namespace RhinoSpatial
             {
                 token.ThrowIfCancellationRequested();
                 var merged = processor.Union(group, token);
-                AppendPlanGeometry(tree, merged, planZ, tolerance, 0, ref pathIndex, "water", report, token);
+                AppendPlanGeometry(tree, merged, planZ, tolerance, 0, ref pathIndex, "water", Failure, token);
             }
 
+            if (key != null) cache!.Store(key, planZ, processor.Statistics.InputCoordinates - initialCount, tree, token);
             return tree;
         }
 
@@ -628,9 +682,19 @@ namespace RhinoSpatial
                 else return false;
             }
 
-            var planarBreps = Brep.CreatePlanarBreps(boundaryCurves, tolerance);
-            if (planarBreps is not { Length: 1 } || !planarBreps[0].IsValid)
+            Brep[] planarBreps;
+            try
             {
+                planarBreps = Brep.CreatePlanarBreps(boundaryCurves, tolerance);
+            }
+            finally
+            {
+                foreach (var curve in boundaryCurves) curve.Dispose();
+            }
+            if (planarBreps is not { Length: 1 } || !planarBreps[0].IsValid ||
+                planarBreps[0].Loops.Count != boundaryCurves.Count)
+            {
+                if (planarBreps != null) foreach (var brep in planarBreps) brep.Dispose();
                 return false;
             }
 

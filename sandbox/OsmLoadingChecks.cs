@@ -33,6 +33,56 @@ internal static class OsmLoadingChecks
     {
         int count=0;
         async Task Check(string name,Func<Task> run){await run();count++;Console.WriteLine("PASS "+name);}
+        await Check("Buildings and roads need only one more request for water", async () =>
+        {
+            var building = AreaWay.Replace("natural", "building").Replace("water", "yes");
+            var combined = Road.Insert(Road.IndexOf('[') + 1, building.Replace("\"id\":1", "\"id\":2") + ",");
+            using var handler = new Handler(query => Reply(query.Contains("water") ? "{\"elements\":[" + AreaWay + "]}" : combined));
+            using var http = new HttpClient(handler);
+            var client = new OsmClient(http);
+            var site = Options with { IncludeBuildings = true };
+            var first = await client.LoadDataAsync(site);
+            var second = await client.LoadDataAsync(site with { IncludeWater = true });
+            var water = await client.LoadDataAsync(site with { IncludeBuildings = false, IncludeRoads = false, IncludeWater = true });
+            Need(first.Metrics.HttpRequestsStarted == 1 && second.Metrics.HttpRequestsStarted == 1 &&
+                water.Metrics.HttpRequestsStarted == 0 && handler.Calls == 2, "Unexpected layer request count");
+            Need(first.Buildings.Count == 1 && first.Roads.Count == 1 && second.WaterAreas.Count == 1 &&
+                second.Buildings.Count == 1 && second.Roads.Count == 1 && water.Buildings.Count == 0 &&
+                water.Roads.Count == 0 && water.WaterAreas.Count == 1, "Wrong layer contents after toggle");
+        });
+        await Check("Changing layers reuses complete combined results, including empty layers", async () =>
+        {
+            var queries = new List<string>();
+            using var handler = new Handler(query =>
+            {
+                queries.Add(Uri.UnescapeDataString(query));
+                return Reply(query.Contains("water") ? "{\"elements\":[" + AreaWay + "]}" : Road);
+            });
+            using var http = new HttpClient(handler);
+            var client = new OsmClient(http);
+            var options = Options with { IncludeBuildings = true, IncludeRail = true };
+            await client.LoadDataAsync(options);
+            var added = await client.LoadDataAsync(options with { IncludeWater = true });
+            Need(queries.Count == 2 && queries[1].Contains("water") && !queries[1].Contains("building") &&
+                !queries[1].Contains("highway") && !queries[1].Contains("railway"), "Requested a completed layer again");
+            Need(added.Roads.Count == 1 && added.Rails.Count == 1 && added.WaterAreas.Count == 1, "Multi-use feature lost");
+            var subset = await client.LoadDataAsync(options with { IncludeRoads = false });
+            Need(queries.Count == 2 && subset.Roads.Count == 0 && subset.Rails.Count == 1 && subset.WaterAreas.Count == 0, "Subset leaked categories or fetched empty coverage again");
+            await client.LoadDataAsync(Options with { BaseUrl = "https://another.test/osm" });
+            Need(queries.Count == 3, "Changed provider inherited a previous result");
+        });
+        await Check("New combined layers retry without reloading successful layers", async () =>
+        {
+            using var handler = new Handler(q => q.Contains("railway") ? new(HttpStatusCode.BadRequest) : Reply(Road));
+            using var http = new HttpClient(handler);
+            var client = new OsmClient(http);
+            await client.LoadDataAsync(Options);
+            var more = Options with { IncludeRail = true };
+            var partial = await client.LoadDataAsync(more);
+            Need(partial.Roads.Count == 1 && partial.UnavailableCategories.SequenceEqual(new[]{"Rail"}), "Missing rail hidden");
+            await client.LoadDataAsync(more);
+            Need(handler.Calls == 3, "Partial study promoted to complete cache");
+        });
         await Check("Partial retry only requests the missing category",async()=>
         {
             bool fail=true;int roads=0,water=0;

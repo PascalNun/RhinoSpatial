@@ -31,6 +31,7 @@ public sealed class OsmGeometryStatistics
 {
     public int Groups { get; internal set; }
     public long InputCoordinates { get; internal set; }
+    public int ReusedLayers { get; internal set; }
     public long EnvelopeComparisons { get; internal set; }
     public int UnionOperations { get; internal set; }
     public int BufferOperations { get; internal set; }
@@ -55,6 +56,14 @@ public sealed class OsmGeometryProcessor
     public OsmGeometryProcessor(OsmGeometryPolicy? policy = null, Action<string>? progress = null)
     {
         Policy = policy ?? new(); Policy.Validate(); _progress = progress;
+    }
+
+    public void AccountReusedLayer(long coordinates)
+    {
+        if (coordinates < 0) throw new ArgumentOutOfRangeException(nameof(coordinates));
+        CheckTotalCoordinates(Statistics.InputCoordinates + coordinates);
+        Statistics.InputCoordinates += coordinates;
+        Statistics.ReusedLayers++;
     }
 
     /// <summary>Can also be called while accumulating buffered source geometry.</summary>

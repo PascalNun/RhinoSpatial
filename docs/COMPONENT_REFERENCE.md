@@ -510,7 +510,30 @@ Buildings are converted to Breps grouped by layer and building. The `Status` out
 - duplicate or invalid source surfaces;
 - conversion failures.
 
-The component returns individual surfaces. Check for open edges before using the geometry for volume calculations. Automatic joining is [planned](ROADMAP.md#complete-buildings-and-faster-updates).
+**Development builds** can return a closed polysurface for each solid defined
+by the source. Use a projected coordinate system in metres. Your Rhino model
+can still use other units in local mode. A single building branch may contain
+several solids, separate faces or both.
+
+Read `Status` before measuring volume. It counts closed and unjoined parts
+and gives examples of problems. A courtyard can remain open through a closed
+building. If a wall is missing, a face is invalid or the source describes a
+separate internal void, the usable faces stay on the building branch. The
+loader leaves gaps open. A collection of surfaces without a declared solid
+also remains separate.
+
+<details>
+<summary>How the loader checks a solid</summary>
+
+Shared vertices are transformed once per building. Planar faces retain their
+boundaries. Warped faces can split into triangles using the original vertices.
+A split is limited to 4,096 vertices per face. The loader attempts one join
+per eligible part, up to 2,048 faces and 16,384 edges, with a 1 mm tolerance
+before conversion to model units. The result must be one valid, closed,
+manifold polysurface with matching face and loop counts, outward orientation
+and positive volume. These checks cannot verify the accuracy of source heights.
+
+</details>
 
 ## Load OSM: lightweight contextual geometry
 
@@ -554,8 +577,11 @@ an island remains visible. Buildings and green areas retain courtyards and
 openings. Warnings include examples of features that could not be converted.
 
 If loading takes a long time, compare the data and geometry times in `Status`.
-Parsing is part of data time. A repeated load can reuse the data and still
-rebuild geometry for the current terrain. Cancellation takes effect between
+Parsing is part of data time. In development builds, adding Water to a recent
+Buildings and Road study requests only the missing layer for the same provider
+and area. The component can reuse completed road and water surfaces, recalculating
+their elevation for the current terrain. A changed road width or water boundary
+requires a new surface calculation. Cancellation takes effect between
 geometry operations. If a [processing limit](../examples/RELIABILITY_WORKFLOWS.md#limits-and-cache-behavior)
 is reached, reduce the study area or enable fewer categories.
 

@@ -24,8 +24,12 @@ namespace RhinoSpatial.Core
             return ReadBuildings(gmlText, sourceLayerName, null);
         }
 
-        public static List<Lod2Building> ReadBuildings(string gmlText, string sourceLayerName, BoundingBox2D? filterBounds)
+        public static List<Lod2Building> ReadBuildings(string gmlText, string sourceLayerName, BoundingBox2D? filterBounds) =>
+            ReadBuildings(gmlText, sourceLayerName, filterBounds, CancellationToken.None);
+
+        public static List<Lod2Building> ReadBuildings(string gmlText, string sourceLayerName, BoundingBox2D? filterBounds, CancellationToken token)
         {
+            token.ThrowIfCancellationRequested();
             var document = XDocument.Parse(gmlText);
             var root = document.Root;
 
@@ -47,6 +51,7 @@ namespace RhinoSpatial.Core
 
             foreach (var featureElement in features)
             {
+                token.ThrowIfCancellationRequested();
                 if (!FeatureElementIntersectsBounds(featureElement, filterBounds))
                 {
                     continue;
@@ -453,8 +458,8 @@ namespace RhinoSpatial.Core
                 {
                     assigned.Add(polygon);
                     var face = polygons[polygon];
-                    if (face.OuterPoints.Count >= 4)
-                        surfaces.Add(face with { Part = part, ShellIndex = shellIndex });
+                    // A malformed member must still prevent acceptance of a closed solid.
+                    surfaces.Add(face with { Part = part, ShellIndex = shellIndex });
                 }
             }
 
@@ -497,43 +502,23 @@ namespace RhinoSpatial.Core
 
         private static SurfacePolygon3D ReadSurface(XElement polygonElement)
         {
-            var outerRingElement = polygonElement
-                .Descendants()
-                .FirstOrDefault(element =>
-                    string.Equals(element.Name.LocalName, "exterior", StringComparison.OrdinalIgnoreCase))
-                ?.Descendants()
-                .FirstOrDefault(element => string.Equals(element.Name.LocalName, "LinearRing", StringComparison.OrdinalIgnoreCase));
-
-            var innerRingElements = polygonElement
-                .Descendants()
-                .Where(element => string.Equals(element.Name.LocalName, "interior", StringComparison.OrdinalIgnoreCase))
-                .SelectMany(element => element.Descendants()
-                    .Where(candidate => string.Equals(candidate.Name.LocalName, "LinearRing", StringComparison.OrdinalIgnoreCase)))
-                .ToList();
-
-            if (outerRingElement is null)
+            static bool IsRing(XElement e) => e.Name.LocalName.Equals("LinearRing", StringComparison.OrdinalIgnoreCase);
+            var exterior = polygonElement.Descendants().FirstOrDefault(e => e.Name.LocalName.Equals("exterior", StringComparison.OrdinalIgnoreCase));
+            var interiors = polygonElement.Descendants().Where(e => e.Name.LocalName.Equals("interior", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (exterior is null && interiors.Count == 0)
             {
-                var allLinearRings = polygonElement
-                    .Descendants()
-                    .Where(element => string.Equals(element.Name.LocalName, "LinearRing", StringComparison.OrdinalIgnoreCase))
-                    .ToList();
-
-                outerRingElement = allLinearRings.FirstOrDefault();
-                innerRingElements = allLinearRings.Skip(1).ToList();
+                var rings = polygonElement.Descendants().Where(IsRing).Select(ReadRing).ToList();
+                return new(rings.FirstOrDefault() ?? new(), rings.Skip(1).ToList());
             }
 
-            if (outerRingElement is null)
+            // Preserve a missing or invalid ring as a conversion failure. Dropping
+            // just that ring would fill an opening or turn a hole into the shell.
+            static List<Coordinate3D> Boundary(XElement? element)
             {
-                return new SurfacePolygon3D(new List<Coordinate3D>(), new List<List<Coordinate3D>>());
+                var ring = element?.Descendants().FirstOrDefault(IsRing);
+                return ring is null ? new() : ReadRing(ring);
             }
-
-            var outerPoints = ReadRing(outerRingElement);
-            var innerRings = innerRingElements
-                .Select(ReadRing)
-                .Where(points => points.Count >= 4)
-                .ToList();
-
-            return new SurfacePolygon3D(outerPoints, innerRings);
+            return new(Boundary(exterior), interiors.Select(Boundary).ToList());
         }
 
         private static List<Coordinate3D> ReadRing(XElement linearRingElement)
@@ -543,17 +528,11 @@ namespace RhinoSpatial.Core
                 .Elements()
                 .FirstOrDefault(element => string.Equals(element.Name.LocalName, "posList", StringComparison.OrdinalIgnoreCase));
 
-            if (posListElement is not null)
-            {
-                return ReadRingFromPosList(posListElement, srsName);
-            }
-
-            var posElements = linearRingElement
-                .Elements()
-                .Where(element => string.Equals(element.Name.LocalName, "pos", StringComparison.OrdinalIgnoreCase))
-                .ToList();
-
-            return ReadRingFromPosElements(posElements, srsName);
+            var points = posListElement is not null
+                ? ReadRingFromPosList(posListElement, srsName)
+                : ReadRingFromPosElements(linearRingElement.Elements()
+                    .Where(e => e.Name.LocalName.Equals("pos", StringComparison.OrdinalIgnoreCase)).ToList(), srsName);
+            return points.Count >= 4 && points[0] == points[^1] ? points : new();
         }
 
         private static List<Coordinate3D> ReadRingFromPosList(XElement posListElement, string srsName)
@@ -570,27 +549,23 @@ namespace RhinoSpatial.Core
             foreach (var posElement in posElements)
             {
                 var rawValues = posElement.Value.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                if (rawValues.Length < 2)
-                {
-                    continue;
-                }
-
-                if (!double.TryParse(rawValues[0], NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var firstValue) ||
-                    !double.TryParse(rawValues[1], NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var secondValue))
-                {
-                    continue;
-                }
-
-                var thirdValue = 0.0;
-                if (rawValues.Length >= 3)
-                {
-                    double.TryParse(rawValues[2], NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out thirdValue);
-                }
-
-                points.Add(CreateCoordinate(firstValue, secondValue, thirdValue, srsName));
+                if (!TryReadPoint(rawValues, 0, rawValues.Length, srsName, out var point)) return new();
+                points.Add(point);
             }
-
             return points;
+        }
+
+        private static bool TryReadPoint(IReadOnlyList<string> values, int start, int dimension, string srsName, out Coordinate3D point)
+        {
+            static bool Number(string value, out double result) =>
+                double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out result) && double.IsFinite(result);
+
+            point = default!;
+            double z = 0;
+            if (dimension < 2 || !Number(values[start], out var x) || !Number(values[start + 1], out var y) ||
+                dimension >= 3 && !Number(values[start + 2], out z)) return false;
+            point = CreateCoordinate(x, y, z, srsName);
+            return true;
         }
 
         private static Coordinate3D CreateCoordinate(double firstValue, double secondValue, double thirdValue, string srsName)
@@ -686,25 +661,13 @@ namespace RhinoSpatial.Core
 
         private static List<Coordinate3D> ReadCoordinates(IReadOnlyList<string> rawValues, int dimension, string srsName)
         {
-            var points = new List<Coordinate3D>();
-
-            for (int valueIndex = 0; valueIndex + 1 < rawValues.Count; valueIndex += dimension)
+            if (rawValues.Count % dimension != 0) return new();
+            var points = new List<Coordinate3D>(rawValues.Count / dimension);
+            for (int i = 0; i < rawValues.Count; i += dimension)
             {
-                if (!double.TryParse(rawValues[valueIndex], NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var firstValue) ||
-                    !double.TryParse(rawValues[valueIndex + 1], NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var secondValue))
-                {
-                    continue;
-                }
-
-                var thirdValue = 0.0;
-                if (dimension >= 3 && valueIndex + 2 < rawValues.Count)
-                {
-                    double.TryParse(rawValues[valueIndex + 2], NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out thirdValue);
-                }
-
-                points.Add(CreateCoordinate(firstValue, secondValue, thirdValue, srsName));
+                if (!TryReadPoint(rawValues, i, dimension, srsName, out var point)) return new();
+                points.Add(point);
             }
-
             return points;
         }
 

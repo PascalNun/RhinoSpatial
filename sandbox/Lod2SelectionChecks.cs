@@ -55,6 +55,23 @@ internal static class Lod2SelectionChecks
             Require(missing.UnassignedReferences == 2 && missing.Surfaces.Count == 3, "Missing solid hid usable polygons.");
             Require(faces.Any(f => !f.Part.IsSolid && f.OuterPoints[0].X == 0), "Unreferenced polygon lost.");
         });
+        check("Malformed CityGML members and openings stay visible to conversion", () =>
+        {
+            var invalid = gml.Replace(Wall("a", 0), Wall("a", 0).Replace("0 10 5", "0 10 broken"))
+                .Replace("</exterior></Polygon>", "</exterior><interior/></Polygon>");
+            var west = Lod2GmlReader.ReadBuildings(invalid, "site").Single().Surfaces.Where(f => f.Part.Id == "west").ToList();
+            Require(west.Count == 2 && west.Count(f => f.OuterPoints.Count == 0) == 1, "Invalid wall silently disappeared.");
+            Require(west.All(f => f.InnerRings.Single().Count == 0), "Invalid opening was filled.");
+            var open = gml.Replace("0 0 5  0 0 0", "0 0 5  0 1 0");
+            Require(Lod2GmlReader.ReadBuildings(open, "site").Single().Surfaces.Any(f => f.OuterPoints.Count == 0),
+                "Open LinearRing was silently closed.");
+        });
+        check("Canceled CityGML load stops before parsing", () =>
+        {
+            try { Lod2GmlReader.ReadBuildings("not XML", "site", null, new CancellationToken(true)); }
+            catch (OperationCanceledException) { return; }
+            throw new InvalidOperationException("Canceled request parsed a document.");
+        });
         check("CityGML nested part bounds do not hide later parts", () =>
         {
             var parts = $"""

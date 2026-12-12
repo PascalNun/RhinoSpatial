@@ -12,7 +12,6 @@ namespace RhinoSpatial.Core
 {
     public class OsmClient
     {
-        private const string CacheSchemaVersion = "osm-v7";
         private static readonly string[] DefaultOverpassUrls =
         {
             "https://overpass-api.de/api/interpreter",
@@ -58,11 +57,11 @@ namespace RhinoSpatial.Core
         private sealed record CacheEntry(OsmDataSet DataSet, DateTimeOffset StoredAtUtc, long Coordinates, long EstimatedBytes);
         private sealed class OsmCache
         {
-            internal readonly ConcurrentDictionary<string, CacheEntry> Entries = new(StringComparer.Ordinal);
+            internal readonly ConcurrentDictionary<OsmRequestOptions, CacheEntry> Entries = new();
             private readonly object _sync = new();
             private long _coordinates;
             private long _estimatedBytes;
-            internal void Store(string key, OsmDataSet data, CancellationToken token)
+            internal void Store(OsmRequestOptions key, OsmDataSet data, DateTimeOffset storedAt, CancellationToken token)
             {
                 var weight = OsmDataAccumulator.Coordinates(data);
                 var tags = data.Buildings.Concat(data.WaterAreas).Concat(data.GreenAreas).Select(a => a.Tags)
@@ -79,7 +78,7 @@ namespace RhinoSpatial.Core
                     }
                     if (weight <= 4000000 && estimatedBytes <= 128L * 1024 * 1024)
                     {
-                        Entries[key] = new CacheEntry(data, DateTimeOffset.UtcNow, weight, estimatedBytes);
+                        Entries[key] = new CacheEntry(data, storedAt, weight, estimatedBytes);
                         _coordinates += weight;
                         _estimatedBytes += estimatedBytes;
                     }
@@ -123,7 +122,8 @@ namespace RhinoSpatial.Core
                 return freshCachedDataSet with { StatusNote = "Reused recent OSM data for the unchanged area and categories." };
             }
 
-            var queryBatches = BuildQueryBatches(options);
+            var started = DateTimeOffset.UtcNow;
+            var oldest = started;
             var accumulator = new OsmDataAccumulator();
             string? statusNote = null;
             var failureMessages = new List<string>();
@@ -135,6 +135,42 @@ namespace RhinoSpatial.Core
 
             try
             {
+                // Only complete responses are stored. A requested layer is covered
+                // even if its list is empty. Never extend its lifetime on reuse.
+                var remaining = options;
+                foreach (var pair in _cache.Entries
+                    .Where(e => e.Key.BaseUrl == cacheKey.BaseUrl && e.Key.BoundingBox4326 == cacheKey.BoundingBox4326 &&
+                                started - e.Value.StoredAtUtc <= CacheLifetime)
+                    .OrderByDescending(e => e.Value.StoredAtUtc))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var covered = pair.Key;
+                    var missing = remaining with
+                    {
+                        IncludeBuildings = remaining.IncludeBuildings && !covered.IncludeBuildings,
+                        IncludeRoads = remaining.IncludeRoads && !covered.IncludeRoads,
+                        IncludeWater = remaining.IncludeWater && !covered.IncludeWater,
+                        IncludeGreen = remaining.IncludeGreen && !covered.IncludeGreen,
+                        IncludeRail = remaining.IncludeRail && !covered.IncludeRail
+                    };
+                    if (missing == remaining) continue;
+                    if (successfulBatches == 0 && CountRequestedCategories(missing) == 0)
+                    {
+                        progress?.Invoke("OSM: reused recent data for selected layers");
+                        return Filter(pair.Value.DataSet, remaining) with { StatusNote = "Reused recent OSM data for the selected layers." };
+                    }
+                    Add(Filter(pair.Value.DataSet, remaining));
+                    successfulBatches++;
+                    if (pair.Value.StoredAtUtc < oldest) oldest = pair.Value.StoredAtUtc;
+                    remaining = missing;
+                    if (CountRequestedCategories(remaining) == 0) break;
+                }
+                if (successfulBatches > 0)
+                {
+                    progress?.Invoke("OSM: reused recent data for selected layers");
+                    statusNote = "Reused recent OSM data for unchanged layers.";
+                }
+                var queryBatches = BuildQueryBatches(remaining);
                 foreach (var queryBatch in queryBatches)
                 {
                     token.ThrowIfCancellationRequested();
@@ -143,28 +179,22 @@ namespace RhinoSpatial.Core
 
                     try
                     {
-                        if (TryGetCachedDataSet(batchCacheKey, allowStale: false, out var freshBatch))
+                        if (_cache.Entries.TryGetValue(batchCacheKey, out var freshBatch) && DateTimeOffset.UtcNow - freshBatch.StoredAtUtc <= CacheLifetime)
                         {
-                            Add(freshBatch);
+                            Add(freshBatch.DataSet);
+                            if (freshBatch.StoredAtUtc < oldest) oldest = freshBatch.StoredAtUtc;
                             successfulBatches++;
                             continue;
                         }
                         var batchResult = await LoadBatchAsync(queryBatch, failureMessages, unavailableEndpoints, progress, state, token).ConfigureAwait(false);
                         successfulBatches++;
                         Add(batchResult.DataSet);
-                        _cache.Store(batchCacheKey,
-                            batchResult.DataSet with
-                            {
-                                StatusNote = string.Empty,
-                                UnavailableCategories = new List<string>(),
-                                CachedCategories = new List<string>()
-                            },
-                            token);
+                        if (batchCacheKey != cacheKey)
+                            _cache.Store(batchCacheKey, batchResult.DataSet, DateTimeOffset.UtcNow, token);
 
-                        if (string.IsNullOrWhiteSpace(statusNote) && !string.IsNullOrWhiteSpace(batchResult.StatusNote))
-                        {
-                            statusNote = batchResult.StatusNote;
-                        }
+                        if (!string.IsNullOrWhiteSpace(batchResult.StatusNote) &&
+                            (statusNote is null || !statusNote.Contains(batchResult.StatusNote, StringComparison.Ordinal)))
+                            statusNote = statusNote is null ? batchResult.StatusNote : $"{statusNote} {batchResult.StatusNote}";
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException and not ServiceLimitException && !token.IsCancellationRequested && (
                         TryGetCachedDataSet(batchCacheKey, allowStale: true, out var cachedBatchDataSet) ||
@@ -223,7 +253,7 @@ namespace RhinoSpatial.Core
                 };
                 token.ThrowIfCancellationRequested();
                 if (unavailableCategories.Count == 0 && cachedCategories.Count == 0)
-                    _cache.Store(cacheKey, cleanCachedDataSet, token);
+                    _cache.Store(cacheKey, cleanCachedDataSet, oldest, token);
 
                 if (!string.IsNullOrWhiteSpace(statusNote))
                 {
@@ -778,14 +808,8 @@ namespace RhinoSpatial.Core
             };
         }
 
-        private static string BuildCacheKey(OsmRequestOptions options)
-        {
-            return string.Create(
-                CultureInfo.InvariantCulture,
-                $"{CacheSchemaVersion}|{NormalizeBaseUrlForCache(options.BaseUrl)}|" +
-                $"{options.BoundingBox4326.MinX:R},{options.BoundingBox4326.MinY:R},{options.BoundingBox4326.MaxX:R},{options.BoundingBox4326.MaxY:R}|" +
-                $"b:{options.IncludeBuildings}|r:{options.IncludeRoads}|w:{options.IncludeWater}|g:{options.IncludeGreen}|rail:{options.IncludeRail}");
-        }
+        private static OsmRequestOptions BuildCacheKey(OsmRequestOptions options) =>
+            options with { BaseUrl = NormalizeBaseUrlForCache(options.BaseUrl), TimeoutSeconds = 0 };
 
         private static string NormalizeBaseUrlForCache(string? baseUrl)
         {
@@ -794,7 +818,7 @@ namespace RhinoSpatial.Core
                 : baseUrl!.Trim();
         }
 
-        private bool TryGetCachedDataSet(string cacheKey, bool allowStale, out OsmDataSet dataSet)
+        private bool TryGetCachedDataSet(OsmRequestOptions cacheKey, bool allowStale, out OsmDataSet dataSet)
         {
             dataSet = default!;
 
@@ -812,7 +836,7 @@ namespace RhinoSpatial.Core
             return true;
         }
 
-        private bool TryGetCachedCategoryDataSet(string cacheKey, string label, out OsmDataSet dataSet)
+        private bool TryGetCachedCategoryDataSet(OsmRequestOptions cacheKey, string label, out OsmDataSet dataSet)
         {
             dataSet = default!;
 

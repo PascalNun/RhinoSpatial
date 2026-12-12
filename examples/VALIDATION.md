@@ -101,7 +101,7 @@ part selection and both building API suites for ownership after projection.
 Cases include a rectangle between two walls, contact at the selection edge,
 a shared polygon, missing references, nested parts, interior shells and holes.
 
-Direct reader and geometry builder checks in Rhino 8.16 on macOS used a metre
+Before automatic joining, checks at `f876590` in Rhino 8.16 on macOS used a metre
 model with 1 mm tolerance. No geometry was baked.
 
 | Input | Expected result |
@@ -110,15 +110,49 @@ model with 1 mm tolerance. No geometry was baked.
 | One 3DBAG CityJSONFeature with a parent footprint and detailed part | 1,220 of 1,221 faces converted. Of 120 three-point triangles, 119 converted and one with a repeated vertex was reported as malformed. |
 | One wall repeated within a solid and shared with a second solid | Two surfaces on the same building branch. Only the duplicate within the first solid was removed. |
 
-These checks cover surface conversion. Automatic joining remains experimental.
-Repeat with a saved Grasshopper definition and the installed build on macOS and
-Windows before release.
-
 ## Building solids and OSM updates — 2026-12-12
 
-These experiments inform the [roadmap](../docs/ROADMAP.md#complete-buildings-and-faster-updates).
-They used development code at `ec379a3` and isolated test routines. The development
-component returns individual LoD2 surfaces without a final shell join.
+### Development build
+
+Run [check_lod2_geometry.py](check_lod2_geometry.py) in Rhino 8 with Grasshopper
+and the development plug-in loaded. It checks a box, a courtyard and a missing
+roof without changing the model. The first two cases also convert the same
+geometry to millimetres and feet, then check the original metre output.
+
+Direct checks used the Release geometry builders in isolated assemblies in
+Rhino 8.16 on macOS. The metre model used a tolerance of 0.001 m. Output scaling
+was exercised in memory. A saved definition, native Windows and normal component
+solutions with different document units remain release checks.
+
+| Input | Result |
+| --- | --- |
+| Hannover selection above | 462 source faces, 33 closed outward solids in 13 branches, no invalid output |
+| Detailed 3DBAG example above | 1,220 faces converted, one degenerate triangle reported. The part remained open. Splitting warped faces produced 2,492 valid Breps. The planar base kept all 777 edges and its hole. |
+| Box, courtyard and two adjoining boxes | 500, 420 and 1,000 m³ respectively, including after both unit conversions |
+| Missing face, separate interior shell, invalid hole | Five, twelve and five usable faces respectively. No solid reported. |
+| Four-sided roof with one raised corner | Closed part with a triangulated roof |
+
+Median builder times over three runs after one warm-up, compared with
+`f876590`, were 287 to 92 ms for Hannover and 2,531 to 106 ms for the 3DBAG
+example. These exclude file reading, parsing, network time and viewport display.
+
+For 120 synthetic road segments in absolute mode, building the surfaces took
+373 ms and 125 topology operations. Repeating took 12 ms and changing the
+terrain from 3 to 12 m took 10 ms, both with zero topology operations. All 120
+surfaces moved to the new height and their combined area stayed the same. Changing a width
+triggered 125 operations and changed the area. A separate water polygon kept
+its hole and rebuilt when the inner boundary changed. These isolated timings
+do not predict live Overpass or dense urban performance.
+
+The controlled `osm-loading-check` study used populated layers. Buildings and
+Road took one request together. Adding Water took one further request. Keeping
+only Water took none. The suite also checks empty coverage, a shared road and
+tram way, retry after failure and changes of provider or bounds.
+
+### Earlier experiments
+
+The following comparisons used `ec379a3` and isolated routines to evaluate
+the [roadmap](../docs/ROADMAP.md#complete-buildings-and-faster-updates).
 
 ### Can the selected parts close in Rhino?
 

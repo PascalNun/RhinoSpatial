@@ -4,7 +4,8 @@ These examples cover CityJSON detail/sequence/templates, world-file imagery and
 WMTS maps. The features are merged into `main` for the next release and need a
 development build; the public package remains 0.4.0. Start with the general
 [project-data guide](../docs/WORKING_WITH_PROJECT_DATA.md) to choose a workflow.
-Checks below were recorded on 2026-11-02.
+The building volumes below were checked in Rhino 8.16 on macOS on 2026-12-12.
+The other checks date from 2026-11-02.
 
 Keep one `Spatial Context` for a study. Existing definitions `02-geotiff-terrain.gh`
 and `03-lod2-buildings.gh` can be reused by replacing source inputs. Component
@@ -17,9 +18,9 @@ survey data or real aerial imagery:
 
 | File | Connect to | Expected result |
 | --- | --- | --- |
-| [building-lods.city.json](fixtures/medium/building-lods.city.json) | `Load LoD2 Buildings → LoD2 Source` | One building, six surfaces, selected LoD 2.2; the alternate LoD1 shell is omitted |
-| [building-sequence.city.jsonl](fixtures/medium/building-sequence.city.jsonl) | Same input | Same six surfaces, using the sequence header's transform and CRS |
-| [building-template.city.json](fixtures/medium/building-template.city.json) | Same input | One six-surface building from a unit-cube template, scaled and translated from its native anchor |
+| [building-lods.city.json](fixtures/medium/building-lods.city.json) | `Load LoD2 Buildings → LoD2 Source` | One closed polysurface from the six LoD 2.2 faces, with a volume of 624 m³ |
+| [building-sequence.city.jsonl](fixtures/medium/building-sequence.city.jsonl) | Same input | Same solid using the sequence header's transform and CRS |
+| [building-template.city.json](fixtures/medium/building-template.city.json) | Same input | One 576 m³ solid from a scaled and translated unit cube |
 | [rotated-raster.png](fixtures/medium/rotated-raster.png) | `Load GeoTIFF → GeoTIFF` | A colored raster with its true rotated/sheared footprint and UV mapping |
 
 Keep `rotated-raster.pgw` and `rotated-raster.prj` beside the PNG. All fixtures use

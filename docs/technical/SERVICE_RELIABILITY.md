@@ -77,7 +77,10 @@ speedup for public Overpass or dense Rhino studies.
 
 ### Requests, retry and cancellation
 
-Fresh category/tile entries are checked before another request. A retry after a
+For the same provider and exact bounds, a complete response can supply any
+subset of its requested categories for five minutes. This includes categories
+with zero features. The loader queries the remaining layers and checks for
+reusable tiles. A combined result expires with its oldest input. A retry after a
 water failure can reuse a successful road response, including a valid empty
 response. Matching active endpoint/query transfers are shared between callers in
 the standard client. Canceling one caller releases its wait; the transfer stops
@@ -145,8 +148,18 @@ reported explicitly, with a smaller study area as the practical next step.
 
 Geometry conversion prepares one horizontal transform per polyline and one
 terrain sampler per averaging operation. Absolute road/water elevation averaging
-streams point sequences instead of allocating flattened copies. Reused raw OSM
-data is converted again against the current context and terrain.
+streams point sequences instead of allocating flattened copies.
+
+Each component can retain one complete road plan and one complete water plan.
+The key compares ordered coordinates, effective road widths or ring ownership,
+projection, origin, placement mode, tolerance and processing limits. Each key
+holds at most 200,000 numeric values. Each layer holds at most 4,096 surfaces
+and 32 MiB of estimated Brep data. Larger layers still run without plan reuse.
+
+The component duplicates private surfaces and applies the current elevation
+before model-unit scaling. Reused layers still count toward the combined input
+limit. Partial or stale responses bypass plan reuse. A failed geometry
+conversion cannot replace a complete plan.
 
 ### Measurements and next OSM checks
 

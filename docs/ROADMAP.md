@@ -49,27 +49,16 @@ give reference cases for each change.
    each selected part together. Two adjoining solids can retain the same wall.
    [Selection checks](../examples/VALIDATION.md#building-part-selection--2026-12-12)
    cover both source formats and the Rhino output.
-2. **Build closed polysurfaces · next.** Start with declared solids in projected
-   coordinates. Transform shared vertices once, check edge pairs and preserve
-   inner rings. Keep planar faces editable. Split nonplanar faces only where
-   the original 3D boundary can be retained. Join each shell separately using
-   a consistent physical tolerance. Accept a solid only when all source faces
-   are accounted for, edges close, orientation is outward and volume is positive.
-   Check a known courtyard, an internal void and adjoining parts against expected
-   volumes in metres, millimetres and feet. If a part fails, return its usable
-   faces on the same branch and identify the part and reason in `Status`.
-3. **Download only missing OSM layers · planned.** Track complete results by
-   provider, area, layer and expiry. Test a populated study with Buildings and
-   Roads, then add Water. Only Water should require a request. Disabling a layer
-   should require none. Verify that a retry fetches only failed areas or layers
-   and that empty responses, interrupted requests and features with several
-   uses remain distinct.
-4. **Reuse expensive geometry · planned.** Measure time and peak memory for
-   first and repeated loads. Start with the slowest repeatable step, such as
-   decoding building tiles or merging road outlines. Limit cache size and
-   invalidate entries when source data, projection or geometry settings change.
-   Changing terrain must still update heights. Compare feature IDs, holes and
-   elevations with a fresh solve.
+2. **Build closed polysurfaces · in development.** Complete source solids can
+   close in projected metre coordinates. Failed joins keep their usable faces.
+   Test more roof types and internal voids before extending the join rules.
+3. **Download only missing OSM layers · in development.** Changing categories
+   reuses recent complete layers for the same provider and area. Check expiry
+   and recovery on larger studies with several tiles and shared relations.
+4. **Reuse expensive geometry · in development.** Unchanged road and water
+   surfaces can move to the current terrain elevation. Measure peak memory,
+   first loads and repeat times in dense areas. Compare the cost of reading
+   building tiles with the cost of constructing their geometry.
 5. **Process large networks in sections · planned.** Test overlapping sections
    on connected streets, then on water with islands. Compare the result with a
    continuous reference at manageable sizes. Check seams, widths, area and

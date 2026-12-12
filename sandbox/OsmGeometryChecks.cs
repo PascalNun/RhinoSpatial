@@ -36,6 +36,14 @@ internal static class OsmGeometryChecks
     {
         int count=0;
         void Check(string name, Action run) { run(); count++; Console.WriteLine("PASS "+name); }
+        Check("Reused layers count toward the shared input limit", () =>
+        {
+            var processor = new OsmGeometryProcessor(new() { MaximumInputCoordinates = 9 });
+            processor.AccountReusedLayer(5);
+            Limit(() => processor.Partition(new Geometry[] { Box(0, 0) }));
+            Limit(() => processor.AccountReusedLayer(5));
+            Need(processor.Statistics.InputCoordinates == 5 && processor.Statistics.ReusedLayers == 1, "Wrong reuse count");
+        });
         Check("Overlapping, touching and disjoint regions match global union",()=>
         {
             Geometry[] input={Box(0,0),Box(1,0),Box(3,0),Box(20,0),Box(20,1),Box(-20,5)};

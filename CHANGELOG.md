@@ -22,6 +22,8 @@ for feature availability and the general workflow.
 
 ### Placement and correctness
 
+- Join complete LoD2 solids in projected metre coordinates. Keep courtyard openings and report parts that remain open. Convert copies of Grasshopper geometry when scaling to model units.
+- Reuse complete OSM layers when the selection of categories changes. Reuse unchanged road and water surfaces at the current elevation.
 - Keep the available faces of selected LoD2 parts together at the study boundary. Preserve shared walls across solids and accept CityJSON triangles with three distinct vertices. Report skipped faces across files and building APIs.
 
 - Convert localized metric geometry and preview to Rhino model units across source loaders, including cached imagery and elevations. Keep source requests, terrain caches and absolute coordinate numbers unchanged.

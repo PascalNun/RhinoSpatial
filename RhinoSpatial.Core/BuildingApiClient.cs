@@ -245,7 +245,7 @@ public sealed class BuildingApiClient
                 while (reader.Read()) token.ThrowIfCancellationRequested();
             }
             declared = Lod2GmlReader.ReadSourceSrsName(page.Text);
-            buildings = Lod2GmlReader.ReadBuildings(page.Text, layer);
+            buildings = Lod2GmlReader.ReadBuildings(page.Text, layer, null, token);
         }
         else throw new InvalidDataException("Building API returned neither CityJSON nor CityGML.");
         var srs = SpatialReferenceTransform.NormalizeSrs(string.IsNullOrWhiteSpace(declared) ? page.Crs : declared);

@@ -238,10 +238,10 @@ namespace RhinoSpatial
             {
                 if (LocalSourceContainsCityJson(requestData.Source, requestData.SourceKind))
                 {
-                    return ComputeLocalCityJsonSource(requestData);
+                    return ComputeLocalCityJsonSource(requestData, cancellationToken);
                 }
 
-                return ComputeLocalCityGmlSource(requestData);
+                return ComputeLocalCityGmlSource(requestData, cancellationToken);
             }
 
             if (new[] { ".zip", ".gmz", ".cityjson", ".json", ".jsonl", ".gml", ".citygml", ".xml" }
@@ -250,7 +250,7 @@ namespace RhinoSpatial
             {
                 var tile = new Lod2AtomLink(new Uri(requestData.Source), "Building download", "", null);
                 var downloaded = _atomClient.DownloadFileAsync(tile, cancellationToken).GetAwaiter().GetResult();
-                return ComputeDownloadedBuildings(requestData, new[] { downloaded });
+                return ComputeDownloadedBuildings(requestData, new[] { downloaded }, cancellationToken);
             }
 
             // Explicit WFS URLs retain their existing request path without an extra discovery GET.
@@ -268,7 +268,7 @@ namespace RhinoSpatial
                 if (collections is not null) return ComputeBuildingApi(requestData, collections, cancellationToken);
             }
 
-            var capabilities = _wfsClient.LoadCapabilitiesAsync(requestData.Source).GetAwaiter().GetResult();
+            var capabilities = _wfsClient.LoadCapabilitiesAsync(requestData.Source, cancellationToken).GetAwaiter().GetResult();
             var resolvedLayer = ResolveLayer(capabilities, requestData.LayerName);
             var requestSrs = ResolveRequestSrs(resolvedLayer.LayerInfo, requestData.SpatialContext);
 
@@ -300,15 +300,15 @@ namespace RhinoSpatial
                 BoundingBox = CreateBufferedBoundingBox(requestBoundingBox, requestSrs, DefaultRequestBufferMeters)
             };
 
-            var response = _wfsClient.LoadFeatureResponseAsync(requestOptions).GetAwaiter().GetResult();
-            var returnedBuildings = Lod2GmlReader.ReadBuildings(response.ResponseText, resolvedLayer.LayerName);
+            var response = _wfsClient.LoadFeatureResponseAsync(requestOptions, cancellationToken).GetAwaiter().GetResult();
+            var returnedBuildings = Lod2GmlReader.ReadBuildings(response.ResponseText, resolvedLayer.LayerName, null, cancellationToken);
             var buildings = Lod2Selection.Select(returnedBuildings, requestBoundingBox);
             var outputData = BuildLod2Output(
                 requestData,
                 buildings,
                 new[] { resolvedLayer.LayerName },
                 requestSrs,
-                requestBoundingBox);
+                cancellationToken);
 
             return new SolveResults
             {
@@ -358,12 +358,12 @@ namespace RhinoSpatial
         {
             token.ThrowIfCancellationRequested();
             var buildings = Lod2Selection.Select(result.Buildings, request.SpatialContext.RequestBoundingBox);
-            var output = BuildLod2Output(request, buildings, new[] { result.CollectionId }, request.SpatialContext.ResolvedSrs, request.SpatialContext.RequestBoundingBox);
+            var output = BuildLod2Output(request, buildings, new[] { result.CollectionId }, request.SpatialContext.ResolvedSrs, token);
             token.ThrowIfCancellationRequested();
             return new SolveResults
             {
                 BrepTree = output.BrepTree, BuildingCount = buildings.Count,
-                Status = result.Status + $" Created {output.BuildReport.OutputBrepCount} Brep object(s) for the selected building parts." + FormatConversionWarnings(output.BuildReport),
+                Status = result.Status + $" Created {output.BuildReport.OutputBrepCount} Brep object(s) for the selected building parts." + FormatConversionReport(output.BuildReport),
                 MessageLevel = buildings.Count == 0 ? GH_RuntimeMessageLevel.Warning : HasLod2BuildWarnings(output.BuildReport) ? GH_RuntimeMessageLevel.Remark : null
             };
         }
@@ -388,7 +388,7 @@ namespace RhinoSpatial
             if (downloaded is null) return null;
             token.ThrowIfCancellationRequested();
             if (downloaded.Files.Count == 0) return new SolveResults { Status = "No STAC building files intersect the selected area.", MessageLevel = GH_RuntimeMessageLevel.Warning };
-            var result = ComputeDownloadedBuildings(request, downloaded.Files);
+            var result = ComputeDownloadedBuildings(request, downloaded.Files, token);
             token.ThrowIfCancellationRequested();
             return new SolveResults
             {
@@ -429,7 +429,7 @@ namespace RhinoSpatial
                 Volatile.Write(ref progressActive, 0);
             }
             cancellationToken.ThrowIfCancellationRequested();
-            var result = ComputeDownloadedBuildings(requestData, downloaded);
+            var result = ComputeDownloadedBuildings(requestData, downloaded, cancellationToken);
             var cachedCount = downloaded.Count(tile => tile.UsedCache);
             return new SolveResults
             {
@@ -440,7 +440,7 @@ namespace RhinoSpatial
             };
         }
 
-        private SolveResults ComputeDownloadedBuildings(RequestData requestData, IReadOnlyList<Lod2AtomCachedTile> downloads)
+        private SolveResults ComputeDownloadedBuildings(RequestData requestData, IReadOnlyList<Lod2AtomCachedTile> downloads, CancellationToken token)
         {
             var sources = new Dictionary<(bool Json, Lod2SourceKind Kind), List<string>>();
             foreach (var download in downloads)
@@ -460,7 +460,7 @@ namespace RhinoSpatial
             {
                 var local = new RequestData { Source = group.Value[0], SourceKind = group.Key.Kind,
                     LocalSourcePaths = group.Value, SpatialContext = requestData.SpatialContext, LayerName = requestData.LayerName };
-                var result = group.Key.Json ? ComputeLocalCityJsonSource(local) : ComputeLocalCityGmlSource(local);
+                var result = group.Key.Json ? ComputeLocalCityJsonSource(local, token) : ComputeLocalCityGmlSource(local, token);
                 if (result.MessageLevel == GH_RuntimeMessageLevel.Error) throw new InvalidDataException(result.Status);
                 groups.Add(result);
             }
@@ -481,7 +481,7 @@ namespace RhinoSpatial
             return CityJsonReader.IsCityJson(stream);
         }
 
-        private SolveResults ComputeLocalCityGmlSource(RequestData requestData)
+        private SolveResults ComputeLocalCityGmlSource(RequestData requestData, CancellationToken token)
         {
             var timings = new LocalCityGmlTimings();
             var stopwatch = Stopwatch.StartNew();
@@ -538,17 +538,18 @@ namespace RhinoSpatial
             stopwatch.Restart();
             foreach (var candidate in candidates)
             {
+                token.ThrowIfCancellationRequested();
                 try
                 {
                     var gmlText = candidate.ReadText();
-                    var candidateBuildings = Lod2GmlReader.ReadBuildings(gmlText, candidate.DisplayName, requestBoundingBox);
+                    var candidateBuildings = Lod2GmlReader.ReadBuildings(gmlText, candidate.DisplayName, requestBoundingBox, token);
                     buildings.AddRange(candidateBuildings);
                     parsedFileCount++;
                     totalByteCount += candidate.SourceByteLength > 0
                         ? candidate.SourceByteLength
                         : Encoding.UTF8.GetByteCount(gmlText);
                 }
-                catch
+                catch when (!token.IsCancellationRequested)
                 {
                     failedFileCount++;
                     if (failedFileNames.Count < 5)
@@ -572,7 +573,7 @@ namespace RhinoSpatial
                 buildings,
                 layerOrder,
                 sourceSrs,
-                requestBoundingBox);
+                token);
             timings.BrepOutput = stopwatch.Elapsed;
             var sourceLabel = BuildLocalSourceLabel(requestData.Source, requestData.SourceKind);
 
@@ -622,7 +623,7 @@ namespace RhinoSpatial
             }
         }
 
-        private SolveResults ComputeLocalCityJsonSource(RequestData requestData)
+        private SolveResults ComputeLocalCityJsonSource(RequestData requestData, CancellationToken token)
         {
             var sourceFiles = (requestData.LocalSourcePaths ?? new[] { requestData.Source })
                 .SelectMany(source => EnumerateLocalCityJsonSourceFiles(source, requestData.SourceKind))
@@ -646,9 +647,9 @@ namespace RhinoSpatial
                 try
                 {
                     using var sourceStream = sourceFile.OpenRead();
-                    metadata = CityJsonReader.ReadSourceMetadata(sourceStream);
+                    metadata = CityJsonReader.ReadSourceMetadata(sourceStream, token);
                 }
-                catch when (requestData.LocalSourcePaths is null)
+                catch when (requestData.LocalSourcePaths is null && !token.IsCancellationRequested)
                 {
                     if (failedFileNames.Count < 5)
                     {
@@ -724,19 +725,20 @@ namespace RhinoSpatial
 
             foreach (var candidate in candidates)
             {
+                token.ThrowIfCancellationRequested();
                 try
                 {
                     using var cityStream = candidate.File.OpenRead();
                     var displayName = string.IsNullOrWhiteSpace(requestData.LayerName)
                         ? candidate.File.DisplayName
                         : requestData.LayerName;
-                    buildings.AddRange(CityJsonReader.ReadBuildings(cityStream, displayName, requestBoundingBox));
+                    buildings.AddRange(CityJsonReader.ReadBuildings(cityStream, displayName, requestBoundingBox, token));
                     parsedFileCount++;
                     totalByteCount += candidate.File.ByteLength > 0
                         ? candidate.File.ByteLength
                         : 0;
                 }
-                catch when (requestData.LocalSourcePaths is null)
+                catch when (requestData.LocalSourcePaths is null && !token.IsCancellationRequested)
                 {
                     if (failedFileNames.Count < 5)
                     {
@@ -754,7 +756,7 @@ namespace RhinoSpatial
                 buildings,
                 layerOrder,
                 sourceSrs,
-                requestBoundingBox);
+                token);
 
             var alignmentNote = requestData.SpatialContext.UseAbsoluteCoordinates
                 ? "with absolute elevation."
@@ -767,7 +769,7 @@ namespace RhinoSpatial
             {
                 BrepTree = outputData.BrepTree,
                 BuildingCount = buildings.Count,
-                Status = $"Loaded {buildings.Count} local CityJSON building Brep set(s) from {FormatLocalSourceKind(requestData.SourceKind)} '{BuildLocalSourceLabel(requestData.Source, requestData.SourceKind)}' using source SRS '{sourceSrs}' {alignmentNote} Parsed {outputData.BuildReport.ParsedBuildingCount} building(s), {outputData.BuildReport.ParsedSurfaceCount} source surface(s); created {outputData.BuildReport.OutputBrepCount} Brep object(s) from {outputData.BuildReport.ConstructedSurfaceCount} converted surface(s). Source files: scanned {sourceFiles.Count}, selected {candidates.Count}, parsed {parsedFileCount}, skipped {skippedByBoundsCount} outside the Spatial Context by file bounds, failed {failedFileNames.Count}. Parsed source size: {FormatByteLength(totalByteCount)}. Request bounds {sourceSrs}: {FormatBoundingBox2D(requestBoundingBox)}.{failedNote}" + FormatConversionWarnings(outputData.BuildReport),
+                Status = $"Loaded {buildings.Count} local CityJSON building Brep set(s) from {FormatLocalSourceKind(requestData.SourceKind)} '{BuildLocalSourceLabel(requestData.Source, requestData.SourceKind)}' using source SRS '{sourceSrs}' {alignmentNote} Parsed {outputData.BuildReport.ParsedBuildingCount} building(s), {outputData.BuildReport.ParsedSurfaceCount} source surface(s); created {outputData.BuildReport.OutputBrepCount} Brep object(s) from {outputData.BuildReport.ConstructedSurfaceCount} converted surface(s). Source files: scanned {sourceFiles.Count}, selected {candidates.Count}, parsed {parsedFileCount}, skipped {skippedByBoundsCount} outside the Spatial Context by file bounds, failed {failedFileNames.Count}. Parsed source size: {FormatByteLength(totalByteCount)}. Request bounds {sourceSrs}: {FormatBoundingBox2D(requestBoundingBox)}.{failedNote}" + FormatConversionReport(outputData.BuildReport),
                 MessageLevel = buildings.Count == 0
                     ? GH_RuntimeMessageLevel.Warning
                     : HasLod2BuildWarnings(outputData.BuildReport) || failedFileNames.Count > 0
@@ -781,9 +783,9 @@ namespace RhinoSpatial
             IReadOnlyList<Lod2Building> buildings,
             IReadOnlyList<string> layerOrder,
             string sourceSrs,
-            BoundingBox2D requestBoundingBox)
+            CancellationToken token)
         {
-            var targetBoundingBox = requestData.SpatialContext.RequestBoundingBox;
+            token.ThrowIfCancellationRequested();
             var placementPoint = new Point3d(
                 requestData.SpatialContext.PlacementOrigin.X,
                 requestData.SpatialContext.PlacementOrigin.Y,
@@ -798,13 +800,11 @@ namespace RhinoSpatial
                 layerOrder,
                 sourceSrs,
                 requestData.SpatialContext.ResolvedSrs,
-                requestBoundingBox,
-                targetBoundingBox,
                 placementPoint,
                 requestData.SpatialContext.UseAbsoluteCoordinates,
                 elevationBase,
                 out var buildReport,
-                skipBuildingShellPostProcessing: true);
+                token);
 
             return new Lod2OutputData
             {
@@ -816,14 +816,13 @@ namespace RhinoSpatial
         private static bool HasLod2BuildWarnings(RhinoSpatialLod2OutputBuilder.BuildReport buildReport)
         {
             return buildReport.UnresolvedReferences > 0 ||
-                   buildReport.InvalidOutputBrepCount > 0 ||
-                   buildReport.InnerLoopOuterFallbackCount > 0 ||
+                   buildReport.OpenParts > 0 ||
                    buildReport.FailedSurfaceBrepCount > 0 ||
                    buildReport.MalformedLoopSurfaceCount > 0 ||
                    buildReport.BuildingsWithoutOutputCount > 0;
         }
 
-        private static string FormatConversionWarnings(RhinoSpatialLod2OutputBuilder.BuildReport buildReport)
+        private static string FormatConversionReport(RhinoSpatialLod2OutputBuilder.BuildReport buildReport)
         {
             var diagnosticNote = string.Empty;
             if (buildReport.UnresolvedReferences > 0)
@@ -850,15 +849,10 @@ namespace RhinoSpatial
                     $"{buildReport.DuplicateSurfaceCount} duplicate(s), {buildReport.FailedSurfaceBrepCount} conversion failure(s).";
             }
 
-            if (buildReport.InvalidOutputBrepCount > 0)
-            {
-                diagnosticNote += $" Dropped {buildReport.InvalidOutputBrepCount} invalid output Brep(s).";
-            }
-
-            if (buildReport.InnerLoopOuterFallbackCount > 0)
-            {
-                diagnosticNote += $" Used outer-face fallback for {buildReport.InnerLoopOuterFallbackCount} surface(s) with problematic inner loops.";
-            }
+            if (buildReport.ClosedParts + buildReport.OpenParts > 0)
+                diagnosticNote += $" Source solids converted to closed polysurfaces: {buildReport.ClosedParts}. Unjoined parts: {buildReport.OpenParts}.";
+            if (buildReport.OpenExamples.Count > 0)
+                diagnosticNote += $" Unjoined examples: {string.Join(", ", buildReport.OpenExamples)}.";
 
             return diagnosticNote;
         }
@@ -925,7 +919,7 @@ namespace RhinoSpatial
                 ? $" Output Brep bounds: {FormatBoundingBox(buildReport.OutputBrepBounds.Value)}."
                 : " Output Brep bounds: none.";
 
-            diagnosticNote += FormatConversionWarnings(buildReport);
+            diagnosticNote += FormatConversionReport(buildReport);
             return $"Loaded {buildingCount} LoD2 building Brep set(s) from layer '{layerName}' using request SRS '{requestSrs}' {alignmentNote}{diagnosticNote}{BuildStatusSuffix(responseStatusNote)}";
         }
 
@@ -973,17 +967,12 @@ namespace RhinoSpatial
                 ? $" Output Brep bounds: {FormatBoundingBox(buildReport.OutputBrepBounds.Value)}."
                 : " Output Brep bounds: none.";
 
-            if (buildReport.FastSurfaceOutputBuildingCount > 0)
-            {
-                diagnosticNote += $" Used fast local CityGML surface output for {buildReport.FastSurfaceOutputBuildingCount} building(s) / {buildReport.FastSurfaceOutputBrepCount} Brep face(s), skipping expensive shell join/repair.";
-            }
-
             if (failedFileNames.Count > 0)
             {
                 diagnosticNote += $" Example failed file(s): {string.Join(", ", failedFileNames)}.";
             }
 
-            diagnosticNote += FormatConversionWarnings(buildReport);
+            diagnosticNote += FormatConversionReport(buildReport);
             return $"Loaded {buildingCount} local CityGML building Brep set(s) from {FormatLocalSourceKind(sourceKind)} '{BuildLocalSourceLabel(sourcePath, sourceKind)}' as '{sourceLabel}' using source SRS '{sourceSrs}' {alignmentNote}{diagnosticNote}";
         }
 

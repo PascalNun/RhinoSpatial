@@ -162,6 +162,16 @@ changes below; they do not establish native acceptance for those changes.
 
 ## OSM request and geometry processing (development)
 
+Use a small area with buildings, roads and water. Keep the same provider and
+study rectangle for the following checks, within five minutes.
+
+1. Enable only `Buildings` and `Road`. Note the feature count and geometry time.
+2. Enable `Water`. The loader should request only water and any boundaries it needs.
+3. Disable `Buildings`. The remaining downloads should be reusable.
+4. Change the terrain in absolute mode. Compare road and water heights with a
+   fresh solve. The outlines should stay in place. Check `Status` for reused
+   layers and any missing categories.
+
 The development pipeline coordinates identical active transfers, waits for one
 request slot per server origin and respects explicit server backoff. Area queries
 select relation IDs/tags, then load complete boundaries in batches. A relation

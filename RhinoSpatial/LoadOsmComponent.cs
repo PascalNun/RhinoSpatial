@@ -12,6 +12,8 @@ namespace RhinoSpatial
     {
         private const string DefaultOverpassUrl = "https://overpass-api.de/api/interpreter";
         private readonly OsmClient _osmClient = new();
+        private readonly OsmPlanCache _roadPlan = new();
+        private readonly OsmPlanCache _waterPlan = new();
         private int _progressVersion;
 
         public class SolveResults
@@ -261,13 +263,14 @@ namespace RhinoSpatial
                 ? RhinoSpatialOsmOutputBuilder.BuildBuildingTree(dataSet.Buildings, requestData.SpatialContext, token, ReportGeometry)
                 : new GH_Structure<GH_Brep>();
             var topology = new OsmGeometryProcessor(progress: progress);
+            var complete = dataSet.UnavailableCategories.Count == 0 && dataSet.CachedCategories.Count == 0;
             progress("OSM: road geometry");
             var roadTree = requestData.IncludeRoads
-                ? RhinoSpatialOsmOutputBuilder.BuildRoadTreePrepared(dataSet.Roads, requestData.SpatialContext, token, ReportGeometry, topology)
+                ? RhinoSpatialOsmOutputBuilder.BuildRoadTreePrepared(dataSet.Roads, requestData.SpatialContext, token, ReportGeometry, topology, complete ? _roadPlan : null)
                 : new GH_Structure<IGH_GeometricGoo>();
             progress("OSM: water geometry");
             var waterTree = requestData.IncludeWater
-                ? RhinoSpatialOsmOutputBuilder.BuildWaterTreePrepared(dataSet.WaterAreas, requestData.SpatialContext, token, ReportGeometry, topology)
+                ? RhinoSpatialOsmOutputBuilder.BuildWaterTreePrepared(dataSet.WaterAreas, requestData.SpatialContext, token, ReportGeometry, topology, complete ? _waterPlan : null)
                 : new GH_Structure<IGH_GeometricGoo>();
             progress("OSM: green geometry");
             var greenTree = requestData.IncludeGreen
@@ -288,6 +291,7 @@ namespace RhinoSpatial
             var metrics = dataSet.Metrics;
             var loadingNote = $" HTTP started: {metrics.HttpRequestsStarted}; response data: {metrics.ResponseBytes / 1024.0:0.#} KiB; relations fetched/reused: {metrics.RelationsFetched}/{metrics.RelationsReused}; parse: {metrics.ParseMilliseconds} ms.";
             var topologyNote = $" Topology groups: {topology.Statistics.Groups}; operations: {topology.Statistics.UnionOperations + topology.Statistics.BufferOperations + topology.Statistics.DifferenceOperations}; peak input: {topology.Statistics.PeakOperationInputCoordinates} points; topology: {topology.Statistics.TopologyMilliseconds:0} ms.";
+            if (topology.Statistics.ReusedLayers > 0) topologyNote += $" Reused {topology.Statistics.ReusedLayers} plan layer(s) at the current elevation.";
             var geometryNote = geometryFailures == 0 ? "" : $" Skipped {geometryFailures} OSM feature(s) during geometry conversion: {string.Join("; ", geometryNotes)}.";
             return new SolveResults
             {
