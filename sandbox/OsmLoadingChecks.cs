@@ -145,6 +145,30 @@ internal static class OsmLoadingChecks
             recover=true;await c.LoadDataAsync(options with{BoundingBox4326=new(7,51,7.002,51.002)});
             Need(primary>failures,"Endpoint failure leaked into a later load");
         });
+        await Check("Repeated error pages stop a tiled load and only missing tiles retry", async () =>
+        {
+            int calls = 0;
+            bool recovered = false;
+            using var handler = new Handler(_ => Reply(++calls == 1 || recovered ? Road : "<html>Unavailable</html>"));
+            using var http = new HttpClient(handler);
+            var client = new OsmClient(http);
+            var options = Options with { BoundingBox4326 = new(7, 51, 7.016, 51.001) };
+            var partial = await client.LoadDataAsync(options);
+            Need(calls == 3 && partial.Roads.Count == 1 && partial.UnavailableCategories.Contains("Roads"), "Error pages repeated or partial tile lost");
+            recovered = true;
+            var retry = await client.LoadDataAsync(options);
+            Need(calls == 6 && retry.UnavailableCategories.Count == 0, "Incomplete tiles did not recover");
+            await client.LoadDataAsync(options);
+            Need(calls == 6, "Recovered load was not reused");
+        });
+        await Check("A successful tile clears a previous error page", async () =>
+        {
+            int calls = 0;
+            using var handler = new Handler(_ => Reply(++calls % 2 == 0 ? Road : "<html>Unavailable</html>"));
+            using var http = new HttpClient(handler);
+            var result = await new OsmClient(http).LoadDataAsync(Options with { BoundingBox4326 = new(7, 51, 7.016, 51.001) });
+            Need(calls == 4 && result.Roads.Count == 1 && result.UnavailableCategories.Contains("Roads"), "Isolated failures stopped the load");
+        });
         await Check("Progress identifies request units and cached results",async()=>
         {
             using var h=new Handler(q=>Reply(q.Contains("water")?"{\"elements\":["+AreaWay+"]}":Road));

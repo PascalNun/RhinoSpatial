@@ -32,6 +32,49 @@ internal static class OsmGeometryChecks
         return output.Count == 0 ? Factory.CreateGeometryCollection() : UnaryUnionOp.Union(output);
     }
 
+    private static List<Geometry> Grid(int size, OsmGeometryProcessor processor)
+    {
+        var roads = new List<Geometry>(2 * size * size);
+        var width = new BufferParameters { EndCapStyle = EndCapStyle.Flat, QuadrantSegments = 18, MitreLimit = 2 };
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            var start = new Coordinate(60 * x, 60 * y);
+            foreach (var end in new[] { new Coordinate(start.X + 60, start.Y), new Coordinate(start.X, start.Y + 60) })
+                roads.Add(processor.Buffer(Factory.CreateLineString(new[] { start, end }), 3.5, width));
+        }
+        return roads;
+    }
+
+    private static bool ComparePlans(Geometry a, Geometry b) =>
+        a.IsValid && b.IsValid && a.Normalized().EqualsExact(b.Normalized(), 1e-8);
+
+    private static Geometry ContinuousRoad(Geometry input, double cleanup, double smoothing)
+    {
+        var clean = new BufferParameters { QuadrantSegments = 16, MitreLimit = 2 };
+        var smooth = new BufferParameters { QuadrantSegments = 36, MitreLimit = 2 };
+        var expanded = BufferOp.Buffer(input, cleanup, clean);
+        var contracted = BufferOp.Buffer(expanded, -cleanup, clean);
+        var eroded = BufferOp.Buffer(contracted, -smoothing, smooth);
+        return eroded.IsEmpty ? contracted : BufferOp.Buffer(eroded, smoothing, smooth);
+    }
+
+    public static void ProbeRoads()
+    {
+        var processor = new OsmGeometryProcessor();
+        var timer = Stopwatch.StartNew();
+        var input = Grid(100, processor);
+        var group = processor.Partition(input, 4.13).Single();
+        var result = (Polygon)processor.BuildRoadPlan(group, 1.68, 2.45);
+        timer.Stop();
+        Need(result.IsValid && result.NumInteriorRings == 9801, "The grid lost one or more blocks");
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+        {
+            segments = input.Count, result.NumInteriorRings, result.NumPoints, result.Area,
+            elapsedMilliseconds = timer.ElapsedMilliseconds, processor.Statistics
+        }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+    }
+
     public static void Run()
     {
         int count=0;
@@ -73,6 +116,64 @@ internal static class OsmGeometryChecks
                 foreach(var group in groups)processor.Union(group);
             }
             Need(input.Select(g=>g.AsText()).SequenceEqual(originals),"Input geometry mutated");
+        });
+        Check("A connected road grid retains its blocks, widths and continuous boundaries", () =>
+        {
+            var processor = new OsmGeometryProcessor(new() { MaximumComponentCoordinates = 250, UnionChunkCoordinates = 125 });
+            var roads = Grid(9, processor);
+            var group = processor.Partition(roads, 4.13).Single();
+            var result = processor.BuildRoadPlan(group, 1.68, 2.45);
+            var reference = ContinuousRoad(UnaryUnionOp.Union(roads), 1.68, 2.45);
+            Need(result is Polygon { NumInteriorRings: 64 } && processor.Statistics.RoadBlocks == 64, "Block path not exercised");
+            Need(result.IsValid && ComparePlans(result, reference), "Seams or changed coordinates in the road grid");
+            Need(result.Covers(Factory.CreatePoint(new Coordinate(30, 63.49))) &&
+                !result.Covers(Factory.CreatePoint(new Coordinate(30, 63.51))), "Straight road width changed");
+        });
+        Check("Variable block shapes match the continuous road outline", () =>
+        {
+            var blocks = Enumerable.Range(0, 64).Select(i =>
+                Box(10 + i % 8 * 30, 10 + i / 8 * 30, 10 + i % 5, 12 + i % 3).Shell).ToArray();
+            blocks[0] = Factory.CreateLinearRing(new Coordinate[]
+            {
+                new(10, 10), new(21, 10), new(24, 21), new(17, 18), new(12, 24), new(10, 10)
+            });
+            var region = Factory.CreatePolygon(Box(0, 0, 250, 250).Shell, blocks);
+            var processor = new OsmGeometryProcessor();
+            var result = processor.BuildRoadPlan(new Geometry[] { region }, 1.68, 2.45);
+            var expected = ContinuousRoad(region, 1.68, 2.45);
+            Need(processor.Statistics.RoadBlocks == 64 && ComparePlans(result, expected), "Block geometry changed");
+        });
+        Check("Interacting road boundaries use the continuous result", () =>
+        {
+            var blocks = Enumerable.Range(0, 64).Select(i =>
+                Box(10 + i % 8 * 20, 10 + i / 8 * 20, i == 0 ? 17 : 10, 10).Shell).ToArray();
+            var region = Factory.CreatePolygon(Box(0, 0, 180, 180).Shell, blocks);
+            var processor = new OsmGeometryProcessor();
+            var actual = processor.BuildRoadPlan(new Geometry[] { region }, 1.68, 2.45);
+            Need(processor.Statistics.RoadBlocks == 0 && ComparePlans(actual, ContinuousRoad(region, 1.68, 2.45)),
+                "Overlapping blocks were treated as separate holes");
+        });
+        Check("Cancel during a road block and retry from unchanged input", () =>
+        {
+            using var cancel = new CancellationTokenSource();
+            var roads = Grid(9, new OsmGeometryProcessor());
+            var buffers = 0;
+            var processor = new OsmGeometryProcessor(progress: text =>
+            {
+                if (text.Contains("buffer") && ++buffers == 12) cancel.Cancel();
+            });
+            Canceled(() => processor.BuildRoadPlan(roads, 1.68, 2.45, cancel.Token));
+            Need(processor.Statistics.BufferOperations == 11 && processor.Statistics.RoadBlocks == 0, "Cancellation ignored");
+            Need(new OsmGeometryProcessor().BuildRoadPlan(roads, 1.68, 2.45) is Polygon { NumInteriorRings: 64 },
+                "Canceled work corrupted the next solve");
+        });
+        Check("Large road batches still enforce operation and study limits", () =>
+        {
+            Geometry[] shapes = { Box(0, 0), Box(1, 0), Box(2, 0) };
+            var processor = new OsmGeometryProcessor(new() { MaximumComponentCoordinates = 5, MaximumOperationCoordinates = 9, UnionChunkCoordinates = 5 });
+            Limit(() => processor.BuildRoadPlan(shapes, 1, 2));
+            Limit(() => new OsmGeometryProcessor(new() { MaximumInputCoordinates = 1000 })
+                .BuildRoadPlan(Grid(9, new OsmGeometryProcessor()), 1.68, 2.45));
         });
         Check("Balanced chunks preserve a connected union",()=>
         {

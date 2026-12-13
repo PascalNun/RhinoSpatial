@@ -291,6 +291,7 @@ namespace RhinoSpatial
             var metrics = dataSet.Metrics;
             var loadingNote = $" HTTP started: {metrics.HttpRequestsStarted}; response data: {metrics.ResponseBytes / 1024.0:0.#} KiB; relations fetched/reused: {metrics.RelationsFetched}/{metrics.RelationsReused}; parse: {metrics.ParseMilliseconds} ms.";
             var topologyNote = $" Topology groups: {topology.Statistics.Groups}; operations: {topology.Statistics.UnionOperations + topology.Statistics.BufferOperations + topology.Statistics.DifferenceOperations}; peak input: {topology.Statistics.PeakOperationInputCoordinates} points; topology: {topology.Statistics.TopologyMilliseconds:0} ms.";
+            if (topology.Statistics.RoadBlocks > 0) topologyNote += $" Processed {topology.Statistics.RoadBlocks} enclosed road blocks separately.";
             if (topology.Statistics.ReusedLayers > 0) topologyNote += $" Reused {topology.Statistics.ReusedLayers} plan layer(s) at the current elevation.";
             var geometryNote = geometryFailures == 0 ? "" : $" Skipped {geometryFailures} OSM feature(s) during geometry conversion: {string.Join("; ", geometryNotes)}.";
             return new SolveResults

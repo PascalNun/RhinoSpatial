@@ -576,6 +576,10 @@ and smoothing still apply. Each water feature keeps its own holes, so a pond on
 an island remains visible. Buildings and green areas retain courtyards and
 openings. Warnings include examples of features that could not be converted.
 
+In development builds, each road or water boundary can be a single closed
+polyline edge. If your definition selects individual segments by edge number,
+check those selections. Use `Explode` on the boundary curve to get its segments.
+
 If loading takes a long time, compare the data and geometry times in `Status`.
 Parsing is part of data time. In development builds, adding Water to a recent
 Buildings and Road study requests only the missing layer for the same provider

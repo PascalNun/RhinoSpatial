@@ -9,6 +9,7 @@ namespace RhinoSpatial.Sandbox
     {
         static async Task Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "osm-road-probe") { OsmGeometryChecks.ProbeRoads(); return; }
             if (args.Length > 0 && args[0] == "osm-geometry-check") { OsmGeometryChecks.Run(); return; }
             if (args.Length > 0 && args[0] == "osm-coordination-check") { await OsmCoordinationChecks.RunAsync(); return; }
             if (args.Length > 0 && args[0] == "osm-pipeline-check") { await OsmPipelineChecks.RunAsync(); return; }

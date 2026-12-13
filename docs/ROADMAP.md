@@ -59,11 +59,11 @@ give reference cases for each change.
    surfaces can move to the current terrain elevation. Measure peak memory,
    first loads and repeat times in dense areas. Compare the cost of reading
    building tiles with the cost of constructing their geometry.
-5. **Process large networks in sections · planned.** Test overlapping sections
-   on connected streets, then on water with islands. Compare the result with a
-   continuous reference at manageable sizes. Check seams, widths, area and
-   holes before testing the larger grid. Cancellation and retry must leave no
-   incomplete result marked as complete.
+5. **Speed up the first OSM load · in development.** Merge whole road shapes
+   in batches and smooth independent city blocks separately. Road and water
+   surfaces use fewer Rhino edges. The [large grid test](../examples/VALIDATION.md#first-load-of-a-road-network--2026-12-13)
+   now completes. Next, measure irregular street networks and water with
+   islands in real studies, including download time and viewport display.
 
 Keep existing Grasshopper inputs, outputs and building branches throughout.
 Verify saved definitions and normal component solves on both supported platforms

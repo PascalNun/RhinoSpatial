@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using NetTopologySuite.Geometries;
 using NetTopologySuite.Index.Strtree;
+using NetTopologySuite.Geometries.Prepared;
+using NtsRing = NetTopologySuite.Geometries.LinearRing;
 using NetTopologySuite.Operation.Buffer;
 using NetTopologySuite.Operation.Union;
 
@@ -31,6 +33,7 @@ public sealed class OsmGeometryStatistics
 {
     public int Groups { get; internal set; }
     public long InputCoordinates { get; internal set; }
+    public int RoadBlocks { get; internal set; }
     public int ReusedLayers { get; internal set; }
     public long EnvelopeComparisons { get; internal set; }
     public int UnionOperations { get; internal set; }
@@ -135,7 +138,9 @@ public sealed class OsmGeometryProcessor
         long coordinates = 0;
         foreach (var geometry in geometries)
         {
-            token.ThrowIfCancellationRequested(); ValidateInput(geometry, token); coordinates += geometry.NumPoints;
+            token.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(geometry);
+            coordinates += geometry.NumPoints;
             if (coordinates > Policy.MaximumComponentCoordinates)
                 throw new ServiceLimitException("A connected OSM geometry group exceeds its coordinate budget. Select a smaller area.");
         }
@@ -154,6 +159,11 @@ public sealed class OsmGeometryProcessor
             chunk.Add(geometry); chunkCount += geometry.NumPoints;
         }
         Flush();
+        return MergeBatches(level, token);
+    }
+
+    private Geometry MergeBatches(List<Geometry> level, CancellationToken token)
+    {
         while (level.Count > 1)
         {
             var next = new List<Geometry>((level.Count + 1) / 2);
@@ -164,13 +174,127 @@ public sealed class OsmGeometryProcessor
                 else
                 {
                     var left = level[i]; var right = level[i + 1];
-                    next.Add(Call("union", new[] { left, right }, () => left.Union(right), token));
+                    next.Add(Call("union", new[] { left, right }, () => left.Union(right), token, validated: true));
                 }
             }
             level = next;
         }
         return level[0];
     }
+
+    /// <summary>Merge complete road shapes before smoothing, without introducing tile edges.</summary>
+    public Geometry BuildRoadPlan(IReadOnlyList<Geometry> group, double cleanup, double smoothing, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!double.IsFinite(cleanup) || cleanup < 0 || !double.IsFinite(smoothing) || smoothing < 0)
+            throw new ArgumentOutOfRangeException(nameof(cleanup), "Road distances must be finite and non-negative.");
+        if (group.Count > Policy.MaximumGeometries)
+            throw new ServiceLimitException("OSM roads exceed the shape budget. Select a smaller area.");
+
+        // Reduce large inputs in bounded batches. Only their merged boundaries
+        // enter the final union, which still has the normal operation limits.
+        long total = 0, count = 0;
+        var batch = new List<Geometry>();
+        var parts = new List<Geometry>();
+        foreach (var shape in group)
+        {
+            token.ThrowIfCancellationRequested();
+            total += shape.NumPoints;
+            CheckTotalCoordinates(total);
+            if (count + shape.NumPoints > Policy.MaximumComponentCoordinates && batch.Count > 0)
+            {
+                parts.Add(Union(batch, token));
+                count = 0;
+                batch.Clear();
+            }
+            batch.Add(shape);
+            count += shape.NumPoints;
+        }
+        parts.Add(Union(batch, token));
+        var merged = MergeBatches(parts, token);
+        if (cleanup == 0 && smoothing == 0) return merged;
+
+        if (merged is Polygon { NumInteriorRings: >= 64 } polygon &&
+            TryShapeBlocks(polygon, cleanup, smoothing, token) is { } shaped)
+        {
+            Statistics.RoadBlocks += polygon.NumInteriorRings;
+            return shaped;
+        }
+        return ShapeRoad(merged, cleanup, smoothing, token);
+    }
+
+    private static readonly BufferParameters CleanupParameters = new() { QuadrantSegments = 16, MitreLimit = 2 };
+    private static readonly BufferParameters SmoothingParameters = new() { QuadrantSegments = 36, MitreLimit = 2 };
+
+    private Geometry ShapeRoad(Geometry region, double cleanup, double smoothing, CancellationToken token)
+    {
+        Geometry Pair(Geometry source, double distance, BufferParameters parameters)
+        {
+            if (distance == 0 || source.IsEmpty) return source;
+            var first = Offset(source, distance, parameters, token);
+            if (first.IsEmpty) return source;
+            var second = Offset(first, -distance, parameters, token);
+            return second.IsEmpty ? source : second;
+        }
+        var cleaned = Pair(region, cleanup, CleanupParameters);
+        return Pair(cleaned, -smoothing, SmoothingParameters);
+    }
+
+    // An offset of a polygon shrinks its holes when the outside expands.
+    // The rings can be processed independently only while they stay disjoint
+    // and nested at every step. Otherwise use the continuous operation.
+    private Polygon? TryShapeBlocks(Polygon roads, double cleanup, double smoothing, CancellationToken token)
+    {
+        var shell = roads.Factory.CreatePolygon(roads.Shell);
+        if (roads.NumInteriorRings > Policy.MaximumGeometries) return null;
+        var blocks = roads.Holes.Select(r => roads.Factory.CreatePolygon(r)).ToArray();
+        foreach (var (distance, parameters) in new[] { (cleanup, CleanupParameters), (-cleanup, CleanupParameters),
+                     (-smoothing, SmoothingParameters), (smoothing, SmoothingParameters) })
+        {
+            if (distance == 0) continue;
+            if (Offset(shell, distance, parameters, token) is not Polygon { IsEmpty: false, NumInteriorRings: 0 } outer)
+                return null;
+            shell = outer;
+            var boundary = PreparedGeometryFactory.Prepare(shell);
+            var index = new STRtree<int>();
+            long points = shell.NumPoints;
+            for (int i = 0; i < blocks.Length; i++)
+            {
+                if (Offset(blocks[i], -distance, parameters, token) is not Polygon { IsEmpty: false, NumInteriorRings: 0 } block)
+                    return null;
+                points += block.NumPoints;
+                CheckTotalCoordinates(points);
+                if (!boundary.ContainsProperly(block)) return null;
+                blocks[i] = block;
+                index.Insert(block.EnvelopeInternal, i);
+            }
+            index.Build();
+            for (int i = 0; i < blocks.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                foreach (var j in index.Query(blocks[i].EnvelopeInternal))
+                {
+                    if (j <= i) continue;
+                    token.ThrowIfCancellationRequested();
+                    if (++Statistics.EnvelopeComparisons > Policy.MaximumEnvelopeComparisons)
+                        throw new ServiceLimitException("OSM road blocks exceed the intersection budget. Select a smaller area.");
+                    if (blocks[i].Intersects(blocks[j])) return null;
+                }
+            }
+        }
+        token.ThrowIfCancellationRequested();
+        var holes = new NtsRing[blocks.Length];
+        for (int i = 0; i < blocks.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            holes[i] = (NtsRing)blocks[i].Shell.Reverse();
+        }
+        return roads.Factory.CreatePolygon(shell.Shell, holes);
+    }
+
+    // Only the validated union and subsequent checked offset results reach here.
+    private Geometry Offset(Geometry input, double distance, BufferParameters parameters, CancellationToken token) =>
+        Call("buffer", new[] { input }, () => BufferOp.Buffer(input, distance, parameters), token, validated: true);
 
     public Geometry Buffer(Geometry geometry, double distance, BufferParameters parameters, CancellationToken token = default)
     {
@@ -182,12 +306,13 @@ public sealed class OsmGeometryProcessor
     public Geometry Difference(Geometry left, Geometry right, CancellationToken token = default) =>
         Call("difference", new[] { left, right }, () => left.Difference(right), token);
 
-    private Geometry Call(string operation, IReadOnlyList<Geometry> input, Func<Geometry> run, CancellationToken token)
+    private Geometry Call(string operation, IReadOnlyList<Geometry> input, Func<Geometry> run, CancellationToken token, bool validated = false)
     {
         token.ThrowIfCancellationRequested(); long coordinates = 0;
         foreach (var geometry in input)
         {
-            ValidateInput(geometry, token); coordinates += geometry.NumPoints;
+            if (!validated) ValidateInput(geometry, token);
+            coordinates += geometry.NumPoints;
             if (coordinates > Policy.MaximumOperationCoordinates)
                 throw new ServiceLimitException($"OSM {operation} exceeds its per-operation coordinate budget. Select a smaller area.");
         }

@@ -120,13 +120,17 @@ namespace RhinoSpatial
                 report?.Invoke(message);
             }
 
+            if (roads.Count == 0) return tree;
+            if (!SpatialReferenceTransform.TryCreateXYTransform("EPSG:4326", spatialContext.ResolvedSrs, out var transform))
+                throw new InvalidOperationException("OSM roads require a supported project coordinate system.");
+
             for (var featureIndex = 0; featureIndex < roads.Count; featureIndex++)
             {
                 token.ThrowIfCancellationRequested();
                 var road = roads[featureIndex];
                 if (road.CenterLine.Points.Count > processor.Policy.MaximumOperationCoordinates)
                     throw new ServiceLimitException("An OSM road centerline exceeds the coordinate budget. Select a smaller area.");
-                if (!TryTransformLineAtZ(road.CenterLine.Points, spatialContext, planZ, out var centerLine))
+                if (!RhinoSpatialContextTools.TryTransformPolyline(road.CenterLine.Points, spatialContext, "EPSG:4326", planZ, false, out var centerLine, transform))
                 {
                     Failure($"road {road.SourceType}/{road.Id}: the centerline could not be placed.");
                     continue;
@@ -158,16 +162,15 @@ namespace RhinoSpatial
 
             var representativeWidth = ResolveRepresentativeRoadWidth(collectedWidths, tolerance);
             var holeAreaThreshold = ResolveRoadHoleAreaThreshold(representativeWidth, tolerance);
-            var influence = ResolveRoadCleanupDistance(representativeWidth, tolerance) + ResolveRoadSmoothingDistance(representativeWidth, tolerance);
-            var groups = processor.Partition(roadRegions, influence, token);
+            var cleanup = ResolveRoadCleanupDistance(representativeWidth, tolerance);
+            var smoothing = ResolveRoadSmoothingDistance(representativeWidth, tolerance);
+            var groups = processor.Partition(roadRegions, cleanup + smoothing, token);
             var pathIndex = 0;
             foreach (var group in groups)
             {
                 token.ThrowIfCancellationRequested();
-                var merged = processor.Union(group, token);
-                merged = CleanMergedRoadGeometry(merged, representativeWidth, tolerance, processor, token);
-                merged = SmoothMergedRoadGeometry(merged, representativeWidth, tolerance, processor, token);
-                AppendPlanGeometry(tree, merged, planZ, tolerance, holeAreaThreshold, ref pathIndex, "road", Failure, token);
+                var merged = processor.BuildRoadPlan(group, cleanup, smoothing, token);
+                AppendPlanGeometry(tree, merged, processor.Policy, planZ, tolerance, holeAreaThreshold, ref pathIndex, "road", Failure, token);
             }
 
             if (key != null) cache!.Store(key, planZ, processor.Statistics.InputCoordinates - initialCount, tree, token);
@@ -277,7 +280,7 @@ namespace RhinoSpatial
             {
                 token.ThrowIfCancellationRequested();
                 var merged = processor.Union(group, token);
-                AppendPlanGeometry(tree, merged, planZ, tolerance, 0, ref pathIndex, "water", Failure, token);
+                AppendPlanGeometry(tree, merged, processor.Policy, planZ, tolerance, 0, ref pathIndex, "water", Failure, token);
             }
 
             if (key != null) cache!.Store(key, planZ, processor.Statistics.InputCoordinates - initialCount, tree, token);
@@ -406,21 +409,6 @@ namespace RhinoSpatial
                 out polyline);
         }
 
-        private static bool TryTransformLineAtZ(
-            IReadOnlyList<Coordinate2D> sourcePoints,
-            SpatialContext2D spatialContext,
-            double z,
-            out Polyline polyline)
-        {
-            return RhinoSpatialContextTools.TryTransformPolyline(
-                sourcePoints,
-                spatialContext,
-                "EPSG:4326",
-                z,
-                closePolyline: false,
-                out polyline);
-        }
-
         private static double ResolveSharedLinearPlanElevation(IReadOnlyList<OsmLinearFeature> features, SpatialContext2D spatialContext)
         {
             if (!spatialContext.UseAbsoluteCoordinates)
@@ -543,72 +531,6 @@ namespace RhinoSpatial
             return true;
         }
 
-        private static NtsGeometry CleanMergedRoadGeometry(NtsGeometry geometry, double representativeWidth, double tolerance, OsmGeometryProcessor processor, CancellationToken token)
-        {
-            if (geometry is null || geometry.IsEmpty)
-            {
-                return geometry!;
-            }
-
-            var cleanupDistance = ResolveRoadCleanupDistance(representativeWidth, tolerance);
-            if (cleanupDistance <= tolerance)
-            {
-                return geometry;
-            }
-
-            var bufferParameters = new BufferParameters
-            {
-                EndCapStyle = EndCapStyle.Round,
-                JoinStyle = JoinStyle.Round,
-                QuadrantSegments = 16,
-                MitreLimit = 2.0
-            };
-
-            var expanded = processor.Buffer(geometry, cleanupDistance, bufferParameters, token);
-            if (expanded is null || expanded.IsEmpty)
-            {
-                return geometry;
-            }
-
-            var contracted = processor.Buffer(expanded, -cleanupDistance, bufferParameters, token);
-            return contracted is null || contracted.IsEmpty
-                ? geometry
-                : contracted;
-        }
-
-        private static NtsGeometry SmoothMergedRoadGeometry(NtsGeometry geometry, double representativeWidth, double tolerance, OsmGeometryProcessor processor, CancellationToken token)
-        {
-            if (geometry is null || geometry.IsEmpty)
-            {
-                return geometry!;
-            }
-
-            var smoothingRadius = ResolveRoadSmoothingDistance(representativeWidth, tolerance);
-            if (smoothingRadius <= tolerance)
-            {
-                return geometry;
-            }
-
-            var bufferParameters = new BufferParameters
-            {
-                EndCapStyle = EndCapStyle.Round,
-                JoinStyle = JoinStyle.Round,
-                QuadrantSegments = 36,
-                MitreLimit = 2.0
-            };
-
-            var eroded = processor.Buffer(geometry, -smoothingRadius, bufferParameters, token);
-            if (eroded is null || eroded.IsEmpty)
-            {
-                return geometry;
-            }
-
-            var restored = processor.Buffer(eroded, smoothingRadius, bufferParameters, token);
-            return restored is null || restored.IsEmpty
-                ? geometry
-                : restored;
-        }
-
         private static bool TryCreateLineString(Polyline polyline, out NtsLineString lineString)
         {
             lineString = null!;
@@ -640,84 +562,119 @@ namespace RhinoSpatial
         }
 
         private static void AppendPlanGeometry(GH_Structure<IGH_GeometricGoo> tree, NtsGeometry geometry,
-            double z, double tolerance, double holeAreaThreshold, ref int pathIndex, string category,
+            OsmGeometryPolicy policy, double z, double tolerance, double holeAreaThreshold, ref int pathIndex, string category,
             Action<string>? report, CancellationToken token)
         {
             foreach (var polygon in Polygons(geometry))
             {
                 token.ThrowIfCancellationRequested();
                 var index = pathIndex++;
-                if (!TryAppendRoadPolygon(tree, polygon, z, tolerance, holeAreaThreshold, index))
+                if (!TryAppendPlanPolygon(tree, polygon, policy, z, tolerance, holeAreaThreshold, index, token))
                     report?.Invoke($"{category} region {index + 1}: the boundaries could not form a valid planar surface.");
                 token.ThrowIfCancellationRequested();
             }
         }
 
-        private static bool TryAppendRoadPolygon(
-            GH_Structure<IGH_GeometricGoo> tree,
-            NtsPolygon polygon,
-            double z,
-            double tolerance,
-            double holeAreaThreshold,
-            int pathIndex)
+        private static bool TryAppendPlanPolygon(GH_Structure<IGH_GeometricGoo> tree,
+            NtsPolygon polygon, OsmGeometryPolicy policy, double z, double tolerance, double holeAreaThreshold, int pathIndex, CancellationToken token)
         {
-            if (!TryCreateCurveFromLineString(polygon.ExteriorRing, z, out var exteriorCurve))
-            {
-                return false;
-            }
-
-            var boundaryCurves = new List<Curve> { exteriorCurve };
-            for (var holeIndex = 0; holeIndex < polygon.NumInteriorRings; holeIndex++)
-            {
-                var interiorRing = polygon.GetInteriorRingN(holeIndex);
-                if (!ShouldKeepRoadHole(interiorRing, holeAreaThreshold))
-                {
-                    continue;
-                }
-
-                if (TryCreateCurveFromLineString(interiorRing, z, out var holeCurve))
-                {
-                    boundaryCurves.Add(holeCurve);
-                }
-                else return false;
-            }
-
-            Brep[] planarBreps;
+            var curves = new List<Curve>(polygon.NumInteriorRings + 1);
             try
             {
-                planarBreps = Brep.CreatePlanarBreps(boundaryCurves, tolerance);
+                if (!TryCreateCurveFromLineString(polygon.ExteriorRing, z, out var exterior)) return false;
+                curves.Add(exterior);
+                for (int i = 0; i < polygon.NumInteriorRings; i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var ring = polygon.GetInteriorRingN(i);
+                    if (!ShouldKeepRoadHole(ring, holeAreaThreshold)) continue;
+                    if (!TryCreateCurveFromLineString(ring, z, out var hole)) return false;
+                    curves.Add(hole);
+                }
+
+                // The polygon already identifies its shell and holes. Keep each
+                // polyline as one trim instead of intersecting every segment again.
+                var face = CreateTrimmedPlan(curves, z, token);
+                if (face is null)
+                {
+                    token.ThrowIfCancellationRequested();
+                    // Rhino's general planar solver can create one edge per segment.
+                    if (polygon.NumPoints > policy.MaximumOperationCoordinates)
+                        throw new ServiceLimitException("This OSM boundary is too large to rebuild as individual edges. Select a smaller area.");
+                    var faces = Brep.CreatePlanarBreps(curves, tolerance);
+                    if (faces is not { Length: 1 } || !faces[0].IsValid || faces[0].Loops.Count != curves.Count)
+                    {
+                        if (faces != null) foreach (var item in faces) item.Dispose();
+                        return false;
+                    }
+                    face = faces[0];
+                }
+                tree.Append(new GH_Brep(face), new GH_Path(pathIndex));
+                return true;
             }
             finally
             {
-                foreach (var curve in boundaryCurves) curve.Dispose();
+                foreach (var curve in curves) curve.Dispose();
             }
-            if (planarBreps is not { Length: 1 } || !planarBreps[0].IsValid ||
-                planarBreps[0].Loops.Count != boundaryCurves.Count)
+        }
+
+        private static Brep? CreateTrimmedPlan(List<Curve> curves, double z, CancellationToken token)
+        {
+            var bounds = curves[0].GetBoundingBox(false);
+            var plane = new Plane(new Point3d(0, 0, z), Vector3d.ZAxis);
+            using var surface = new PlaneSurface(plane, new Rhino.Geometry.Interval(bounds.Min.X, bounds.Max.X), new Rhino.Geometry.Interval(bounds.Min.Y, bounds.Max.Y));
+            var brep = new Brep();
+            try
             {
-                if (planarBreps != null) foreach (var brep in planarBreps) brep.Dispose();
-                return false;
+                var surfaceIndex = brep.AddSurface(surface);
+                if (surfaceIndex < 0) return null;
+                var face = brep.Faces.Add(surfaceIndex);
+                if (face is null) return null;
+                for (int i = 0; i < curves.Count; i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var curve = curves[i];
+                    var orientation = curve.ClosedCurveOrientation(Vector3d.ZAxis);
+                    if (orientation == CurveOrientation.Undefined) return null;
+                    var expected = i == 0 ? CurveOrientation.CounterClockwise : CurveOrientation.Clockwise;
+                    if (orientation != expected && !curve.Reverse()) return null;
+
+                    // The plane's UV coordinates coincide with world XY.
+                    using var uv = curve.DuplicateCurve();
+                    if (!uv.ChangeDimension(2)) return null;
+                    var edgeIndex = brep.Curves3D.Add(curve);
+                    var trimIndex = brep.Curves2D.Add(uv);
+                    if (edgeIndex < 0 || trimIndex < 0) return null;
+                    var vertex = brep.Vertices.Add(curve.PointAtStart, 0);
+                    var edge = brep.Edges.Add(vertex, vertex, edgeIndex, 0);
+                    var loop = brep.Loops.Add(i == 0 ? BrepLoopType.Outer : BrepLoopType.Inner, face);
+                    if (edge is null || loop is null) return null;
+                    var trim = brep.Trims.Add(edge, false, loop, trimIndex);
+                    if (trim is null) return null;
+                    trim.TrimType = BrepTrimType.Boundary;
+                    trim.SetTolerances(0, 0);
+                }
+                brep.SetTolerancesBoxesAndFlags();
+                if (brep.Loops.Count != curves.Count || !brep.IsValid) return null;
+                var result = brep;
+                brep = null;
+                return result;
             }
-
-            var path = new GH_Path(pathIndex);
-            tree.EnsurePath(path);
-
-            tree.Append(new GH_Brep(planarBreps[0]), path);
-
-            return tree.get_Branch(path).Count > 0;
+            finally
+            {
+                brep?.Dispose();
+            }
         }
 
         private static bool TryCreateCurveFromLineString(NtsLineString lineString, double z, out Curve curve)
         {
             curve = null!;
 
-            var coordinates = lineString.Coordinates;
-            if (coordinates.Length < 4)
-            {
-                return false;
-            }
-
-            var polyline = new Polyline(
-                coordinates.Select(coordinate => new Point3d(coordinate.X, coordinate.Y, z)));
+            var points = lineString.CoordinateSequence;
+            if (points.Count < 4) return false;
+            var polyline = new Polyline(points.Count);
+            for (int i = 0; i < points.Count; i++)
+                polyline.Add(points.GetX(i), points.GetY(i), z);
 
             polyline.RemoveNearlyEqualSubsequentPoints(VertexTolerance);
             polyline.DeleteShortSegments(VertexTolerance);
@@ -733,7 +690,9 @@ namespace RhinoSpatial
             }
 
             curve = polyline.ToPolylineCurve();
-            return curve is not null && curve.IsClosed && curve.IsValid;
+            if (curve is not null && curve.IsClosed && curve.IsValid) return true;
+            curve?.Dispose();
+            return false;
         }
 
         private static double ResolveRoadCleanupDistance(double representativeWidth, double tolerance)
@@ -774,21 +733,8 @@ namespace RhinoSpatial
             return Math.Max(20.0, Math.Max(tolerance * tolerance * 100.0, Math.Min(unclampedArea, 180.0)));
         }
 
-        private static bool ShouldKeepRoadHole(NtsLineString interiorRing, double holeAreaThreshold)
-        {
-            if (holeAreaThreshold <= 0.0)
-            {
-                return true;
-            }
-
-            if (interiorRing is not NtsLinearRing linearRing)
-            {
-                return true;
-            }
-
-            var holePolygon = new NtsPolygon((NtsLinearRing)linearRing.Copy());
-            return !holePolygon.IsEmpty && Math.Abs(holePolygon.Area) >= holeAreaThreshold;
-        }
+        private static bool ShouldKeepRoadHole(NtsLineString interiorRing, double holeAreaThreshold) =>
+            holeAreaThreshold <= 0 || NetTopologySuite.Algorithm.Area.OfRing(interiorRing.CoordinateSequence) >= holeAreaThreshold;
 
         private static double ResolveBuildingHeight(IReadOnlyDictionary<string, string?> tags)
         {

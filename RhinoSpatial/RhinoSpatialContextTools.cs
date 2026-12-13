@@ -307,7 +307,8 @@ namespace RhinoSpatial
             string sourceSrs,
             double z,
             bool closePolyline,
-            out Polyline polyline)
+            out Polyline polyline,
+            SpatialReferenceTransform.XYTransform? transform = null)
         {
             polyline = new Polyline();
 
@@ -321,7 +322,7 @@ namespace RhinoSpatial
             var offsetX = spatialContext.UseAbsoluteCoordinates ? 0.0 : spatialContext.PlacementOrigin.X;
             var offsetY = spatialContext.UseAbsoluteCoordinates ? 0.0 : spatialContext.PlacementOrigin.Y;
 
-            if (!SpatialReferenceTransform.TryCreateXYTransform(sourceSrs, spatialContext.ResolvedSrs, out var transform)) return false;
+            if (transform is null && !SpatialReferenceTransform.TryCreateXYTransform(sourceSrs, spatialContext.ResolvedSrs, out transform)) return false;
             foreach (var sourcePoint in sourcePoints)
             {
                 if (!transform(sourcePoint.X, sourcePoint.Y, out var x, out var y))

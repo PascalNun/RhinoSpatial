@@ -92,7 +92,9 @@ paths on that origin. Explicit `Retry-After` seconds or dates on HTTP 429/503
 responses delay subsequent work, up to two minutes and within each caller's
 operation deadline. Queueing and backoff remain cancellable. Within a load,
 rate-limited endpoints and endpoints that exhaust HTTP 502/503 attempts are not
-retried for every category. A later load can recover after the remaining delay.
+retried for every category. Two responses without a JSON object from the same
+endpoint also stop further requests there for this load. A successful batch
+resets that count. A later load can recover after the remaining delay.
 The coordinator does not increase concurrency to work around provider limits.
 
 Incomplete aggregate results are not cached as complete studies. Exact selected
@@ -131,6 +133,19 @@ smoothing, so nearby regions that can interact stay together. Union proceeds in
 balanced chunks. Union and buffer operations have input and output limits.
 Disconnected groups do not require one final whole-study union.
 
+Large connected road groups merge in batches of whole shapes before smoothing.
+No tile boundary cuts through the result. For a single polygon with at least
+64 openings, each offset moves the outside and the openings in opposite
+directions. After every step, each opening must remain inside the outside
+boundary and clear of every other opening. If boundaries touch, split or
+disappear, processing restarts from the merged polygon as a whole, subject
+to the same [operation limits](../../examples/RELIABILITY_WORKFLOWS.md#limits-and-cache-behavior).
+
+For roads and water, each closed polyline can define one edge of a planar
+Rhino surface. The builder checks validity and loop count. If this fails,
+Rhino's general planar solver can retry within the operation input limit.
+Incomplete surface sets are excluded from plan reuse.
+
 Grouping preserves the existing geometry operations without automatically
 simplifying curves, discarding small regions or truncating coordinates to meet
 limits. Water holes are subtracted from their own feature before water features
@@ -146,8 +161,8 @@ interrupted. Coordinate and comparison limits bound admitted work, rather than
 guaranteeing a maximum call duration or total Rhino memory. A resource limit is
 reported explicitly, with a smaller study area as the practical next step.
 
-Geometry conversion prepares one horizontal transform per polyline and one
-terrain sampler per averaging operation. Absolute road/water elevation averaging
+Road conversion prepares one horizontal transform for the layer. Terrain
+averaging prepares one sampler per operation. Absolute road/water elevation averaging
 streams point sequences instead of allocating flattened copies.
 
 Each component can retain one complete road plan and one complete water plan.

@@ -94,6 +94,42 @@ solutions still need the checks below.
 - [ ] Exercise an explicit geometry-limit failure and confirm it returns a useful error without silently reducing detail or publishing a complete partial study.
 - [ ] Repeat normal component solutions after terrain and unit changes, then save/reopen the definition. Complete native macOS and Windows acceptance separately from console checks.
 
+## First load of a road network — 2026-12-13
+
+The development build produced one valid road surface for each grid in
+Rhino 8.16 on macOS. Each grid point starts two 60 m roads, 7 m wide.
+Each run started with an empty plan cache. Times include projection, road
+widths, merging, smoothing and surface construction. They exclude downloads,
+input generation, meshing and viewport display.
+
+| Segments | Previous build | Development build | Openings |
+|---:|---:|---:|---:|
+| 128 | 0.55 s | 0.06 s | 49 |
+| 288 | 1.46–1.57 s | 0.11 s | 121 |
+| 512 | 3.03 s | 0.19–0.20 s | 225 |
+| 2,048 | Unmeasured | 0.87 s | 961 |
+| 5,000 | Unmeasured | 2.25 s | 2,401 |
+| 20,000 | Group limit | 11.65 s | 9,801 |
+
+For 512 segments, the boundary edge count fell from 25,009 to 226. Rhino's
+memory estimate for the finished surface fell from 71.0 MB to 2.4 MB. The
+largest surface measured 94.2 MB. These figures exclude temporary allocations.
+Areas matched the previous build within a relative tolerance of 10⁻¹⁰ on
+the shared grids. The 128- and 512-segment surfaces retained their openings
+after an in-memory serialization round trip and produced valid display meshes.
+
+Separate checks covered 120 disconnected roads and water with an island.
+Changing elevation from 3 m to 12 m reused each layer. Editing a road width
+or the island outline rebuilt the affected geometry. Areas and opening counts
+matched the previous build.
+
+The [offline grid](RELIABILITY_WORKFLOWS.md) also checks the largest case
+without Rhino. Smaller fixtures compare coordinates with a continuous union
+and test interacting boundaries, cancellation and retry. A live Cologne
+request failed at the provider, so these results establish no live download
+time. Real street networks, full Grasshopper solves and native Windows
+performance still need separate measurements.
+
 ## Building part selection — 2026-12-12
 
 For maintainers checking the development build, run `correctness-check` for
@@ -196,12 +232,9 @@ requests for Buildings, Roads and Water. Repeating all three took zero requests.
 This isolates the effect of changing categories. Verify reuse with populated
 responses, multi-category features, expired data and interrupted loads as well.
 
-A synthetic 100 × 100 grid with two 60 m road segments per grid point, a 3.5 m
-buffer on each side, flat ends and 4.13 m grouping distance formed one connected
-group. Its 100,000 coordinates exceeded the 65,536 limit and the union stopped
-with an explicit error. This test measures the group size limit.
-Test smaller sections against a continuous reference for gaps, overlaps and
-changed road widths before using them on larger studies.
+The original 100 × 100 road grid formed one connected group. Its 100,000
+coordinates exceeded the previous 65,536 limit. The [first-load comparison](#first-load-of-a-road-network--2026-12-13)
+uses the same grid with batched unions.
 
 ## STAC and wrapped CityJSON delivery — 2026-12-11
 

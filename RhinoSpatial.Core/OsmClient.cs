@@ -28,8 +28,13 @@ namespace RhinoSpatial.Core
         private readonly OsmRelationCache _relations;
         private readonly OsmRequestCoordinator _coordinator;
         private sealed record Payload(string Text, long Bytes);
+        private sealed class NonJsonResponseException : IOException
+        {
+            public NonJsonResponseException() : base("The OSM server did not return JSON data. Retry later or use a smaller area.") { }
+        }
         private sealed class LoadState
         {
+            internal readonly HashSet<string> NonJsonEndpoints = new(StringComparer.OrdinalIgnoreCase);
             internal int Requests;
             internal long Bytes;
             internal readonly System.Diagnostics.Stopwatch Parsing = new();
@@ -326,11 +331,16 @@ namespace RhinoSpatial.Core
                             try { return ParseElements(values, options, token); }
                             finally { state.Parsing.Stop(); }
                         }
+                        state.NonJsonEndpoints.Remove(candidateBaseUrl);
                         return (dataSet, BuildEndpointStatusNote(candidateBaseUrl, queryBatch.Options.BaseUrl));
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException and not ServiceLimitException && !token.IsCancellationRequested)
                     {
                         failureMessages.Add($"{queryBatch.Label}: {ex.Message}");
+
+                        // One error page can be specific to a tile. Stop after a second one in this load.
+                        if (ex is NonJsonResponseException && !state.NonJsonEndpoints.Add(candidateBaseUrl))
+                        { unavailableEndpoints.Add(candidateBaseUrl); break; }
 
                         // Rate limiting requires backoff, not an immediate duplicate request.
                         if (ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests } ||
@@ -461,7 +471,7 @@ namespace RhinoSpatial.Core
         private OsmElementResponse ReadResponseElements(string responseText, LoadState state, CancellationToken token)
         {
             if (!responseText.AsSpan().TrimStart().StartsWith("{", StringComparison.Ordinal))
-                throw new InvalidDataException("The OSM server returned an error page instead of JSON data. Retry later or use a smaller area.");
+                throw new NonJsonResponseException();
 
             token.ThrowIfCancellationRequested();
             state.Parsing.Start();

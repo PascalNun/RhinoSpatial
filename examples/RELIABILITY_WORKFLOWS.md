@@ -66,7 +66,8 @@ These are metadata/download/parser checks, not Rhino alignment or scale measurem
 | OSM study responses | 128 MiB across selection and relation requests |
 | Selected OSM relations | 4,096; missing boundaries requested in batches of at most 64 IDs |
 | Road/water grouping input | 50,000 shapes and two million coordinates; two million candidate-envelope comparisons |
-| Connected geometry union group | 65,536 input coordinates |
+| Road union batch or connected water group | 65,536 input coordinates |
+| Independent road block smoothing | Two million coordinates per step, including the outer boundary |
 | Individual union, buffer or difference | 131,072 input coordinates and 262,144 output coordinates |
 | Error response | 64 KiB read; at most 1,024 characters in HTTP diagnostics |
 | Request including body | WMS requests and WFS metadata: 30 s; WCS/OSM: 60 s |
@@ -144,7 +145,9 @@ the service or Rhino conversion.
 The earlier loading checks also verified that rate-limited/unavailable endpoints are not
 retried for every category, later loads can recover, and progress distinguishes
 request units from reused data. HTTP 429 does not trigger an immediate duplicate
-request; exhausted HTTP 502/503 endpoints are skipped for the rest of that load.
+request. Endpoints that exhaust HTTP 502/503 retries or return two non-JSON
+responses without a successful batch between them are skipped for the rest of
+that load. A new load can retry missing tiles while fresh results remain available.
 The coordinated-request work below extends this behavior to concurrent callers
 and explicit server backoff.
 
@@ -204,6 +207,15 @@ exercise cancellation between units, invalid input and input/output limits. A
 fixture with thousands of disconnected shapes checks that independent regions do
 not enter one large topology call. These are deterministic behavior checks, not a
 public-service or Rhino performance benchmark.
+
+To measure the geometry step alone, run the larger offline road grid separately.
+It builds 20,000 segments and checks for a valid polygon with 9,801 openings.
+Compare its operation counts and time with the [Rhino test](VALIDATION.md#first-load-of-a-road-network--2026-12-13),
+which also includes projection and surface construction.
+
+```bash
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release -- osm-road-probe
+```
 
 For a live comparison, retain the exact WGS84 bounds and categories. Use a dense
 urban road study and a small area crossing a larger lake or woodland. Start with
