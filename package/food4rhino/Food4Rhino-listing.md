@@ -1,8 +1,6 @@
 # Food4Rhino listing copy
 
-This copy describes the public **0.4.0** package. Development additions on `main`
-are not included in this listing until a matching release is published. Editing
-this repository file does not change the live Food4Rhino page.
+Listing text for RhinoSpatial 0.5.0 Beta.
 
 ## Title
 
@@ -29,10 +27,10 @@ A typical workflow is simple:
 RhinoSpatial can work with:
 
 - official vector and planning data from WFS or OGC API Features
-- local Shapefile and GeoJSON project data
-- maps, orthophotos, and imagery from WMS or GeoTIFF
-- terrain from WCS, GeoTIFF DEM, Esri ASCII Grid, or XYZ/CSV grids
-- LoD2 buildings from WFS, ATOM download feeds, CityGML, CityJSON, folders, or ZIP archives
+- local Shapefile, GeoJSON and GeoPackage layers
+- maps, orthophotos, and imagery from WMS, WMTS, GeoTIFF or images with world files
+- terrain from WCS, supported ATOM feeds, GeoTIFF DEM, Esri ASCII Grid, or XYZ/CSV grids
+- LoD2 buildings from WFS, ATOM feeds, supported building APIs, STAC catalogues, CityGML, CityJSON, folders, or ZIP archives
 - lightweight OpenStreetMap context for buildings, roads, water, green areas, and rail
 - Google Photorealistic 3D Tiles as an optional visual reference layer
 
@@ -40,11 +38,13 @@ Public fallback sources make it easier to get oriented and try the workflow, whi
 
 ### Google 3D Tiles
 
-The Google 3D Tiles component is an optional reference viewer. It requires your own Google Maps Platform API key and billing setup. It is intended for visual context—not as an editable, bakeable, exportable, or offline project-data source.
+The Google 3D Tiles component is an optional reference viewer. It requires your own Google Maps Platform API key and billing setup. It displays temporary visual context in the Rhino viewport.
 
-## Current Release
+## What’s new in 0.5.0 Beta
 
-Version **0.4.0** brings the shared study-area workflow together with maps, project vectors, terrain, georeferenced imagery, 3D buildings and OSM context. It also adds automatic downloads from supported building feeds and improves coordinate recognition, terrain placement, missing-elevation handling and local vector parsing. Full details are in the [release notes](https://github.com/PascalNun/RhinoSpatial/releases/tag/v0.4.0).
+Connect a supported building service to download the data covering your study area. Complete LoD2 solids can become closed polysurfaces. If a part cannot close, the component keeps the usable faces together and reports the issue in `Status`.
+
+The beta adds terrain tile feeds, GeoPackage layers, WMTS maps and support for reading selected areas of remote Cloud Optimized GeoTIFFs. Large building files load in smaller batches, and changing OpenStreetMap categories can reuse recently downloaded data.
 
 Source coverage, detail and coordinate support depend on the connected dataset. Start with a small area, inspect each layer and use the component's `Status` output to resolve missing coverage or unsupported data.
 
@@ -85,9 +85,9 @@ Rhino Package Manager:
 
 - Open Rhino 8, run `PackageManager`, search for `RhinoSpatial`, and install the package.
 
-Current release package:
+Manual installation package
 
-- `RhinoSpatial-0.4.0.zip`
+- `RhinoSpatial-0.5.0.zip`
 
 ## Repository
 

@@ -1,6 +1,6 @@
 # Install RhinoSpatial
 
-RhinoSpatial 0.4.0 runs in Rhino 8 and Grasshopper on macOS and Windows. This guide describes the public package. Newer features on the repository's `main` branch need a development build; see the [version guide](https://github.com/PascalNun/RhinoSpatial/blob/main/docs/WORKING_WITH_PROJECT_DATA.md#release-and-development-features).
+RhinoSpatial 0.5.0 Beta targets Rhino 8 and Grasshopper on macOS and Windows.
 
 ## Package Manager
 
@@ -9,7 +9,7 @@ RhinoSpatial 0.4.0 runs in Rhino 8 and Grasshopper on macOS and Windows. This gu
 3. Restart Rhino or Grasshopper if requested.
 4. Open Grasshopper and look for the `RhinoSpatial` tab.
 
-Version 0.4.0 is available without enabling pre-releases. You can also find the package on [Food4Rhino](https://www.food4rhino.com/en/app/rhinospatial?lang=en).
+Check the installed version in Package Manager. If you previously installed RhinoSpatial manually, move that copy out of Grasshopper Libraries before switching to Package Manager.
 
 ## Manual ZIP installation
 
@@ -31,7 +31,7 @@ Restart Rhino if the files were copied while Grasshopper was open.
 
 The public package contains `RhinoSpatial.gha`, `RhinoSpatial.Core.dll`, dependency assemblies, runtime/dependency metadata and documentation. Copy the complete set rather than only the `.gha`.
 
-The 0.4.0 libraries include BitMiracle.LibTiff.NET, NetTopologySuite and its feature/Shapefile helpers, ProjNET and SharpGLTF. Their notices are included in `THIRD-PARTY-NOTICES.md`, alongside `LICENSE`, `README.md` and `CHANGELOG.md`. Development builds can contain additional dependencies listed in the repository notices.
+The bundled libraries include BitMiracle.LibTiff.NET, NetTopologySuite and its feature/Shapefile helpers, ProjNET and SharpGLTF. Their notices are included in `THIRD-PARTY-NOTICES.md`, alongside `LICENSE`, `README.md` and `CHANGELOG.md`.
 
 ## First study
 

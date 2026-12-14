@@ -23,7 +23,7 @@ RhinoSpatial runs in Rhino 8 and Grasshopper on macOS and Windows.
 
 For manual installation, download the ZIP from [GitHub Releases](https://github.com/PascalNun/RhinoSpatial/releases) and follow the [installation guide](package/food4rhino/INSTALL.md). RhinoSpatial is also available on [Food4Rhino](https://www.food4rhino.com/en/app/rhinospatial?lang=en).
 
-**The public release is 0.4.0.** The `main` branch contains newer compatibility work for the next release. Features described as **development** require a build from `main`; updating the repository does not update an installed plugin. See [what is available in each version](docs/WORKING_WITH_PROJECT_DATA.md#release-and-development-features).
+**The public release is 0.4.0.** The `main` branch contains **0.5.0 Beta**. Features described as **development** require a build from `main`; updating the repository does not update an installed plugin. See [what is available in each version](docs/WORKING_WITH_PROJECT_DATA.md#release-and-development-features).
 
 ## Start with one area
 

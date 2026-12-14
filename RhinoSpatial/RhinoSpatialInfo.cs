@@ -18,6 +18,6 @@ namespace RhinoSpatial
 
         public override string AuthorContact => "https://pascalnun.eu/tools/rhinospatial/";
 
-        public override string AssemblyVersion => GetType().Assembly.GetName().Version?.ToString(3) ?? "0.4.0";
+        public override string AssemblyVersion => GetType().Assembly.GetName().Version?.ToString(3) ?? "0.5.0";
     }
 }

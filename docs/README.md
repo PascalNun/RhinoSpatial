@@ -4,8 +4,8 @@ RhinoSpatial brings maps, project vectors, terrain, imagery and 3D buildings int
 one Rhino and Grasshopper study. Choose an area with `Spatial Context`, connect
 the sources your project needs, and work with their aligned outputs.
 
-The public package is **0.4.0**. Some guides also describe development features
-on `main`; the [version overview](WORKING_WITH_PROJECT_DATA.md#release-and-development-features)
+The public package is **0.4.0**. The development build on `main` is **0.5.0 Beta**.
+The [version overview](WORKING_WITH_PROJECT_DATA.md#release-and-development-features)
 explains which build you need.
 
 ## Using RhinoSpatial

@@ -7,6 +7,28 @@ below describe their tested scope; automated suites also run in CI on macOS and
 Windows. Unchecked native items remain pending and are not implied by a successful
 console or CI run. The public package remains 0.4.0.
 
+## 0.5.0 Beta package checks — 2026-12-14
+
+Rhino 8.16 on macOS loaded the local Yak package after a clean installation
+and after an upgrade from the published 0.4.0 Yak. All ten components loaded.
+The six example definitions opened without archive warnings in both versions.
+Component and incoming connection counts matched in each file. The examples
+were opened with solving disabled so external services and local file paths
+could be tested separately.
+
+A 190 × 200 m study in EPSG:25833 used Berlin terrain and building feeds,
+ALKIS vectors and controlled WMS and OSM responses. The upgraded package
+produced a terrain mesh, 37 building Breps, 37 vector curves, an image mesh
+and a road surface. All were valid. The image covered the selected rectangle
+and terrain vertices sat half a metre inside its edges. The five-component
+definition reopened without archive warnings. Baking the image into a separate
+document and reopening the saved 3DM returned one object.
+
+The installed LoD2 and OSM geometry checks passed after both installations.
+The ZIP and Yak contain identical runtime files and guides. The Yak adds
+its manifest. Native Rhino installation on Windows and a visual comparison
+of a complete live study on both platforms remain pending.
+
 ## LoD2 face recovery — 2026-12-14
 
 Use the [full tile and selection below](#first-load-of-a-building-tile--2026-12-14)

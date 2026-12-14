@@ -2,11 +2,7 @@
 
 RhinoSpatial improves its established source categories through real project use. Earlier releases remain documented on [GitHub Releases](https://github.com/PascalNun/RhinoSpatial/releases).
 
-## Unreleased
-
-The following work is merged into `main` for the next release. The public package
-remains 0.4.0. See [Working with project data](docs/WORKING_WITH_PROJECT_DATA.md)
-for feature availability and the general workflow.
+## 0.5.0 Beta
 
 ### Sources and workflows
 

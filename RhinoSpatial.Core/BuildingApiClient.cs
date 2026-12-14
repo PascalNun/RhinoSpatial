@@ -209,7 +209,7 @@ public sealed class BuildingApiClient
         CheckUrl(url);
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.TryAddWithoutValidation("Accept", accept);
-        request.Headers.UserAgent.Add(new ProductInfoHeaderValue("RhinoSpatial", "0.4.0"));
+        request.Headers.UserAgent.Add(new ProductInfoHeaderValue("RhinoSpatial", "0.5.0"));
         return await ServiceRequests.SendAsync(_http, request, Policy, token, async (response, ct) =>
         {
             await ServiceRequests.EnsureSuccessAsync(response, ct).ConfigureAwait(false);

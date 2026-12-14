@@ -2,7 +2,7 @@
 
 Bring maps, terrain, imagery, buildings and project vectors into one aligned Rhino site study. Choose an area once with `Spatial Context`, then connect the sources needed for site analysis, context modeling or early-stage design.
 
-This package is **RhinoSpatial 0.4.0** for Rhino 8 and Grasshopper on macOS and Windows. The repository's `main` branch contains additions for the next release; those features are separate from this public package.
+This package is **RhinoSpatial 0.5.0 Beta** for Rhino 8 and Grasshopper.
 
 ## Install
 
@@ -21,21 +21,20 @@ Good starting points are maps with vector outlines (`Load WMS` + `Load WFS`), a 
 
 Placement near Rhino's origin is the default. Supported project data and services can orient the map through `Reference Source`; loading the actual layer is a separate step.
 
-## What is in 0.4.0
+## Supported workflows
 
 | Part of the study | Supported sources |
 | --- | --- |
-| Project vectors | WFS, OGC API Features, local Shapefile and GeoJSON |
-| Maps and imagery | WMS and local GeoTIFF |
-| Ground and elevation | WCS, local GeoTIFF DEM, Esri ASCII Grid and regular XYZ/CSV grids |
-| 3D buildings | WFS, supported ATOM feeds, CityGML, CityJSON, folders and archives |
+| Project vectors | WFS, OGC API Features, Shapefile, GeoJSON and GeoPackage |
+| Maps and imagery | WMS, WMTS, GeoTIFF and images with world files |
+| Ground and elevation | WCS, supported terrain ATOM feeds, local GeoTIFF DEM, Esri ASCII Grid and regular XYZ/CSV grids |
+| 3D buildings | WFS, supported ATOM feeds, building APIs and STAC catalogues, CityGML, CityJSON, folders and archives |
 | Quick context and visual comparison | Curated OSM outputs and the optional Google 3D reference viewer |
 
-Supported building feeds select and download tiles for the study area. Release
-0.4.0 also improves coordinate recognition, terrain placement, missing-elevation
-handling and local vector parsing. See [CHANGELOG.md](CHANGELOG.md) for the release
-details; its Unreleased section, when present in a development build, describes
-later work.
+Supported building feeds select tiles for the study area. Complete LoD2
+solids can produce closed polysurfaces in a projected metre CRS. Read
+`Status` for parts that remain open, skipped faces and service errors.
+See [CHANGELOG.md](CHANGELOG.md) for the full list of changes.
 
 ## Guides and examples
 

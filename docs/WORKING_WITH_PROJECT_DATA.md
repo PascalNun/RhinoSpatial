@@ -111,7 +111,7 @@ A successful metadata check means the source can be identified; it does not prov
 
 ## Release and development features
 
-The public package is **0.4.0**. The following additions are merged into `main` for the next release and require a development build:
+The public package is **0.4.0**. The **0.5.0 Beta** build on `main` includes the following additions.
 
 | Area | Added on `main` |
 | --- | --- |
