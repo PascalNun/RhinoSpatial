@@ -7,11 +7,39 @@ below describe their tested scope; automated suites also run in CI on macOS and
 Windows. Unchecked native items remain pending and are not implied by a successful
 console or CI run. The public package remains 0.4.0.
 
-This is the maintainer-facing manual validation set for RhinoSpatial. It is
-linked publicly for transparency, but ordinary users do not need to complete it
-before using the plugin.
+## LoD2 face recovery — 2026-12-14
 
-It is intentionally small and practical. The point is to confirm that the core data layers still feel aligned, usable, and trustworthy after changes.
+Use the [full tile and selection below](#first-load-of-a-building-tile--2026-12-14)
+to compare building parts with the same placement in Rhino 8.16 on macOS.
+The reference build was `9d77114`. Both runs of the updated Release build
+kept all 986 building branches and produced 4,473 valid Breps. A joined solid
+counts as one Brep even when it contains many faces.
+
+| Full tile | Reference | With face recovery |
+| --- | ---: | ---: |
+| Source faces converted | 32,759 | 32,790 |
+| Conversion failures | 37 | 6 |
+| Duplicates | 2 | 2 |
+| Closed parts | 2,589 | 2,596 |
+| Unjoined parts | 85 | 78 |
+
+Twenty faces contained a courtyard connected to the outside boundary by a
+retraced edge. Eleven more needed a tighter triangle tolerance or different
+diagonals. Four boundaries still cross in the face plane and two double back
+along a short segment. These six faces on four parts remain unconverted.
+
+Fifteen more parts closed. Eight previously closed parts now keep their
+separate faces because joining displaced corners by up to 0.75 mm. A
+part-by-part comparison found every source vertex within 0.0000001 m of
+an output vertex on its own part. None of the 2,674 parts lost area or loops.
+Matching vertices alone does not establish that a face was built.
+
+After cancellation and retry, geometry construction took 4.43 and 4.55 s.
+These timings exclude parsing, downloading and viewport display. The separate
+3DBAG sample retained 2,492 valid Breps and one reported malformed triangle.
+Run [check_lod2_geometry.py](check_lod2_geometry.py) in Rhino to check openings,
+short edges, offset roofs, ambiguous boundaries, unit changes and branch order.
+Native Windows and installed-package checks are still pending.
 
 ## First load of a building tile — 2026-12-14
 
@@ -42,7 +70,8 @@ Allocations are cumulative bytes on the parsing thread. Peak memory can differ.
 The ordered records matched by SHA-256 after serialization, including XYZ
 coordinates, openings, part ownership, references and attributes.
 
-The separate Rhino 8.16 comparison on macOS used a metre model and the same
+The timing comparison predates face recovery. It used Rhino 8.16 on macOS,
+a metre model and the same
 parsed buildings for both builders. In one full-tile run, all 5,155 Breps
 were valid. Both builders produced 986 branches and 2,589 closed solids.
 Checks compared ordered vertices, loop types, face and edge counts, areas,
@@ -52,8 +81,7 @@ were lost in this comparison.
 
 The builder processes up to two buildings at a time when a layer has at
 least eight buildings, multiple processors are available and no reprojection
-is needed. Batches of up to 16 return in source order. The join rules and
-tolerances are unchanged. Run [check_lod2_geometry.py](check_lod2_geometry.py)
+is needed. Batches of up to 16 return in source order. Run [check_lod2_geometry.py](check_lod2_geometry.py)
 in Rhino to check branch order across batches with a mix of boxes, courtyards
 and missing roofs. Run `correctness-check` for streamed ZIP entries, inherited
 coordinates, malformed XML, cancellation and retry.

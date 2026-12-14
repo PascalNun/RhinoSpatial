@@ -845,6 +845,10 @@ namespace RhinoSpatial
                     $"{buildReport.DuplicateSurfaceCount} duplicate(s), {buildReport.FailedSurfaceBrepCount} conversion failure(s).";
             }
 
+            if (buildReport.FailedFaceExamples.Count > 0)
+                diagnosticNote += $" Failed faces: {string.Join(", ", buildReport.FailedFaceExamples)}.";
+            if (buildReport.JoinsWithMovedVertices > 0)
+                diagnosticNote += $" Kept separate faces for {buildReport.JoinsWithMovedVertices} part(s) because joining would move or merge source vertices.";
             if (buildReport.ClosedParts + buildReport.OpenParts > 0)
                 diagnosticNote += $" Source solids converted to closed polysurfaces: {buildReport.ClosedParts}. Unjoined parts: {buildReport.OpenParts}.";
             if (buildReport.OpenExamples.Count > 0)

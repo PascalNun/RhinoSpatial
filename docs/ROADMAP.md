@@ -32,8 +32,28 @@ cache reuse. These changes support the same everyday workflow: load a layer,
 inspect it, change the area and retry when needed.
 
 The [technical documentation](README.md#project-direction-and-maintenance) explains
-design decisions, measurements and regression evidence. The public
-package remains 0.4.0 until a separately validated release.
+design decisions, measurements and regression evidence.
+
+## 0.5.0 Beta release plan
+
+The beta will focus on reliability in existing workflows. These checks cover
+the path from a source file to a saved project and a working installation.
+
+1. **Preserve LoD2 geometry.** Reproduce the [full-tile results](../examples/VALIDATION.md#lod2-face-recovery--2026-12-14).
+   Separate failed faces from failed joins. Compare each affected part with
+   its source vertices, edges and openings. Keep usable faces when a part
+   cannot close. Verify that unaffected parts retain their geometry, branch
+   order and placement. Repeat the timing and cancellation checks.
+2. **Test a complete study.** Load terrain, buildings, imagery, vectors and
+   OSM in one context. Measure alignment after unit and terrain changes.
+   Check preview, baking, cancellation and retry, then reopen the definition.
+3. **Verify the package.** Test fresh installs and upgrades from 0.4.0 in
+   Rhino 8 on macOS and Windows. Reopen existing definitions and check
+   component connections, dependencies and geometry.
+4. **Prepare distribution.** Review known limitations, examples, notices
+   and release notes. Build and verify the ZIP and Yak packages from the
+   same commit. Check the recommended download on GitHub, Food4Rhino and
+   Rhino's Package Manager after publication.
 
 ## Next engineering priorities
 
@@ -66,8 +86,8 @@ give reference cases for each change.
 6. **Speed up the first LoD2 load · in development.** Read CityGML one
    building at a time and convert independent buildings in pairs.
    The [full-tile comparison](../examples/VALIDATION.md#first-load-of-a-building-tile--2026-12-14)
-   checks geometry, order and warnings. Investigate the faces that still
-   fail conversion and the parts that remain open.
+   checks geometry, order and warnings. Repeat the [face recovery checks](../examples/VALIDATION.md#lod2-face-recovery--2026-12-14)
+   on other sources, especially roofs with short edges and buildings with courtyards.
 
 Keep existing Grasshopper inputs, outputs and building branches throughout.
 Verify saved definitions and normal component solves on both supported platforms

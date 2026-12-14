@@ -23,6 +23,7 @@ for feature availability and the general workflow.
 ### Placement and correctness
 
 - Join complete LoD2 solids in projected metre coordinates. Keep courtyard openings and report parts that remain open. Convert copies of Grasshopper geometry when scaling to model units.
+- Recover LoD2 courtyards traced as a single boundary and retain short edges when splitting warped faces. Keep the original faces if joining would merge distinct corners. Identify failed faces in `Status`.
 - Read CityGML files and ZIP entries one building at a time. A single building’s extent can no longer exclude the rest of a tile. Larger LoD2 layers can process two buildings at once while preserving Grasshopper branch order and conversion warnings.
 - Reuse complete OSM layers when the selection of categories changes. Reuse unchanged road and water surfaces at the current elevation.
 - Speed up the first load of connected streets by merging whole roads in batches and smoothing independent blocks separately. Road and water surfaces can now have one Rhino edge per boundary. Check definitions that select edges by index.

@@ -519,23 +519,31 @@ by the source. Use a projected coordinate system in metres. Your Rhino model
 can still use other units in local mode. A single building branch may contain
 several solids, separate faces or both.
 
-Read `Status` before measuring volume. It counts closed and unjoined parts
-and gives examples of problems. A courtyard can remain open through a closed
-building. If a wall is missing, a face is invalid or the source describes a
-separate internal void, the usable faces stay on the building branch. The
-loader leaves gaps open. A collection of surfaces without a declared solid
-also remains separate.
+Read `Status` before measuring volume. It counts closed and unjoined parts.
+For up to five conversion failures it identifies the building, part, shell
+and face. A courtyard can remain open through a closed building, even when
+the source traces both boundaries in a single loop.
+
+If a wall is missing, a boundary crosses itself or joining would move distinct
+corners together, the usable faces stay on the building branch. The loader
+leaves gaps open. Separate internal shells and collections of surfaces without
+a declared solid also remain separate.
 
 <details>
 <summary>How the loader checks a solid</summary>
 
 Shared vertices are transformed once per building. Planar faces retain their
-boundaries. Warped faces can split into triangles using the original vertices.
-A split is limited to 4,096 vertices per face. The loader attempts one join
+boundaries. A planar loop that retraces a connecting edge can define a
+courtyard when it separates into two valid, nested loops with opposite winding.
+Warped faces can split into triangles using the original vertices. If short
+edges or collinear corners prevent a split, the loader can retry with a tighter
+tolerance or different diagonals. A split is limited to 4,096 vertices per
+face. The loader attempts one join
 per eligible part, up to 2,048 faces and 16,384 edges, with a 1 mm tolerance
 before conversion to model units. The result must be one valid, closed,
 manifold polysurface with matching face and loop counts, outward orientation
-and positive volume. These checks cannot verify the accuracy of source heights.
+and positive volume. Each distinct corner must match a separate vertex within
+0.0000001 m to allow for rounding. These checks cannot verify source heights.
 
 </details>
 

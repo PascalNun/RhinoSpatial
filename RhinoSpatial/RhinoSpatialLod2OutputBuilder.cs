@@ -40,6 +40,8 @@ namespace RhinoSpatial
 
             public int FailedSurfaceBrepCount { get; set; }
 
+            public int JoinsWithMovedVertices { get; set; }
+            public List<string> FailedFaceExamples { get; } = new();
             public int ClosedParts { get; set; }
             public int OpenParts { get; set; }
             public List<string> OpenExamples { get; } = new();
@@ -57,6 +59,9 @@ namespace RhinoSpatial
                 MalformedLoopSurfaceCount += building.MalformedLoopSurfaceCount;
                 DuplicateSurfaceCount += building.DuplicateSurfaceCount;
                 FailedSurfaceBrepCount += building.FailedSurfaceBrepCount;
+                JoinsWithMovedVertices += building.JoinsWithMovedVertices;
+                if (FailedFaceExamples.Count < 5)
+                    FailedFaceExamples.AddRange(building.FailedFaceExamples.Take(5 - FailedFaceExamples.Count));
                 ClosedParts += building.ClosedParts;
                 OpenParts += building.OpenParts;
                 if (OpenExamples.Count < 5) OpenExamples.AddRange(building.OpenExamples.Take(5 - OpenExamples.Count));
@@ -266,14 +271,17 @@ namespace RhinoSpatial
             string? reason = !metric ? "use a projected metre CRS" :
                 part.Key.UnresolvedReferences > 0 ? "missing surface references" : null;
             int edgeCount = 0;
+            var ids = new Dictionary<Point3d, int>();
             foreach (var shell in part.GroupBy(s => s.ShellIndex))
             {
                 if (shell.Key != 0) reason = "separate interior shell";
                 var keys = new HashSet<string>(StringComparer.Ordinal);
-                var ids = new Dictionary<Point3d, int>();
+                ids.Clear();
+                int faceIndex = 0;
                 foreach (var surface in shell)
                 {
                     token.ThrowIfCancellationRequested();
+                    faceIndex++;
                     var loops = new List<Polyline>();
                     bool ReadLoop(List<Coordinate3D> source)
                     {
@@ -303,21 +311,28 @@ namespace RhinoSpatial
                         continue;
                     }
 
+                    void RecordFailure(string issue)
+                    {
+                        report.FailedSurfaceBrepCount++;
+                        reason = issue;
+                        if (report.FailedFaceExamples.Count < 5)
+                            report.FailedFaceExamples.Add($"{buildingId} (part {part.Key.Index + 1}, shell {shell.Key + 1}, face {faceIndex}, {issue})");
+                    }
+
+                    string issue;
                     List<Brep> faces;
                     try
                     {
-                        faces = CreateFaces(loops, tolerance, token);
+                        faces = CreateFaces(loops, tolerance, token, out issue);
                     }
                     catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Nts.TopologyException)
                     {
-                        report.FailedSurfaceBrepCount++;
-                        reason = "face construction failed";
+                        RecordFailure("face construction failed");
                         continue;
                     }
                     if (faces.Count == 0)
                     {
-                        report.FailedSurfaceBrepCount++;
-                        reason = "unusable face or opening";
+                        RecordFailure(issue);
                         continue;
                     }
                     edgeCount += faces.Sum(f => f.Edges.Count);
@@ -333,11 +348,17 @@ namespace RhinoSpatial
                     reason ??= "join size limit";
                 if (reason is null && pieces.Count >= 4 && TryJoin(pieces, tolerance, out var solid))
                 {
-                    foreach (var face in pieces) face.Dispose();
-                    report.ClosedParts++;
-                    pieces.Clear();
-                    pieces.Add(solid);
-                    return;
+                    if (PreservesVertices(solid, ids))
+                    {
+                        foreach (var face in pieces) face.Dispose();
+                        report.ClosedParts++;
+                        pieces.Clear();
+                        pieces.Add(solid);
+                        return;
+                    }
+                    solid.Dispose();
+                    report.JoinsWithMovedVertices++;
+                    reason = "joining would move or merge source vertices";
                 }
                 report.OpenParts++;
                 if (report.OpenExamples.Count < 5)
@@ -348,6 +369,27 @@ namespace RhinoSpatial
             }
 
             OrientLooseFaces(pieces, tolerance, token);
+        }
+
+        // A valid manifold can still have corners averaged across a narrow gap.
+        // Match distinct corners one-to-one, allowing only numerical roundoff.
+        private static bool PreservesVertices(Brep solid, Dictionary<Point3d, int> source)
+        {
+            if (solid.Vertices.Count != source.Count) return false;
+            var unmatched = new List<Point3d>();
+            foreach (var vertex in solid.Vertices)
+            {
+                if (!source.Remove(vertex.Location)) unmatched.Add(vertex.Location);
+            }
+            if (unmatched.Count == 0) return true;
+            foreach (var point in source.Keys)
+            {
+                int index = unmatched.FindIndex(p => p.DistanceTo(point) <= 1e-7);
+                if (index < 0) return false;
+                unmatched[index] = unmatched[^1];
+                unmatched.RemoveAt(unmatched.Count - 1);
+            }
+            return true;
         }
 
         private static bool TryJoin(List<Brep> pieces, double tolerance, out Brep solid)
@@ -439,15 +481,68 @@ namespace RhinoSpatial
                 missing.All(p => face.Vertices.Any(v => v.Location.DistanceTo(p) <= 1e-8));
         }
 
-        private static List<Brep> CreateFaces(List<Polyline> loops, double tolerance, CancellationToken token)
+        // A courtyard can be written as one ring with a connecting edge traced
+        // in both directions. Split only an exact return along the same 3D edge.
+        private static List<Polyline>? SplitCourtyard(Polyline ring, Plane plane)
         {
+            int n = ring.Count - 1;
+            var edges = new Dictionary<(Point3d, Point3d), int>();
+            int first = -1, second = -1;
+            for (int i = 0; i < n; i++)
+            {
+                if (!edges.TryAdd((ring[i], ring[i + 1]), i)) return null;
+                if (!edges.TryGetValue((ring[i + 1], ring[i]), out var reverse)) continue;
+                if (first >= 0) return null;
+                first = reverse;
+                second = i;
+            }
+            if (first < 0 || second - first < 4 || n - (second - first) < 4) return null;
+
+            Polyline Section(int start, int end)
+            {
+                var loop = new Polyline(end - start + 1);
+                for (int i = start; i <= end; i++) loop.Add(ring[i % n]);
+                return loop;
+            }
+            var a = Section(first + 1, second);
+            var b = Section(second + 1, first + n);
+            double SignedArea(Polyline loop)
+            {
+                var sum = Vector3d.Zero;
+                for (int i = 1; i < loop.Count - 1; i++)
+                    sum += Vector3d.CrossProduct(loop[i] - loop[0], loop[i + 1] - loop[0]);
+                return sum * plane.Normal * 0.5;
+            }
+            var areaA = SignedArea(a);
+            var areaB = SignedArea(b);
+            if (areaA * areaB >= 0) return null;
+            return Math.Abs(areaA) > Math.Abs(areaB) ? new() { a, b } : new() { b, a };
+        }
+
+        private static Brep? CreateTriangle(Point3d a, Point3d b, Point3d c, double tolerance)
+        {
+            var face = Brep.CreateFromCornerPoints(a, b, c, tolerance);
+            if (face is { IsValid: true }) return face;
+            face?.Dispose();
+            // The join tolerance can collapse a millimetre edge during construction.
+            // A retry must reproduce all three original corners without snapping.
+            const double precise = 1e-8;
+            if (tolerance <= precise) return null;
+            face = Brep.CreateFromCornerPoints(a, b, c, precise);
+            if (face is { IsValid: true } && face.Vertices.Count == 3 &&
+                new[] { a, b, c }.All(p => face.Vertices.Any(v => v.Location == p))) return face;
+            face?.Dispose();
+            return null;
+        }
+
+        private static List<Brep> CreateFaces(List<Polyline> loops, double tolerance, CancellationToken token, out string issue)
+        {
+            issue = "degenerate face";
             var outer = loops[0];
             if (outer.Count == 4 && loops.Count == 1)
             {
-                var triangle = Brep.CreateFromCornerPoints(outer[0], outer[1], outer[2], tolerance);
-                if (triangle is { IsValid: true }) return new() { triangle };
-                triangle?.Dispose();
-                return new();
+                var triangle = CreateTriangle(outer[0], outer[1], outer[2], tolerance);
+                return triangle is null ? new() : new() { triangle };
             }
 
             if (Plane.FitPlaneToPoints(outer, out var plane) != PlaneFitResult.Success) return new();
@@ -468,7 +563,14 @@ namespace RhinoSpatial
                 var coords = new Nts.Coordinate[ring.Count];
                 for (int i = 0; i < ring.Count - 1; i++)
                 {
-                    if (!plane.ClosestParameter(ring[i], out var u, out var v) || !vertices.TryAdd((u, v), ring[i])) return new();
+                    if (!plane.ClosestParameter(ring[i], out var u, out var v)) return new();
+                    if (!vertices.TryAdd((u, v), ring[i]))
+                    {
+                        if (planar && loops.Count == 1 && SplitCourtyard(ring, plane) is { } split)
+                            return CreateFaces(split, tolerance, token, out issue);
+                        issue = "repeated boundary vertex";
+                        return new();
+                    }
                     coords[i] = new Nts.Coordinate(u, v);
                 }
                 coords[^1] = coords[0];
@@ -476,6 +578,7 @@ namespace RhinoSpatial
             }
 
             var polygon = new Nts.Polygon(rings[0], rings.Skip(1).ToArray());
+            issue = "invalid boundary or opening";
             if (!polygon.IsValid || polygon.Area <= 0) return new();
             token.ThrowIfCancellationRequested();
             if (planar)
@@ -495,30 +598,44 @@ namespace RhinoSpatial
                 }
             }
 
+            issue = "triangulation size limit";
             if (vertices.Count > 4096) return new();
-            var triangles = PolygonTriangulator.Triangulate(polygon);
-            if (triangles.NumGeometries != vertices.Count + 2 * (loops.Count - 1) - 2 ||
-                Math.Abs(triangles.Area - polygon.Area) > polygon.Area * 1e-8) return new();
-            var result = new List<Brep>(triangles.NumGeometries);
-            Point3d Original(Nts.Coordinate p) => vertices[(p.X, p.Y)];
-            for (int i = 0; i < triangles.NumGeometries; i++)
+            issue = "triangulation failed";
+            var result = Triangulate(PolygonTriangulator.Triangulate(polygon));
+            if (result.Count > 0) return result;
+
+            // An ear can be flat in 3D even when its projection has a tiny area.
+            // Retry with different diagonals and the same constrained boundary.
+            token.ThrowIfCancellationRequested();
+            return Triangulate(ConstrainedDelaunayTriangulator.Triangulate(polygon));
+
+            List<Brep> Triangulate(Nts.Geometry triangles)
             {
-                if (token.IsCancellationRequested)
+                if (triangles.NumGeometries != vertices.Count + 2 * (loops.Count - 1) - 2 ||
+                    Math.Abs(triangles.Area - polygon.Area) > polygon.Area * 1e-8) return new();
+
+                var pieces = new List<Brep>(triangles.NumGeometries);
+                try
                 {
-                    foreach (var piece in result) piece.Dispose();
-                    token.ThrowIfCancellationRequested();
+                    for (int i = 0; i < triangles.NumGeometries; i++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var points = triangles.GetGeometryN(i).Coordinates;
+                        if (!vertices.TryGetValue((points[0].X, points[0].Y), out var a) ||
+                            !vertices.TryGetValue((points[1].X, points[1].Y), out var b) ||
+                            !vertices.TryGetValue((points[2].X, points[2].Y), out var c)) return new();
+                        var face = CreateTriangle(a, b, c, tolerance);
+                        if (face is null) return new();
+                        pieces.Add(face);
+                    }
+                    return pieces;
                 }
-                var points = triangles.GetGeometryN(i).Coordinates;
-                var face = Brep.CreateFromCornerPoints(Original(points[0]), Original(points[1]), Original(points[2]), tolerance);
-                if (face is not { IsValid: true })
+                finally
                 {
-                    face?.Dispose();
-                    foreach (var piece in result) piece.Dispose();
-                    return new();
+                    if (pieces.Count != triangles.NumGeometries)
+                        foreach (var piece in pieces) piece.Dispose();
                 }
-                result.Add(face);
             }
-            return result;
         }
 
         private static bool ConvexQuad(Polyline loop, Vector3d normal)
