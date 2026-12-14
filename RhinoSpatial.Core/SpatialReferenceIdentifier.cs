@@ -30,6 +30,9 @@ internal static partial class SpatialReferenceIdentifier
         if (adv.Success) return "EPSG:258" + adv.Groups[1].Value;
         if (IsCrs84h(text)) return "EPSG:4979";
         if (IsCrs84(text)) return "EPSG:4326";
+        // Hessen advertises a service-local name for the standard horizontal CRS.
+        if (text.Equals("https://inspire-hessen.de/raster/dgm1/def/crs/EPSG/0/25832", StringComparison.OrdinalIgnoreCase))
+            return "EPSG:25832";
         if (TryOgcUrl(text, out var uri))
         {
             var path = DefinitionPath().Match(uri.AbsolutePath);

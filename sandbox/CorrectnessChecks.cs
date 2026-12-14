@@ -94,6 +94,21 @@ internal static class CorrectnessChecks
                 Require(SpatialReferenceTransform.NormalizeSrs("urn:adv:crs:ETRS89_UTM33*DE_DHHN2016_NH") == "EPSG:25833", "AdV UTM33 alias changed.");
                 Require(SpatialReferenceTransform.NormalizeSrs("urn:adv:crs:ETRS89_UTM32") == "EPSG:25832", "AdV UTM32 alias changed.");
             });
+            Check("Hessen DGM1 uses native CRS coordinates and request identifier", () =>
+            {
+                const string nativeSrs = "https://inspire-hessen.de/raster/dgm1/def/crs/EPSG/0/25832";
+                Require(SpatialReferenceTransform.TryTransformXY("EPSG:25832", nativeSrs, 514200, 5593300, out var x, out var y)
+                    && x == 514200 && y == 5593300, "The selected area could not be placed in the terrain CRS.");
+                var url = WcsClient.BuildGetCoverageRequestUrl(new WcsRequestOptions
+                {
+                    BaseUrl = "https://inspire-hessen.de/raster/dgm1/ows",
+                    CoverageId = "he_dgm1",
+                    SrsName = nativeSrs,
+                    BoundingBox = new BoundingBox2D(x, y, x + 100, y + 100)
+                });
+                Require(url.Contains("&SUBSETTINGCRS=" + Uri.EscapeDataString(nativeSrs)) &&
+                    url.Contains("&OUTPUTCRS=" + Uri.EscapeDataString(nativeSrs)), "The request lost the service CRS identifier.");
+            });
             Check("CityGML CRS84 keeps longitude-first coordinates", () =>
             {
                 var point = Lod2GmlReader.ReadBuildings(Building("urn:ogc:def:crs:OGC:1.3:CRS84", "-74 40 12 -73.99 40 12 -73.99 40.01 13 -74 40.01 13 -74 40 12"), "site")

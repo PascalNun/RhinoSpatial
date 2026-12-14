@@ -22,6 +22,7 @@ for feature availability and the general workflow.
 
 ### Placement and correctness
 
+- Recognize the coordinate identifier advertised by Hessen DGM1 so the selected area loads in the correct location.
 - Join complete LoD2 solids in projected metre coordinates. Keep courtyard openings and report parts that remain open. Convert copies of Grasshopper geometry when scaling to model units.
 - Recover LoD2 courtyards traced as a single boundary and retain short edges when splitting warped faces. Keep the original faces if joining would merge distinct corners. Identify failed faces in `Status`.
 - Read CityGML files and ZIP entries one building at a time. A single building’s extent can no longer exclude the rest of a tile. Larger LoD2 layers can process two buildings at once while preserving Grasshopper branch order and conversion warnings.
