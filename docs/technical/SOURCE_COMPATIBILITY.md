@@ -1,7 +1,7 @@
 # Service and download compatibility
 
-Development builds extend source discovery, feature loading and file downloads
-through the existing components. The public package remains 0.4.0. For the user
+RhinoSpatial 0.5.0 extends source discovery, feature loading and file downloads
+through the existing components. For the user
 workflow, see [Working with project data](../WORKING_WITH_PROJECT_DATA.md).
 
 ## Feature discovery and completeness
@@ -40,7 +40,7 @@ reference extents.
 
 ## Area-based building APIs and tile directories
 
-Development builds accept OGC API building sources through the existing
+RhinoSpatial accepts OGC API building sources through the existing
 `Load LoD2 Buildings` input. Connect the API root or collection URL and the shared
 Spatial Context. A single supported collection is selected automatically; use
 `Layer` for its collection ID when more than one is available.
@@ -100,7 +100,7 @@ area-filtered API.
 
 ## Spatial catalogues and CityJSONFeature APIs
 
-Development extends the existing building input with two shared delivery paths.
+The building input supports two additional ways to retrieve data.
 Neither depends on a provider hostname allowlist.
 
 **STAC APIs** follow advertised collection and GET items links. Item requests use

@@ -1,10 +1,9 @@
 # Reader validation findings
 
 Review date: **2026-11-02**. Baseline: `3e71e25`. Small synthetic inputs reproduced
-three reader defects without running Rhino. The development build now rejects
+three reader defects without running Rhino. RhinoSpatial 0.5.0 rejects
 incomplete terrain, retains interior boundaries and parses coordinate identifiers
 consistently; [reader integrity](READER_INTEGRITY.md) describes the behavior.
-The public package remains 0.4.0.
 
 ## Current status
 
@@ -13,7 +12,7 @@ The public package remains 0.4.0.
 | Incomplete terrain | A 166-byte TIFF repeated its readable row | Fixed; offline regressions cover rows, tiles and valid compressed inputs |
 | Courtyard boundaries | GeoJSON/GML returned one of two rings; matching Shapefile code inspected | Fixed; regression coverage includes Shapefile holes and islands |
 | Coordinate identifiers | Invalid substring code accepted; supported UTM URN rejected | Fixed through the shared identifier parser |
-| Service cancellation and resource limits | WMS/WCS/OSM request and cache review | Implemented in development; see [service reliability](SERVICE_RELIABILITY.md) |
+| Service cancellation and resource limits | WMS/WCS/OSM request and cache review | Available in 0.5.0; see [service reliability](SERVICE_RELIABILITY.md) |
 | Local terrain memory | Full-grid decode precedes crop | Window reader planned |
 | Remote BigTIFF | Basic LibTiff decoding works; remote preflight rejects the format | Bounded 64-bit remote handling planned |
 | Rhino units and host behavior | Native macOS source/material tests and physical scale measurements | Scale and independent selection corrected; macOS metre/millimetre/foot regressions pass. Windows host tests pending |
@@ -59,7 +58,7 @@ from transformed coordinates. The initial review found no document-unit scaling.
 Subsequent [native macOS checks](../../examples/VALIDATION.md#native-macos-results--2026-11-02)
 reproduced the problem: a 128 m WMS footprint remained 128 model units in metre,
 millimetre and foot documents. A separate two-document check reproduced shared
-selection leaking between studies. Both are corrected in development, with
+selection leaking between studies. Both are corrected in 0.5.0, with
 [native regression evidence](../../examples/VALIDATION.md#placement-and-selection-regressions--2026-11-02).
 
 Use a known-length rectangle and building height, compare imagery/vectors/terrain together, change units, save/reopen and test supported bake paths. Localized projected geometry now follows model units; absolute mode retains raw coordinate numbers. Geographic XY remains angular. McNeel documents the relevant [unit conversion API](https://developer.rhino3d.com/api/rhinocommon/type/rhino.rhinomath/).

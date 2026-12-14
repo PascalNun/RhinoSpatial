@@ -1,8 +1,7 @@
 # Building and imagery formats
 
-Development builds support additional CityJSON representations, affine raster
-placement and WMTS imagery through the existing components. These features are
-separate from the public 0.4.0 package. Start with
+RhinoSpatial 0.5.0 supports additional CityJSON representations, affine raster
+placement and WMTS imagery through the existing components. Start with
 [Working with project data](../WORKING_WITH_PROJECT_DATA.md) for source selection.
 
 ## CityJSON representation

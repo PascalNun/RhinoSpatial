@@ -4,11 +4,9 @@ RhinoSpatial's direction is to make everyday site-context work more dependable: 
 
 The main source categories are established. Future work will focus on compatibility, output quality, performance and usability within those workflows. See [Working with project data](WORKING_WITH_PROJECT_DATA.md) for user guidance and the [project scope](PROJECT_SCOPE.md) for design principles.
 
-## Released and in development
+## Current release
 
-**0.4.0 is the public release.** It provides the shared study-area workflow, vector and map services, local project data, terrain, LoD2 buildings, OSM and optional Google 3D visual reference. Supported building ATOM feeds can select and download tiles for the study area.
-
-The compatibility work below is merged into `main` for the next release:
+**[0.5.0 Beta](https://github.com/PascalNun/RhinoSpatial/releases/tag/v0.5.0) is the current release.** It extends the shared study-area workflow across maps, terrain, vectors, imagery and 3D buildings.
 
 | Area | What improves |
 | --- | --- |
@@ -17,15 +15,11 @@ The compatibility work below is merged into `main` for the next release:
 | Building and image formats | CityJSON detail selection, sequences and templates; affine/world-file imagery; WMTS map services |
 | Remote rasters and local vectors | COG image/elevation windows and read-only GeoPackage feature layers |
 
-The development build has automated checks on macOS and Windows. Preview,
-materials, baking, installed-package behavior and saved definitions still need
-the relevant Rhino checks before publication. The [validation checklist](../examples/VALIDATION.md)
-records that work. Merging code into `main` does not change the installed plugin
-or published packages.
+The [package checks](../examples/VALIDATION.md#050-beta-package-checks--2026-12-14) cover the macOS installation, upgrade and saved examples. Native Windows installation and visual comparison across both platforms are the next priorities.
 
 ## Correctness and reliability
 
-Development improves terrain read integrity, courtyard boundaries and coordinate
+The beta improves terrain reading, courtyard boundaries and coordinate
 recognition across the existing source components. Service loads also carry
 cancellation, enforce response limits and validate completed downloads before
 cache reuse. These changes support the same everyday workflow: load a layer,
@@ -34,26 +28,12 @@ inspect it, change the area and retry when needed.
 The [technical documentation](README.md#project-direction-and-maintenance) explains
 design decisions, measurements and regression evidence.
 
-## 0.5.0 Beta release plan
+## 0.5.0 Beta validation
 
-The beta will focus on reliability in existing workflows. These checks cover
-the path from a source file to a saved project and a working installation.
-
-1. **Preserve LoD2 geometry.** Reproduce the [full-tile results](../examples/VALIDATION.md#lod2-face-recovery--2026-12-14).
-   Separate failed faces from failed joins. Compare each affected part with
-   its source vertices, edges and openings. Keep usable faces when a part
-   cannot close. Verify that unaffected parts retain their geometry, branch
-   order and placement. Repeat the timing and cancellation checks.
-2. **Test a complete study.** Load terrain, buildings, imagery, vectors and
-   OSM in one context. Measure alignment after unit and terrain changes.
-   Check preview, baking, cancellation and retry, then reopen the definition.
-3. **Verify the package.** Test fresh installs and upgrades from 0.4.0 in
-   Rhino 8 on macOS and Windows. Reopen existing definitions and check
-   component connections, dependencies and geometry.
-4. **Prepare distribution.** Review known limitations, examples, notices
-   and release notes. Build and verify the ZIP and Yak packages from the
-   same commit. Check the recommended download on GitHub, Food4Rhino and
-   Rhino's Package Manager after publication.
+The beta is available from GitHub, Food4Rhino and Rhino’s Package Manager.
+Repeat the [combined study](../examples/VALIDATION.md#050-beta-package-checks--2026-12-14)
+with live services and compare placement after changing units and elevation sources.
+Check preview, baking, cancellation and reopening in Rhino 8 on Windows and macOS.
 
 ## Next engineering priorities
 
@@ -64,26 +44,26 @@ the immediate goals are intact building geometry and faster LoD2 and OSM loads.
 The [geometry and loading tests](../examples/VALIDATION.md#building-solids-and-osm-updates--2026-12-12)
 give reference cases for each change.
 
-1. **Keep selected parts intact · in development.** The area selects parts by
+1. **Keep selected parts intact.** The area selects parts by
    their horizontal bounds. CityGML and CityJSON keep the available faces of
    each selected part together. Two adjoining solids can retain the same wall.
    [Selection checks](../examples/VALIDATION.md#building-part-selection--2026-12-12)
    cover both source formats and the Rhino output.
-2. **Build closed polysurfaces · in development.** Complete source solids can
+2. **Build closed polysurfaces.** Complete source solids can
    close in projected metre coordinates. Failed joins keep their usable faces.
    Test more roof types and internal voids before extending the join rules.
-3. **Download only missing OSM layers · in development.** Changing categories
+3. **Download only missing OSM layers.** Changing categories
    reuses recent complete layers for the same provider and area. Check expiry
    and recovery on larger studies with several tiles and shared relations.
-4. **Reuse expensive geometry · in development.** Unchanged road and water
+4. **Reuse expensive geometry.** Unchanged road and water
    surfaces can move to the current terrain elevation. Measure peak memory,
    first loads and repeat times in dense areas.
-5. **Speed up the first OSM load · in development.** Merge whole road shapes
+5. **Speed up the first OSM load.** Merge whole road shapes
    in batches and smooth independent city blocks separately. Road and water
    surfaces use fewer Rhino edges. The [large grid test](../examples/VALIDATION.md#first-load-of-a-road-network--2026-12-13)
    now completes. Next, measure irregular street networks and water with
    islands in real studies, including download time and viewport display.
-6. **Speed up the first LoD2 load · in development.** Read CityGML one
+6. **Speed up the first LoD2 load.** Read CityGML one
    building at a time and convert independent buildings in pairs.
    The [full-tile comparison](../examples/VALIDATION.md#first-load-of-a-building-tile--2026-12-14)
    checks geometry, order and warnings. Repeat the [face recovery checks](../examples/VALIDATION.md#lod2-face-recovery--2026-12-14)
@@ -100,9 +80,9 @@ checks and efficiency measurements.
 
 | Order | Work | Everyday benefit |
 | --- | --- | --- |
-| Implemented in development | Consistent cancellation, bounded WMS/WCS/OSM transfers and reliable cache publication | Stop slow work, change the study area and retry without reusing an interrupted download |
-| Implemented in development; continue live/native validation | OSM request sharing/backoff, reusable complete relations, incremental merging and bounded geometry groups | Recover missing categories with less repeated work, preserve holes and identify provider delays or processing limits |
-| Implemented in development | Area-based CityGML/CityJSON APIs | Connect an advertised 3D API and let the shared area select the buildings |
+| Available in 0.5.0 | Consistent cancellation, bounded WMS/WCS/OSM transfers and reliable cache publication | Stop slow work, change the study area and retry without reusing an interrupted download |
+| Available in 0.5.0; continue live/native validation | OSM request sharing/backoff, reusable complete relations, incremental merging and bounded geometry groups | Recover missing categories with less repeated work, preserve holes and identify provider delays or processing limits |
+| Available in 0.5.0 | Area-based CityGML/CityJSON APIs | Connect an advertised 3D API and let the shared area select the buildings |
 | Follow-up | Indexed tile directories and custom building APIs | Extend compatibility where a published index or response convention supports reliable placement |
 | Planned | Windowed local terrain reads | Read the selected area without allocating a whole TIFF elevation grid |
 | Planned | Bounded remote BigTIFF handling | Use supported large raster products through the existing imagery and terrain components |
@@ -117,7 +97,7 @@ release requirement; the .NET 10 Sandbox is not a substitute for the Rhino host.
 The next release should be judged through complete workflows as well as isolated source tests.
 
 Native macOS checks reproduced incorrect scale in non-metre documents and shared
-selection between open definitions. Both are corrected in development. Localized
+selection between open definitions. Both are corrected in 0.5.0. Localized
 metric output follows model units; absolute mode retains original numbers, and
 each context owns its map session. Terrain cancellation also has clearer diagnostics.
 The [native results](../examples/VALIDATION.md#placement-and-selection-regressions--2026-11-02)
@@ -145,7 +125,7 @@ Continue collecting varied CityGML and CityJSON examples. Retain conservative bu
 
 ### Reliable OSM loading
 
-Development reuses successful category data, shares matching active transfers and
+RhinoSpatial reuses successful category data, shares matching active transfers and
 serializes requests to each server origin with explicit server backoff. Relations
 are selected first, then their complete boundaries are resolved once and reused
 across tiles/categories. Typed-ID merging retains multi-category features without
@@ -196,7 +176,7 @@ These are candidates, not promises or reasons to expand the interface before a u
 
 ## Dependencies and releases
 
-Use mature libraries for TIFF decoding, topology, coordinate transforms, vector parsing and glTF. Managed image and SQLite dependencies are part of the development build; their licenses and package expectations must stay documented.
+Use mature libraries for TIFF decoding, topology, coordinate transforms, vector parsing and glTF. Managed image and SQLite dependencies are included in 0.5.0; their licenses and package expectations must stay documented.
 
 Before a release, inspect Food4Rhino and Yak package contents and size, verify intentional assemblies and supported platforms, update notices, and rebuild from the intended commit. The [contributor guide](../CONTRIBUTING.md) and [release checklist](../examples/VALIDATION.md) provide the checks.
 

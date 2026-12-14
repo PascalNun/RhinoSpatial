@@ -12,9 +12,8 @@ context layers around it. Create one shared `Spatial Context`, then connect
 maps, vector data, GeoTIFF, terrain, LoD2 buildings, OSM, and optional Google
 3D Tiles reference context to that same output.
 
-**Version note:** 0.4.0 is the public package. Additions on `main` are marked as
-development below and need a development build. See the
-[version overview](WORKING_WITH_PROJECT_DATA.md#release-and-development-features).
+This guide covers **0.5.0 Beta**. See the
+[version overview](WORKING_WITH_PROJECT_DATA.md#changes-in-050-beta).
 
 The URLs and files shown in the screenshots are examples. They can be replaced
 with your own project data as long as the source type is supported.
@@ -64,7 +63,7 @@ flowchart LR
 ### WMS / Map Imagery
 
 Use `Load WMS` to bring orthophotos, maps, or raster overlays into Rhino as an
-aligned image mesh. Development builds also support WMTS tile services through
+aligned image mesh. The components also support WMTS tile services through
 the same map components.
 
 You can provide a WMS service URL, a layer name when the service needs one, and
@@ -80,7 +79,7 @@ boundaries, or building footprints.
 
 Connect a WFS or OGC API Features service, a local Shapefile (`.shp`), or a
 GeoJSON file (`.geojson` / `.json`). Use `List WFS Layers` to choose a service
-layer. Development builds also accept supported direct downloads and local
+layer. You can also use supported direct downloads and local
 GeoPackage feature layers; use the same list component to select a GeoPackage layer.
 
 ![WFS vector data workflow](images/workflow-02-wfs-vector-data.jpg)
@@ -93,7 +92,7 @@ Use `Load GeoTIFF` to place a local georeferenced raster image inside the same
 study space.
 
 Start with a local GeoTIFF (`.tif` / `.tiff`) containing readable location and
-coordinate information. Development builds also accept TIFF/PNG/JPEG images
+coordinate information. You can also use TIFF/PNG/JPEG images
 with suitable world-file and CRS companions, and supported remote COG image
 windows. A world file describes image placement; the coordinate system tells
 RhinoSpatial where that placement belongs.
@@ -108,7 +107,7 @@ area.
 You can provide WCS service URLs, local GeoTIFF DEM files, local Esri ASCII Grid
 files (`.asc`), local XYZ/CSV terrain grids, and a coverage id or EPSG code
 when the source needs one. If the terrain URL is left empty, RhinoSpatial can
-use a small-area global terrain fallback. Development builds also accept
+use a small-area global terrain fallback. You can also use
 supported ATOM terrain feeds and remote COG elevation windows.
 
 Choose an elevation source appropriate to the project: some surface models
@@ -126,7 +125,7 @@ official or project-specific dataset inside the selected Spatial Context.
 Connect a building WFS or supported ATOM download service, or use local
 CityGML/GML/XML or CityJSON data, folders or ZIP archives. Choose a layer when
 the service needs one. For a supported ATOM feed, RhinoSpatial selects building
-tiles for the study area. Development builds add direct downloads and broader
+tiles for the study area. The loader supports direct downloads and broader
 CityJSON detail, sequence and template support.
 
 Use an actual 3D building source when roof forms and heights matter. A parcel

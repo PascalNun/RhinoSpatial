@@ -1,9 +1,7 @@
 # Remote rasters and GeoPackage workflows
 
 These examples show how to load a selected image/elevation window from a remote
-COG and choose vector layers in a local GeoPackage. The features are merged into
-`main` for the next release and need a development build; the public package
-remains 0.4.0. For general source selection, start with
+COG and choose vector layers in a local GeoPackage. These examples use 0.5.0 Beta. For general source selection, start with
 [Working with project data](../docs/WORKING_WITH_PROJECT_DATA.md).
 
 The [technical reference](../docs/technical/REMOTE_RASTERS_AND_GEOPACKAGE.md) describes

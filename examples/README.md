@@ -33,7 +33,7 @@ If a saved definition reports an IO archive warning, check that the installed pl
 
 ## Additional workflows on main
 
-The public release is **0.4.0**. The following recipes require a development build from `main`; their features are merged but have not been published in that package.
+These recipes use **RhinoSpatial 0.5.0 Beta**.
 
 | What you want to try | Guide and sample data |
 | --- | --- |
@@ -48,7 +48,7 @@ A city or provider named in a recipe is a worked example. Use a source that cove
 your own study area and matches the format and coordinate requirements in the
 reference. Availability and detail depend on that source.
 
-For an overview of what is in the release and what is on `main`, see the [version guide](../docs/WORKING_WITH_PROJECT_DATA.md#release-and-development-features).
+For a summary of the changes, see the [version guide](../docs/WORKING_WITH_PROJECT_DATA.md#changes-in-050-beta).
 
 ## Sources and validation
 

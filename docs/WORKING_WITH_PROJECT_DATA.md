@@ -23,11 +23,11 @@ Choose the sources that suit the study. A building-footprint file provides outli
 
 A service lets RhinoSpatial request data for the selected area. A provider's catalogue or information page often links to one of these services:
 
-- **WFS or OGC API Features:** vector data such as parcels, boundaries and roads. Development builds also load building APIs that advertise supported CityJSON or CityGML representations through `Load LoD2 Buildings`.
-- **WMS or WMTS:** maps and imagery. WMTS support is in development.
+- **WFS or OGC API Features:** vector data such as parcels, boundaries and roads. RhinoSpatial also loads building APIs that advertise supported CityJSON or CityGML representations through `Load LoD2 Buildings`.
+- **WMS or WMTS:** maps and imagery.
 - **WCS:** raster data, often elevation.
-- **ATOM:** a list of downloadable data tiles. Building feeds are supported in 0.4.0; terrain feeds are added in development.
-- **STAC:** a spatial catalogue of downloadable files. Development builds select supported building files for the study area through `Load LoD2 Buildings`. Some building APIs, including 3DBAG, also have a supported CityJSONFeature adapter.
+- **ATOM:** a list of downloadable data tiles. Use a supported feed to download building or terrain tiles.
+- **STAC:** a spatial catalogue of downloadable files. RhinoSpatial selects supported building files for the study area through `Load LoD2 Buildings`. Some building APIs, including 3DBAG, also have a supported CityJSONFeature adapter.
 
 Use the service or capabilities URL supplied by the provider. The address of its ordinary web map or information page may not be a data endpoint.
 
@@ -35,7 +35,7 @@ For vectors and maps, connect the URL to `List WFS Layers` or `List WMS Layers`,
 
 ### A download link
 
-A direct download points to a file or archive. Development builds accept supported vector and building downloads through their existing loaders. A remote Cloud Optimized GeoTIFF, or **COG**, can supply a selected image or elevation window without a whole-file download fallback.
+A direct download points to a file or archive. RhinoSpatial accepts supported vector and building downloads through their existing loaders. A remote Cloud Optimized GeoTIFF, or **COG**, can supply a selected image or elevation window without a whole-file download fallback.
 
 A `.tif` URL does not by itself guarantee suitable remote access. The server and file must support the range-based workflow described in the reference. If a source is unsupported, use a suitable local file or a different supported service.
 
@@ -50,7 +50,7 @@ Connect the path to the component for the kind of data it contains:
 - elevation grids go to `Load Terrain`;
 - CityGML or CityJSON building data goes to `Load LoD2 Buildings`.
 
-Keep companion files together. Shapefiles need their companion files, and an image using a world file needs both its placement information and a known coordinate system. A GeoPackage can contain several feature layers; in development, use `List WFS Layers` to choose which to load.
+Keep companion files together. Shapefiles need their companion files, and an image using a world file needs both its placement information and a known coordinate system. A GeoPackage can contain several feature layers; use `List WFS Layers` to choose which to load.
 
 The [format reference](COMPONENT_REFERENCE.md) explains supported archives, companion files and source-specific requirements.
 
@@ -74,7 +74,7 @@ RhinoSpatial reads coordinate information where available and transforms support
 
 Keep localized placement for ordinary modeling near Rhino's origin. Use `Use Absolute Coordinates` when the project specifically needs original coordinates, and keep all layers on the same context.
 
-In development builds, localized geometry in a supported projected CRS uses the
+Localized geometry in a supported projected CRS uses the
 Rhino model's units. A 128 m footprint becomes 128 units in metres, 128,000 in
 millimetres or about 419.95 in feet. This applies across maps, vectors, terrain,
 buildings, local imagery and reference preview. Recompute the definition after
@@ -109,22 +109,24 @@ Read `Status` when a component does not return what you expect. It can distingui
 
 A successful metadata check means the source can be identified; it does not prove that its imagery or geometry has loaded. Inspect the actual output before building the rest of the study around it.
 
-## Release and development features
+<a id="release-and-development-features"></a>
 
-The public package is **0.4.0**. The **0.5.0 Beta** build on `main` includes the following additions.
+## Changes in 0.5.0 Beta
 
-| Area | Added on `main` |
+**0.5.0 Beta** adds the following options to the existing Grasshopper components.
+
+| Area | Added in 0.5.0 |
 | --- | --- |
 | Vectors | API-root discovery, bounded feature paging, direct vector downloads, local GeoPackage layers and retained courtyard boundary curves across vector files |
 | Imagery | WMTS services, world-file TIFF/PNG/JPEG placement and remote COG image windows |
 | Terrain | Supported ATOM tile feeds, remote COG elevation windows, shared affine placement and explicit errors for incomplete TIFF reads |
 | Buildings | Direct downloads, 3D APIs, STAC catalogues, CityJSON detail selection, sequences, geometry templates and [closed polysurfaces for complete solids](COMPONENT_REFERENCE.md#outputs-and-diagnostics) |
-| OpenStreetMap | [Reuse recent layers](../examples/RELIABILITY_WORKFLOWS.md#osm-request-and-geometry-processing-development) when changing categories and update the elevation of unchanged road and water surfaces |
+| OpenStreetMap | [Reuse recent layers](../examples/RELIABILITY_WORKFLOWS.md#osm-requests-and-geometry-processing) when changing categories and update the elevation of unchanged road and water surfaces |
 | Map references | Additional source metadata, GeoPackage catalog extents, remote COG headers and consistent supported coordinate identifiers |
 
-Development also adds consistent service cancellation, bounded downloads and validated cache reuse. See the [service reliability guide](../examples/RELIABILITY_WORKFLOWS.md) for examples and limits.
+The beta also adds consistent service cancellation, bounded downloads and validated cache reuse. See the [service reliability guide](../examples/RELIABILITY_WORKFLOWS.md) for examples and limits.
 
-The development work has automated checks on macOS and Windows. Rhino preview, materials, baking and saved-definition checks remain part of release validation. See the [changelog](../CHANGELOG.md) and [validation checklist](../examples/VALIDATION.md) for detail.
+The macOS checks cover clean installation, upgrades, saved examples and a combined study. Native Windows testing is pending. See the [changelog](../CHANGELOG.md) and [validation checklist](../examples/VALIDATION.md) for detail.
 
 ## Try an example, then use your own data
 

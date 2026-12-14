@@ -8,9 +8,7 @@ RhinoSpatial is organized around one rule:
 
 Every loader consumes the same `Spatial Context`, so maps, vector data, terrain, buildings, rasters, OSM context, and visual reference layers can share one Rhino and Grasshopper study space.
 
-> **Versions:** This reference covers the public 0.4.0 workflow and additions
-> merged into `main` for the next release. Development additions are not included in that public package. Use the [version overview](WORKING_WITH_PROJECT_DATA.md#release-and-development-features)
-> to check availability before connecting a new format.
+This reference covers **RhinoSpatial 0.5.0 Beta**.
 
 For everyday source selection and troubleshooting, start with
 [Working with project data](WORKING_WITH_PROJECT_DATA.md). This page keeps the
@@ -49,7 +47,7 @@ The Grasshopper tab is organized as:
 
 The selected area is saved with the Grasshopper definition. When the helper is opened again, a saved selection takes priority over newly connected reference metadata.
 
-Development builds keep each component's map selection independent, including
+RhinoSpatial keeps each component's map selection independent, including
 copied components and separately opened definitions. Clearing the rectangle
 removes that component's saved area. A map tab belonging to a removed component
 cannot change another study; open a fresh tab from `Open Map` after reopening it.
@@ -69,7 +67,7 @@ cannot change another study; open a fresh tab from `Open Map` after reopening it
 
 The component returns one `Spatial Context` output for all aligned source and viewer components.
 
-In development builds, localized geometry in a supported projected CRS is
+Localized geometry in a supported projected CRS is
 converted to the active Rhino model's length unit, including elevations. Source
 bounds, network requests, saved context text and terrain samples stay in CRS
 units. Output conversion uses geometry copies so repeated solves and cached
@@ -88,9 +86,9 @@ angular; choose a projected CRS for physical modeling. See the
 Supported reference metadata includes:
 
 - WFS, WMS, and WCS service URLs
-- OGC API Features landing/collection metadata, ATOM feed coverage and WMTS capabilities (Unreleased)
+- OGC API Features landing/collection metadata, ATOM feed coverage and WMTS capabilities
 - GeoTIFF
-- world-file TIFF/PNG/JPEG imagery, local GeoPackage catalog extents and remote COG headers (development)
+- world-file TIFF/PNG/JPEG imagery, local GeoPackage catalog extents and remote COG headers
 - Shapefile
 - GeoJSON
 - CityJSON
@@ -120,7 +118,7 @@ Terrain, LoD2 buildings, and localized Google 3D Tiles participate in one shared
 
 ### List WFS Layers
 
-Connect a WFS service URL to inspect its advertised layers. Development builds also accept OGC API Features roots and collection metadata URLs; the component follows advertised data/items links and returns collection ids and titles. Development builds also accept a local `.gpkg` path and list its feature layers. Each output entry combines the layer name and title. Use `List Item` to select one layer, or explicitly merge several entries for a multi-layer WFS request.
+Connect a WFS service URL, an OGC API Features root or collection URL, or a local `.gpkg` file to list the available layers. For OGC API Features, the component follows the advertised links to find collection IDs and titles. Each output entry combines the layer name and title. Use `List Item` to select one layer, or explicitly merge several entries for a multi-layer WFS request.
 
 Public interface:
 
@@ -129,14 +127,14 @@ Public interface:
 
 ### List WMS Layers
 
-Connect a WMS service URL to inspect its imagery layers. Development builds also accept WMTS capabilities URLs. Use `List Item` to choose the layer needed by `Load WMS`.
+Connect a WMS service URL to inspect its imagery layers. You can also use WMTS capabilities URLs. Use `List Item` to choose the layer needed by `Load WMS`.
 
 Public interface:
 
 - input: `WMS URL`
 - output: `Layer` list in `name | title` form
 
-Most local files can be connected directly to their loader. A GeoPackage can contain several feature layers; use List WFS Layers to select them when needed (development).
+Most local files can be connected directly to their loader. A GeoPackage can contain several feature layers; use List WFS Layers to select them when needed.
 
 ## Load WFS: vector and feature data
 
@@ -145,22 +143,22 @@ Use `Load WFS` for parcels, planning layers, boundaries, roads, building footpri
 The public component name is retained for Grasshopper compatibility, but the accepted source category is broader than WFS:
 
 - WFS service URLs
-- OGC API Features collection or items URLs; development also accepts API roots and collection lists
-- direct GeoJSON URLs and ZIPs containing GeoJSON or complete Shapefile companion sets (development)
+- OGC API Features collection or items URLs; the loader also accepts API roots and collection lists
+- direct GeoJSON URLs and ZIPs containing GeoJSON or complete Shapefile companion sets
 - local Shapefiles (`.shp`)
 - local GeoJSON (`.geojson` or GeoJSON `.json`)
-- local GeoPackage feature layers (`.gpkg`, development)
+- local GeoPackage feature layers (`.gpkg`)
 
 Public inputs:
 
-- `WFS URL` — a supported service, direct download (development), or local vector-file path
+- `WFS URL` — a supported service, direct download, or local vector-file path
 - `Layer` — one or more layer entries; optional for a single OGC API collection or sole GeoPackage feature layer and ordinary single files; choose explicitly for multiple collections/GeoPackage layers
 - `Max Features` — request limit; the default `0` requests all available features within the bounded query
 - `Spatial Context` — the shared selected area and placement context
 
 The `Geometry` output is a tree grouped by layer and feature.
 
-### Development: local GeoPackage features
+### Local GeoPackage features
 
 Connect a local `.gpkg` path to List WFS Layers and Load WFS. Catalog names identify
 actual feature tables; select explicitly for multiple layers, or leave Layer
@@ -182,7 +180,7 @@ supported. See [limits and saved examples](../examples/REMOTE_RASTERS_AND_GEOPAC
 For Shapefile/GeoJSON, connect the file path directly to `WFS URL`. `Layer` can remain empty and is used only as a label when provided. OGC API Features URLs can also be connected directly; RhinoSpatial requests GeoJSON features for the context bounding box.
 
 <details>
-<summary>Feature paging, download validation and limits (development)</summary>
+<summary>Feature paging, download validation and limits</summary>
 
 `Max Features` is a deliberate per-layer cap. `0` follows available pages within the bounded query. OGC API next links and WFS next links are supported; WFS 2 can also advance `STARTINDEX` by the actual returned count. Duplicate ids are removed. Identical records without stable ids remain separate, with a deduplication caveat; declared GeoJSON CRS changes between pages are rejected. Repeated pages, failed required pages and known incomplete responses fail explicitly instead of returning partial selections. Without a matching total, the status states that completeness cannot be independently verified. Legacy WFS without next links cannot be assumed pageable.
 
@@ -215,7 +213,7 @@ Use `Load WMS` for orthophotos, aerial imagery, map layers, and raster overlays 
 3. Define the area with `Spatial Context`.
 4. Connect the WMS URL, layer, format, and context to `Load WMS`.
 
-Development builds also accept WMTS through these existing components. Use a WMTS capabilities URL with `List WMS Layers` and `Load WMS`; the selected layer uses advertised matrix sets, styles, dimensions and PNG/JPEG formats. `GetMap URL` returns the tile request URLs in WMTS mode. Runtime status reports the selected matrix, resolution, native CRS and tile count.
+You can also use WMTS through these existing components. Use a WMTS capabilities URL with `List WMS Layers` and `Load WMS`; the selected layer uses advertised matrix sets, styles, dimensions and PNG/JPEG formats. `GetMap URL` returns the tile request URLs in WMTS mode. Runtime status reports the selected matrix, resolution, native CRS and tile count.
 
 One component requests one WMS/WMTS layer. Use several components when multiple image layers should remain explicit.
 
@@ -240,7 +238,7 @@ When a layer does not support the context's primary SRS but advertises another c
 WMS 1.3 geographic requests use the authority axis order required by the standard.
 
 <details>
-<summary>WMTS requests, cache behavior and limits (development)</summary>
+<summary>WMTS requests, cache behavior and limits</summary>
 
 WMTS supports KVP GetTile and advertised REST templates. It chooses a resolution near a 1024-pixel study view within 64 tiles and 4,194,304 mosaic pixels (8192 per axis). Limits are 4 MiB per tile, 64 MiB per batch and two minutes per mosaic. Matrix limits and geographic axis order are respected; unsupported CRS, ambiguous dimensions and failed required tiles return explicit errors. Dimension defaults are used; an explicit source-URL query value can select a dimension without a new component parameter. Completed PNG mosaics persist under `RhinoSpatial/WmtsCache`, expire after one day, and are checked against SHA-256 before reuse. Delete the cache while idle to reclaim space. No partial mosaic is published after a required tile failure.
 
@@ -250,11 +248,11 @@ WMTS supports KVP GetTile and advertised REST templates. It chooses a resolution
 
 Use `Load GeoTIFF` for a local georeferenced image such as an orthophoto, map export, satellite image, or other raster that should align with the selected study area.
 
-Connect a GeoTIFF path and the shared `Spatial Context`. Development builds also accept world-file TIFF, PNG and JPEG imagery. PNG/JPEG and ordinary TIFF need a matching world file (`.pgw`, `.jgw`, `.tfw`, long-extension variants or `.wld`) and a resolvable `.prj` unless usable geospatial metadata is embedded.
+Connect a GeoTIFF path and the shared `Spatial Context`. You can also use world-file TIFF, PNG and JPEG imagery. PNG/JPEG and ordinary TIFF need a matching world file (`.pgw`, `.jgw`, `.tfw`, long-extension variants or `.wld`) and a resolvable `.prj` unless usable geospatial metadata is embedded.
 
 Public inputs:
 
-- `GeoTIFF File` (`GeoTIFF`) — local georeferenced raster path, or supported remote COG URL in development
+- `GeoTIFF File` (`GeoTIFF`) — local georeferenced raster path, or supported remote COG URL
 - `Spatial Context` — the shared selected area and placement context
 
 Outputs include:
@@ -267,13 +265,13 @@ Outputs include:
 The file must contain readable geospatial metadata. If RhinoSpatial cannot determine the coordinate system or the raster does not overlap the selected context, it returns a clear warning rather than guessing a placement.
 
 <details>
-<summary>Affine georeferencing and pixel placement (development)</summary>
+<summary>Affine georeferencing and pixel placement</summary>
 
 Embedded TIFF georeferencing takes priority. The reader supports finite invertible affine transforms, including rotation, shear and reflection. World-file coefficients refer to pixel centers; GeoTIFF PixelIsArea/PixelIsPoint conventions are honored. Reference extents use all four footprint corners. A bounded mesh grid projects the actual footprint through the shared context, clips it with interpolated UVs, and localizes it without stretching the image over its bounding rectangle. Sidecar changes invalidate cached metadata and component results. A world file without a resolvable CRS fails explicitly.
 
 </details>
 
-### Development: remote COG imagery
+### Remote COG imagery
 
 The same GeoTIFF input accepts an HTTP(S) `.tif/.tiff` URL, including URL query
 parameters. The client validates byte ranges and a stable representation, selects
@@ -292,16 +290,16 @@ Use `Load Terrain` to create ground geometry aligned with the same study area as
 Supported sources include:
 
 - WCS services
-- **development:** ATOM feeds containing supported GeoTIFF, ASC or regular XYZ/CSV terrain tiles
+- ATOM feeds containing supported GeoTIFF, ASC or regular XYZ/CSV terrain tiles
 - local GeoTIFF DEM (`.tif` or `.tiff`)
-- **development:** remote single-band COG DEM via HTTP byte ranges
+- remote single-band COG DEM via HTTP byte ranges
 - Esri ASCII Grid (`.asc`)
 - regular XYZ or CSV point grids with x, y, z columns
 - the built-in quick global land-elevation fallback
 
 Public inputs:
 
-- `Terrain URL` — WCS URL or local DEM/grid path; development also accepts terrain ATOM and remote COG DEM URLs; leave empty for the quick global fallback
+- `Terrain URL` — a WCS service, terrain ATOM feed, remote COG elevation URL or local DEM/grid path. Leave empty for the global fallback.
 - `Coverage` — optional WCS coverage id or EPSG override for local text grids
 - `Spatial Context` — the shared selected area and placement context
 
@@ -322,7 +320,7 @@ XYZ/CSV terrain requires finite, evenly spaced X and Y coordinates. Sparse regul
 
 </details>
 
-For terrain ATOM (development), connect the feed directly and leave `Coverage` empty. Text grids require a declared native feed CRS; GeoTIFFs use embedded metadata. Tiles are selected from supported spatial metadata or explicitly declared UTM grids. Compatible north-up grids are cropped to the study area and merged before mesh construction, so adjacent samples and the elevation baseline remain consistent. Incompatible spacing/CRS/alignment and conflicting overlap heights fail explicitly. The mosaic is limited to 4,194,304 cells and eight million aggregate cropped source samples. See the [terrain feed recipe](../examples/COMPATIBILITY_WORKFLOWS.md#berlin-dgm1-terrain-from-atom) for one recorded example. Downloads use the shared ATOM limits below and persist under `RhinoSpatial/TerrainAtomCache`.
+For terrain ATOM, connect the feed directly and leave `Coverage` empty. Text grids require a declared native feed CRS; GeoTIFFs use embedded metadata. Tiles are selected from supported spatial metadata or explicitly declared UTM grids. Compatible north-up grids are cropped to the study area and merged before mesh construction, so adjacent samples and the elevation baseline remain consistent. Incompatible spacing/CRS/alignment and conflicting overlap heights fail explicitly. The mosaic is limited to 4,194,304 cells and eight million aggregate cropped source samples. See the [terrain feed recipe](../examples/COMPATIBILITY_WORKFLOWS.md#berlin-dgm1-terrain-from-atom) for one recorded example. Downloads use the shared ATOM limits below and persist under `RhinoSpatial/TerrainAtomCache`.
 
 The built-in fallback is intended for small-area orientation and short request times. It fails quickly with a useful status when the area is too large, no usable elevation samples are available, or the request cannot complete promptly. Project work should prefer official or project-specific terrain.
 
@@ -338,10 +336,10 @@ in the vector workflow.
 One `LoD2 Source` input accepts:
 
 - a LoD2 WFS service URL
-- an ATOM download-service URL with selectable CityGML tiles; development also accepts supported CityJSON tiles
-- an OGC API root or collection advertising CityJSON, CityGML or CityJSON sequences (development)
-- a spatially searchable STAC collection with supported building assets, or a supported wrapped CityJSONFeature API such as 3DBAG (development)
-- a direct supported building-file or ZIP/GMZ download URL (development)
+- an ATOM download-service URL with selectable CityGML tiles; the loader also accepts supported CityJSON tiles
+- an OGC API root or collection advertising CityJSON, CityGML or CityJSON sequences
+- a spatially searchable STAC collection with supported building assets, or a supported wrapped CityJSONFeature API such as 3DBAG
+- a direct supported building-file or ZIP/GMZ download URL
 - local CityGML/GML/XML
 - local CityJSON
 - a folder containing supported building files
@@ -369,7 +367,7 @@ The same workflow applies across supported providers. The [worked examples](../e
 and [source catalogue](TEST_SOURCES.md#lod2--citygml-buildings) keep specific URLs,
 sample areas and observed results together.
 
-### Area-based building APIs (development)
+### Area-based building APIs
 
 Connect a compatible API root or collection and select a small study area.
 The loader discovers advertised 3D formats, requests the area and follows the
@@ -387,7 +385,7 @@ contains exact formats and budgets; the [worked example](../examples/COMPATIBILI
 records NRW inputs. Arbitrary HTML directories and custom API wrappers are not
 automatically supported.
 
-### Spatial catalogues and wrapped building APIs (development)
+### Spatial catalogues and wrapped building APIs
 
 STAC collections list files with geographic coverage. Connect an API root or
 collection URL: the component requests items for the shared area, selects a
@@ -431,7 +429,7 @@ complete.
 
 RhinoSpatial follows linked dataset feeds and pagination, then uses the existing
 file readers and shared placement path. In the public package, supported building
-tiles contain CityGML; development also supports the CityJSON variants below.
+tiles contain CityGML; the loader also supports the CityJSON variants below.
 
 Tile selection supports GeoRSS Simple boxes/polygons and GeoRSS GML envelopes, including native projected bounds. GeoRSS Simple coordinates are latitude/longitude independently of a dataset's CRS category. GML uses its declared CRS and authority axis order; an omitted CRS defaults to WGS84 latitude/longitude. Relative links and `xml:base` are resolved against the response URL.
 
@@ -443,7 +441,7 @@ Feeds that publish a single dataset extent and many download links need addition
 <summary>Download formats, validation, cache behavior and limits</summary>
 
 Building ATOM supports CityGML (`.gml`, `.citygml`, `.xml`) in the public package.
-Development adds direct building downloads and CityJSON (`.json`, `.cityjson`),
+RhinoSpatial supports direct building downloads and CityJSON (`.json`, `.cityjson`),
 standard CityJSONSeq (`.city.jsonl`, `.jsonl`) and affine row-major GeometryInstance
 templates, including supported ZIP/GMZ containers. Downloaded CityJSON/CityJSONSeq
 must declare the header `metadata.referenceSystem`. Downloaded CityGML must declare
@@ -458,8 +456,8 @@ Completed ZIPs persist in the user's local application-data folder under `RhinoS
 
 Limits are 64 feeds, 8 subfeed levels, 50,000 download entries and 32 selected tiles per solution; 512 MiB compressed per archive, 256 MiB per expanded file and 1 GiB total expanded per archive. Feed requests time out after 30 seconds, discovery after two minutes, individual downloads after three minutes and the download batch after five minutes. Reduce the study area or use a more specific spatially indexed feed if a limit is reached.
 
-Development builds also support ATOM feed coverage and native CRS through
-`Spatial Context → Reference Source`. Use a service feed containing coverage;
+Connect an ATOM feed to `Spatial Context → Reference Source` to read its coverage
+and native coordinate system. Use a service feed containing coverage;
 a dataset feed lacking coverage reports that limitation. Reference processing
 reads feed metadata without downloading archives. Saved map selections retain
 priority.
@@ -468,7 +466,7 @@ priority.
 
 ### CityJSON detail, templates and sequences
 
-Development builds read CityJSON sequences and geometry templates and select one
+RhinoSpatial reads CityJSON sequences and geometry templates. It selects one
 detail level per object. Local files, supported archives and direct downloads use
 the same building reader.
 
@@ -489,7 +487,7 @@ For large files, start with a small study area. RhinoSpatial can skip files
 whose published extent lies outside the selection. It still needs to read
 each intersecting tile, even if you only need one building.
 
-Development builds read CityGML files and ZIP entries one building at a time.
+RhinoSpatial reads CityGML files and ZIP entries one building at a time.
 The loader keeps the original branch order when processing several buildings
 together. It selects each part by its horizontal bounds, so a roof or wall
 can extend past the study rectangle. When the source
@@ -514,7 +512,7 @@ Buildings are converted to Breps grouped by layer and building. The `Status` out
 - duplicate or invalid source surfaces;
 - conversion failures.
 
-**Development builds** can return a closed polysurface for each solid defined
+The loader can return a closed polysurface for each solid defined
 by the source. Use a projected coordinate system in metres. Your Rhino model
 can still use other units in local mode. A single building branch may contain
 several solids, separate faces or both.
@@ -572,7 +570,7 @@ Available geometry outputs are:
 - `Rail`
 
 Read `Status` before using the result. It identifies any missing categories or
-older data used when a service was unavailable. In development builds, retrying
+older data used when a service was unavailable. Retrying
 the same study reuses recent successful downloads, including empty results.
 Matching requests share a download and each server handles one request at a
 time. If a server asks for a pause, the loader can try a fallback service.
@@ -588,12 +586,12 @@ and smoothing still apply. Each water feature keeps its own holes, so a pond on
 an island remains visible. Buildings and green areas retain courtyards and
 openings. Warnings include examples of features that could not be converted.
 
-In development builds, each road or water boundary can be a single closed
+Each road or water boundary can be a single closed
 polyline edge. If your definition selects individual segments by edge number,
 check those selections. Use `Explode` on the boundary curve to get its segments.
 
 If loading takes a long time, compare the data and geometry times in `Status`.
-Parsing is part of data time. In development builds, adding Water to a recent
+Parsing is part of data time. Adding Water to a recent
 Buildings and Road study requests only the missing layer for the same provider
 and area. The component can reuse completed road and water surfaces, recalculating
 their elevation for the current terrain. A changed road width or water boundary
@@ -660,7 +658,7 @@ Fallback data should not be presented as equivalent to richer official sources. 
 
 For representative providers, known limitations, and regression notes, see the [Test Source Catalogue](TEST_SOURCES.md). For release checks, see the [Validation Checklist](../examples/VALIDATION.md).
 
-### Development reference metadata details
+### Reference metadata details
 
 Local GeoPackage Reference Source uses all feature-layer catalog extents and
 transformable declared EPSG metadata without querying geometry. Missing extents
@@ -670,7 +668,7 @@ follow the existing rule that saved selections take priority. Explicit WGS84 UTM
 north/south EPSG:32601–32660 / 32701–32760 are supported transformations; source
 heights are not vertically reinterpreted.
 
-## Service reliability (development)
+## Service reliability
 
 WMS, WCS and OSM accept cancellation through requests, body transfers and retry/fallback paths. Components capture the current solve token, check before publication and use a two-minute overall deadline. Deliberate cancellation stops fallback rather than reporting cached/partial success. Terrain cancellation no longer displays a wrapped task error; source and request-limit failures retain their useful message. Ordinary OSM provider failures still report unavailable or cached categories explicitly.
 
@@ -680,7 +678,7 @@ The [service guide](../examples/RELIABILITY_WORKFLOWS.md#limits-and-cache-behavi
 
 ## Reader correctness and limits
 
-In development, GeoJSON, GML, Shapefile and GeoPackage readers retain exterior
+GeoJSON, GML, Shapefile and GeoPackage readers retain exterior
 and interior boundary curves. Curves stay with their source feature and
 attributes; they are not filled polygon surfaces.
 
@@ -701,7 +699,6 @@ source heights. Recognizing identifier syntax does not add support for an
 otherwise unsupported CRS. An invalid or unsupported vector transformation
 returns an error instead of silently removing points.
 
-These changes require the development build; the public package remains 0.4.0.
 See [reader integrity and validation](technical/READER_INTEGRITY.md).
 
 Remote BigTIFF remains unsupported by the COG reader. A basic probe confirmed

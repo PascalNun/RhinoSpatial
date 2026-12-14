@@ -1,7 +1,7 @@
 # Remote rasters and GeoPackage
 
-Development builds support remote COG imagery/elevation windows and local
-GeoPackage feature layers. The public package remains 0.4.0. The
+RhinoSpatial 0.5.0 supports remote COG imagery/elevation windows and local
+GeoPackage feature layers. The
 [workflow guide](../../examples/REMOTE_RASTERS_AND_GEOPACKAGE.md) contains source URLs,
 limits, sample bounds and small fixtures.
 

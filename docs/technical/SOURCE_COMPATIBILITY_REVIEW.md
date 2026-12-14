@@ -5,8 +5,7 @@ Review date: **2026-11-01**. Baseline: RhinoSpatial 0.4.0 at
 documentation with provider/format specifications; it is not a live reproduction
 of every provider failure. Code line references below describe that baseline.
 
-The ten capabilities below are available in the development build and are
-separate from the public 0.4.0 package. Current behavior is documented in
+The ten capabilities below are available in 0.5.0 Beta. Current behavior is documented in
 [service compatibility](SOURCE_COMPATIBILITY.md),
 [building and imagery formats](BUILDING_AND_IMAGE_FORMATS.md) and
 [remote rasters and GeoPackage](REMOTE_RASTERS_AND_GEOPACKAGE.md). For choosing a source,
@@ -14,7 +13,7 @@ use [Working with project data](../WORKING_WITH_PROJECT_DATA.md).
 
 ## Services and building data
 
-| ID | Capability | Limitation at 0.4.0 | Development behavior and checks |
+| ID | Capability | Limitation at 0.4.0 | Behavior and checks in 0.5.0 |
 | --- | --- | --- | --- |
 | 1 | Bounded feature pagination and completeness diagnostics | `RhinoSpatial.Core/OgcApiFeaturesClient.cs:25` performs one request, then parses features without following collection links. `WfsClient.cs:157` sends feature limits but has no paging loop. | Follow OGC API next links and supported WFS paging until the user cap or end of results. Detect repeated pages, deduplicate IDs, preserve bounds, and report truncation. Test a server whose page limit is smaller than the requested feature count. Existing MaxFeatures remains a deliberate safety limit. |
 | 2 | Terrain ATOM downloads | `docs/COMPONENT_REFERENCE.md:275` explicitly excludes terrain ATOM. `LoadTerrainComponent.cs` routes WCS and local files. Berlin officially publishes DGM1 through ATOM. | Reuse bounded feed discovery/download infrastructure with terrain-specific archive validation, tile placement and mosaicking. Verify adjacent DGM tiles, CRS, seams, overlapping edges and NoData. Do not reuse the building filename convention without validating terrain metadata. |
@@ -25,7 +24,7 @@ use [Working with project data](../WORKING_WITH_PROJECT_DATA.md).
 
 ## Raster and vector formats
 
-| ID | Capability | Limitation at 0.4.0 | Development behavior and checks |
+| ID | Capability | Limitation at 0.4.0 | Behavior and checks in 0.5.0 |
 | --- | --- | --- | --- |
 | 7 | Broader raster georeferencing | `GeoTiffReader.cs:32` requires an embedded EPSG code, and line 84 explicitly rejects rotated/sheared transforms. No world-file reader was found. | Add supported affine transforms and sidecar georeferencing (.tfw/.jgw/.pgw with a resolvable CRS). Test rotated imagery and pixel-center conventions. A world file alone does not identify the CRS; fail clearly instead of assuming one. |
 | 8 | WMTS imagery | Existing imagery clients implement WMS; no WMTS or tile-matrix-set client was found in the reviewed C# code. | Support an additional delivery mechanism within imagery: read capabilities, choose a suitable tile matrix/resolution, request only intersecting tiles and align the mosaic. Test a projected tile matrix, not just Web Mercator. This is not a request to add caching to Google 3D Tiles. |

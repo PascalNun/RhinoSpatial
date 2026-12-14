@@ -38,10 +38,10 @@ The complete planned core source set is present:
 | --- | --- |
 | `Spatial Context` | Selects the study area and defines shared placement |
 | WFS/vector | Brings in planning, parcel, boundary, road, point, and other feature data |
-| Maps and imagery | Provides maps, orthophotos and raster overlays through WMS; development also supports WMTS |
+| Maps and imagery | Provides maps, orthophotos and raster overlays through WMS and WMTS |
 | LoD2 Buildings | Provides official 3D building massing and roof geometry |
 | Terrain | Provides ground and elevation context |
-| GeoTIFF | Places local georeferenced rasters; development also supports remote COG windows |
+| GeoTIFF | Places local georeferenced rasters and selected areas of remote Cloud Optimized GeoTIFFs |
 | OSM | Provides lightweight buildings, roads, water, green areas, and rail |
 | Google 3D Tiles | Provides optional photogrammetric visual reference context |
 
@@ -140,7 +140,7 @@ Lightweight does not mean replacing mature TIFF, topology, CRS, Shapefile, or gl
 
 ### Vector data
 
-`Load WFS` retains its public name for compatibility with existing Grasshopper definitions, but its source category is broader than web-only WFS. It also supports OGC API Features, local Shapefiles, and local GeoJSON. Unreleased development adds standard read-only GeoPackage feature layers with bounded spatial queries through the same components.
+`Load WFS` retains its public name for compatibility with existing Grasshopper definitions, but its source category is broader than web-only WFS. It also supports OGC API Features, local Shapefiles, GeoJSON and read-only GeoPackage feature layers. Spatial queries limit GeoPackage reads to the study area.
 
 These sources remain general vector context. Shapefile, GeoJSON and GeoPackage feature tables are not treated as LoD2 building imports. Their vector contract is XY curves/points; polygon holes remain boundary curves.
 

@@ -2,8 +2,7 @@
 
 These recorded examples cover API discovery, feature loading, direct downloads
 and terrain feeds. They complement the general [project-data guide](../docs/WORKING_WITH_PROJECT_DATA.md).
-Their additions are merged into `main` for the next release and need a development
-build. The public package remains 0.4.0. URLs and results below were checked on
+These workflows use RhinoSpatial 0.5.0 Beta. URLs and results below were checked on
 2026-11-01; public servers can change.
 
 Use the existing Grasshopper examples as starting points: `01-wms-wfs-basics.gh`
@@ -143,7 +142,7 @@ and makes no external requests. Live probes are deliberately separate from CI.
 
 ## Load buildings from an API
 
-This example was checked on 2026-12-11 and requires a development build. Use
+This example was checked on 2026-12-11. Use
 `03-lod2-buildings.gh` as a starting point.
 
 | Input | Value |
@@ -188,7 +187,7 @@ Manual building files, folders and ZIP imports remain available.
 
 ## Spatial building downloads
 
-These routes require the development build. Keep the existing LoD2 component and
+Keep the existing LoD2 component and
 shared context; the source URL determines the delivery protocol.
 
 | Source | `LoD2 Source` | `Layer` | Suggested study |

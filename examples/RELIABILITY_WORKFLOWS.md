@@ -1,6 +1,6 @@
 # Stop, retry and check source loading
 
-These examples require a development build from `main`. The public package remains 0.4.0. WMS, WCS and OSM reliability is implemented; local terrain windows and remote BigTIFF remain follow-ups in the [technical reference](../docs/technical/SERVICE_RELIABILITY.md).
+These examples use RhinoSpatial 0.5.0 Beta. See the [technical reference](../docs/technical/SERVICE_RELIABILITY.md) for request limits and caching.
 
 ## Automated checks
 
@@ -152,7 +152,7 @@ The coordinated-request work below extends this behavior to concurrent callers
 and explicit server backoff.
 
 Run [check_osm_geometry.py](check_osm_geometry.py) in Rhino 8's Python editor after
-loading Grasshopper and the development build. It checks ten cases without baking:
+loading Grasshopper and RhinoSpatial 0.5.0. It checks ten cases without baking:
 courtyard volume, landscape holes, plain footprints, reversed rings, disjoint
 parts, nested islands, minimum heights and invalid-hole diagnostics. Building
 volumes must be valid, closed and outward. Core reader tests alone cannot verify
@@ -163,7 +163,9 @@ status warns about skipped building/green features and gives example source IDs.
 These earlier native checks predate the request coordination and grouped geometry
 changes below; they do not establish native acceptance for those changes.
 
-## OSM request and geometry processing (development)
+<a id="osm-request-and-geometry-processing-development"></a>
+
+## OSM requests and geometry processing
 
 Use a small area with buildings, roads and water. Keep the same provider and
 study rectangle for the following checks, within five minutes.
@@ -175,7 +177,7 @@ study rectangle for the following checks, within five minutes.
    fresh solve. The outlines should stay in place. Check `Status` for reused
    layers and any missing categories.
 
-The development pipeline coordinates identical active transfers, waits for one
+The loader coordinates identical active transfers, waits for one
 request slot per server origin and respects explicit server backoff. Area queries
 select relation IDs/tags, then load complete boundaries in batches. A relation
 already resolved for one tile/category is reused for another. Results merge

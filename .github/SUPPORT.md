@@ -9,4 +9,4 @@
 
 Include the component's full Status output and a small public test source where possible. Remove API keys, passwords and private data before sharing a definition or screenshot. Provider-specific service changes and unusual file metadata may require a compatibility fix.
 
-The public package is 0.4.0. Features added on `main` need a development build; check the guides' release labels when an example uses a format that your installed version does not accept.
+The current release is 0.5.0 Beta. Include the version shown in Package Manager with your report.

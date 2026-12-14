@@ -1,8 +1,7 @@
 # Building detail and imagery workflows
 
 These examples cover CityJSON detail/sequence/templates, world-file imagery and
-WMTS maps. The features are merged into `main` for the next release and need a
-development build; the public package remains 0.4.0. Start with the general
+WMTS maps. These examples use 0.5.0 Beta. Start with the general
 [project-data guide](../docs/WORKING_WITH_PROJECT_DATA.md) to choose a workflow.
 The building volumes below were checked in Rhino 8.16 on macOS on 2026-12-12.
 The other checks date from 2026-11-02.

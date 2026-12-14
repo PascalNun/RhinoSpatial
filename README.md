@@ -23,7 +23,7 @@ RhinoSpatial runs in Rhino 8 and Grasshopper on macOS and Windows.
 
 For manual installation, download the ZIP from [GitHub Releases](https://github.com/PascalNun/RhinoSpatial/releases) and follow the [installation guide](package/food4rhino/INSTALL.md). RhinoSpatial is also available on [Food4Rhino](https://www.food4rhino.com/en/app/rhinospatial?lang=en).
 
-**The public release is 0.4.0.** The `main` branch contains **0.5.0 Beta**. Features described as **development** require a build from `main`; updating the repository does not update an installed plugin. See [what is available in each version](docs/WORKING_WITH_PROJECT_DATA.md#release-and-development-features).
+**[RhinoSpatial 0.5.0 Beta](https://github.com/PascalNun/RhinoSpatial/releases/tag/v0.5.0)** is available through Rhino’s Package Manager. The [version guide](docs/WORKING_WITH_PROJECT_DATA.md#changes-in-050-beta) covers new sources and changes to existing workflows.
 
 ## Start with one area
 
@@ -52,18 +52,18 @@ Try imagery with parcels for a site plan, terrain with buildings for a context m
 | What you need | Component | Typical sources |
 | --- | --- | --- |
 | A shared study area and placement | `Spatial Context` | Map selection, optionally oriented from a service or file |
-| Parcels, boundaries, roads, planning layers or points | `Load WFS` | WFS, OGC API Features, Shapefile and GeoJSON; development also adds GeoPackage and direct downloads |
-| Maps and orthophotos | `Load WMS` | WMS; development also adds WMTS tile services |
-| Georeferenced project imagery | `Load GeoTIFF` | Local GeoTIFF; development also adds world-file imagery and remote COG windows |
-| Ground and elevation | `Load Terrain` | WCS, local DEMs, ASCII Grid and regular XYZ/CSV grids; development also adds ATOM and COG elevation sources |
-| 3D building and roof geometry | `Load LoD2 Buildings` | WFS, supported ATOM services, CityGML, CityJSON, folders and archives; supported 3D APIs and STAC downloads in development |
+| Parcels, boundaries, roads, planning layers or points | `Load WFS` | WFS, OGC API Features, Shapefile, GeoJSON, GeoPackage and direct downloads |
+| Maps and orthophotos | `Load WMS` | WMS and WMTS tile services |
+| Georeferenced project imagery | `Load GeoTIFF` | Local GeoTIFF, world-file imagery and remote COG windows |
+| Ground and elevation | `Load Terrain` | WCS, local DEMs, ASCII Grid and regular XYZ/CSV grids, ATOM feeds and remote COGs |
+| 3D building and roof geometry | `Load LoD2 Buildings` | WFS, supported ATOM services, CityGML, CityJSON, folders, archives, supported 3D APIs and STAC downloads |
 | Quick urban and landscape context | `Load OSM` | OpenStreetMap buildings, roads, water, green areas and rail |
 | Photogrammetric visual comparison | `3D Tiles Viewer (Google)` | Temporary Google 3D reference using your own API key |
 
-`List WFS Layers` and `List WMS Layers` help choose a layer from a service. In development, `List WFS Layers` also lists local GeoPackage feature layers. Component names remain familiar as the supported sources grow.
+`List WFS Layers` and `List WMS Layers` help choose a layer from a service. `List WFS Layers` also lists local GeoPackage feature layers. Component names remain familiar as the supported sources grow.
 
-In development builds, start with the OSM layers you need. Adding a layer can
-[reuse recent downloads](examples/RELIABILITY_WORKFLOWS.md#osm-request-and-geometry-processing-development)
+Start with the OSM layers you need. Adding a layer can
+[reuse recent downloads](examples/RELIABILITY_WORKFLOWS.md#osm-requests-and-geometry-processing)
 and unchanged road and water surfaces. For a building study, check `Status` to
 see which parts formed [closed polysurfaces](docs/COMPONENT_REFERENCE.md#outputs-and-diagnostics)
 and which still have separate faces.

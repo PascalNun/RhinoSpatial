@@ -2,10 +2,9 @@
 
 This is the maintainer checklist for a release. For ordinary use, start with the
 [visual workflow](../docs/SHOWCASE.md) or [project-data guide](../docs/WORKING_WITH_PROJECT_DATA.md).
-The `main` branch holds development work for the next release. Recorded results
-below describe their tested scope; automated suites also run in CI on macOS and
-Windows. Unchecked native items remain pending and are not implied by a successful
-console or CI run. The public package remains 0.4.0.
+Each result describes what was tested. Automated checks also run on macOS
+and Windows. Unchecked native items remain pending and are not implied by a successful
+console or CI run. The public package is 0.5.0 Beta.
 
 ## 0.5.0 Beta package checks — 2026-12-14
 
@@ -181,7 +180,7 @@ limit. All 150 disconnected roads produced distinct valid surfaces, with at
 most 69 input coordinates in an individual topology operation.
 
 The small [live probe](RELIABILITY_WORKFLOWS.md#osm-retry-and-category-checks--2026-12-11)
-ended with an error page from the service. The [controlled checks](RELIABILITY_WORKFLOWS.md#osm-request-and-geometry-processing-development)
+ended with an error page from the service. The [controlled checks](RELIABILITY_WORKFLOWS.md#osm-requests-and-geometry-processing)
 establish behavior on known inputs. Dense live studies and normal Grasshopper
 solutions still need the checks below.
 

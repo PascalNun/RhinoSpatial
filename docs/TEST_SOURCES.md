@@ -12,9 +12,7 @@ user-facing source instructions, see the
 The **Current Use** column describes what the source is supposed to validate in RhinoSpatial: parser coverage, provider quirks, CRS behavior, terrain/raster alignment, local-file handling, or manual visual context. If a source is on the watch list, it is intentionally not a recommended example yet.
 
 For a general workflow, start with [Working with project data](WORKING_WITH_PROJECT_DATA.md).
-The dated checks below are maintainer evidence. Development features are
-separate from the public 0.4.0 package. Automated checks run on macOS and Windows; native Rhino and installed-package checks remain
-separate.
+The dated checks record the scope of each test. See the [package results](../examples/VALIDATION.md#050-beta-package-checks--2026-12-14) for checks in Rhino.
 
 ## Browse the catalogue
 
@@ -106,7 +104,7 @@ follow the catalogue. For current build and test commands, use
 | --- | --- | --- | --- | --- |
 | `terrain-global-skadi-fallback` | Global land areas | Built-in Skadi fallback | none | Built-in terrain fallback. Must stay fast and fail clearly for oversized contexts. |
 | `wcs-germany-dgm200` | Germany | BKG DGM200 WCS | `https://sgx.geodatenzentrum.de/wcs_dgm200_inspire?SERVICE=WCS&REQUEST=GetCapabilities` | Capabilities parsed successfully. Official coarse Germany terrain baseline. |
-| `terrain-hessen-dgm1` | Germany / Hessen | Hessen DGM1 WCS | `https://inspire-hessen.de/raster/dgm1/ows?REQUEST=GetCapabilities&SERVICE=WCS&VERSION=2.1.0` | Existing high-resolution Hessen terrain baseline. |
+| `terrain-hessen-dgm1` | Germany / Hessen | Hessen DGM1 WCS | `https://inspire-hessen.de/raster/dgm1/ows?REQUEST=GetCapabilities&SERVICE=WCS&VERSION=2.1.0` | Use coverage `he_dgm1` with the WCS service address. RhinoSpatial recognizes the native EPSG:25832 identifier returned by the service. |
 | `terrain-nrw-dgm` | Germany / NRW | NRW DGM WCS | `https://www.wcs.nrw.de/geobasis/wcs_nw_dgm?REQUEST=GetCapabilities&SERVICE=WCS` | Bounded `nw_dgm` request read a 100 x 100 raster with 10,000 valid elevations. DescribeCoverage native bounds now provide Spatial Context preloading when capabilities omit WGS84 bounds. |
 | `terrain-netherlands-ahn` | Netherlands | PDOK AHN WCS | `https://service.pdok.nl/rws/ahn/wcs/v1_0?service=WCS&request=GetCapabilities` | Bounded `dtm_05m` request read a 200 x 200 raster with 40,000 valid elevations. EPSG:28992 bounds and data now transform explicitly for Spatial Context alignment. |
 | `terrain-usgs-3dep` | United States | USGS 3DEP Elevation WCS | `https://elevation.nationalmap.gov/arcgis/services/3DEPElevation/ImageServer/WCSServer?SERVICE=WCS&REQUEST=GetCapabilities` | Bounded `DEP3Elevation` request read a 100 x 100 raster with 10,000 valid elevations. Validates ArcGIS WCS 2.0.1 multipart GeoTIFF extraction. |
@@ -117,7 +115,7 @@ follow the catalogue. For current build and test commands, use
 
 | ID | Region | Source | URL | Current Use |
 | --- | --- | --- | --- | --- |
-| `lod2-nrw-ogc-api` | Germany / NRW | Official building OGC API | `https://ogc-api.nrw.de/3dg/v1` | Development: area-filtered API loading verified in Core and native Rhino on 2026-12-11, including page reuse and saved-definition reopening. No account/key required. See the [API example](../examples/COMPATIBILITY_WORKFLOWS.md#load-buildings-from-an-api). |
+| `lod2-nrw-ogc-api` | Germany / NRW | Official building OGC API | `https://ogc-api.nrw.de/3dg/v1` | 0.5.0 Beta: area-filtered API loading verified in Core and native Rhino on 2026-12-11, including page reuse and saved-definition reopening. No account/key required. See the [API example](../examples/COMPATIBILITY_WORKFLOWS.md#load-buildings-from-an-api). |
 | `lod2-nrw-citygml-directory` | Germany / NRW | Official individual CityGML tiles | `https://www.opengeodata.nrw.de/produkte/geobasis/3dg/lod2_gml/lod2_gml/` | Manual downloaded GML/ZIP import reported working. Directory declares EPSG:25832; automatic tile selection from the directory is not implemented. |
 | `lod2-berlin-atom` | Germany / Berlin | Official LoD2 ATOM download service | `https://gdi.berlin.de/data/a_lod2/atom/` | Live single- and two-tile discovery, ZIP download, persistent cache reuse and bounded CityGML parsing verified. Declared 1 km EPSG:25833 grid and AdV compound CRS. Visual Rhino validation pending; see the integration notes above. |
 | `lod2-hessen-buildings` | Germany / Hessen | Hessen LoD2 WFS | `https://www.geoportal.hessen.de/mapbender/php/wfs.php?FEATURETYPE_ID=5589&INSPIRE=1&REQUEST=GetCapabilities&SERVICE=WFS&VERSION=2.0.0` | Existing LoD2 WFS baseline. Good for terrain/building alignment. |
@@ -179,17 +177,17 @@ core features or release blockers.
 - **Local DEM / terrain files**
   `Load Terrain` now accepts local `.tif/.tiff` GeoTIFF DEM paths, `.asc` Esri ASCII Grid files, and regular `.xyz` / `.csv` point grids with x,y,z columns. Text-grid CRS is taken from the `Coverage` input when it looks like an EPSG code, otherwise from the current Spatial Context SRS.
 - **CityJSON**
-  The public package supports local CityJSON building import through `Load LoD2 Buildings`. Development adds detail selection, sequences and geometry templates. Continue adding varied real sources alongside the synthetic regression files.
+  Use `Load LoD2 Buildings` to test detail selection, sequences and geometry templates with local CityJSON files.
 - **GeoPackage**
-  Development supports local read-only standard feature tables, catalog metadata, RTree/bounded queries and standard WKB with hole curves. Raster tables, curved/extended geometry and editing remain outside scope. See the remote raster/GeoPackage guide and fixtures.
+  Test local feature tables in read-only mode. Check layer names, spatial filtering and interior rings. Raster tables, curved/extended geometry and editing remain outside scope. See the remote raster/GeoPackage guide and fixtures.
 - **Shapefile**
   Local Shapefile is now supported as a vector source through `Load WFS`, using the existing shared Spatial Context and geometry tree output. It is not treated as LoD2 building import; many municipal Shapefiles are 2D footprints or thematic vector layers rather than true LoD2 geometry.
 - **Local GeoJSON**
   Local `.geojson` and GeoJSON `.json` files are now supported as vector sources through `Load WFS`. This is intentionally simple: FeatureCollection geometry is treated like WFS/OGC vector geometry, defaulting to EPSG:4326 unless the file advertises an older named CRS.
 - **OGC API Features**
-  The public package supports GeoJSON item/collection URLs through the vector loader. Development adds landing-page discovery and bounded paging. The client uses the shared area and transforms returned features into the context.
+  Connect an API landing page, a collection URL or a GeoJSON items URL to `Load WFS`. Check that features spanning multiple pages load. The client uses the shared area and transforms returned features into the context.
 - **Cloud Optimized GeoTIFF**
-  Development uses bounded HTTP ranges and selected classic-TIFF image/DEM windows. Stable representations, byte/time/allocation limits, usable overviews, masks, NoData and header-only references are tested; BigTIFF and unsupported layouts remain explicit limitations.
+  The reader requests byte ranges for the selected area of a classic TIFF image or elevation grid. Stable representations, byte/time/allocation limits, usable overviews, masks, NoData and header-only references are tested; BigTIFF and unsupported layouts remain explicit limitations.
 
 ## Probe commands
 
@@ -236,7 +234,7 @@ Dates identify when each source or runtime was checked. Native Rhino checks are 
 
 The [technical reference](technical/SOURCE_COMPATIBILITY.md) describes source behavior; [example workflows](../examples/COMPATIBILITY_WORKFLOWS.md) save copyable
 URLs, context bounds, layer choices and reproduction commands. The source manifest
-includes verification dates and distinguishes development-only behavior.
+records verification dates and version availability.
 
 `dotnet run --project RhinoSpatial.Sandbox.csproj -c Release -- source-compatibility-check`
 exercises deterministic HTTP fixtures for pagination, caps, totals, duplicate and
@@ -314,7 +312,7 @@ and inconsistent CRS identifier handling. A tiny BigTIFF also proved basic
 support in the pinned decoder. Inputs are saved separately under
 [research fixtures](../examples/fixtures/research/README.md), including one
 intentionally truncated file. They are diagnostic cases, separate from working
-site-data recommendations. These defects are fixed in development; see [reader integrity](technical/READER_INTEGRITY.md).
+site-data recommendations. These defects are fixed in 0.5.0; see [reader integrity](technical/READER_INTEGRITY.md).
 
 Run the 52 offline regressions from the repository root:
 
@@ -360,10 +358,10 @@ rejection, textured baking in feet and synthetic Google preview conversion.
 
 ### Building API and OSM loading checks — 2026-12-11
 
-The NRW root now loads buildings directly in development; the [copyable workflow](../examples/COMPATIBILITY_WORKFLOWS.md#load-buildings-from-an-api)
+The NRW root now loads buildings directly in 0.5.0; the [copyable workflow](../examples/COMPATIBILITY_WORKFLOWS.md#load-buildings-from-an-api)
 records area, collection and results. The generic reader follows advertised 3D
 representations. [3DBAG](https://docs.3dbag.nl/en/delivery/webservices/) uses the
-additional wrapped CityJSONFeature adapter in development. Its native bbox,
+additional wrapped CityJSONFeature adapter in 0.5.0. Its native bbox,
 per-page transforms and 0.1 count convention are handled separately from ordinary
 GeoJSON vector data. Downloaded CityJSON remains a separate file-import route.
 
@@ -380,9 +378,8 @@ on this date; those probes do not establish live OSM completeness. See the
 The [provider comparison](technical/BUILDING_DOWNLOAD_PROVIDERS.md) records bounded
 metadata probes and integration priorities for Niedersachsen STAC, 3DBAG,
 Bavaria Metalink, Swiss federal STAC and Finland's processing service. Their URLs
-are saved in the source catalogue with explicit unsupported/candidate labels.
-Niedersachsen STAC selection and the 3DBAG wrapper adapter are implemented in
-development. Full-tile CityGML reading, bounded wrapped API loading and reuse were
+are saved in the source catalogue with their support status.
+Niedersachsen STAC selection and the 3DBAG wrapper adapter are available in 0.5.0 Beta. Full-tile CityGML reading, bounded wrapped API loading and reuse were
 verified. The [worked examples](../examples/COMPATIBILITY_WORKFLOWS.md#spatial-building-downloads)
 record exact inputs, Core counts and the component validation scope.
 
@@ -395,4 +392,4 @@ validated file reuse, byte budgets and retry after a required-file failure.
 `cityjson-feature-api-check` adds 13 checks for native requests, per-page decoding,
 projected placement with unchanged Z, malformed/incomplete data, cache reuse and
 the 3DBAG count/empty-page profile. Both run in macOS and Windows CI, alongside
-the fourteen existing suites. The public package remains 0.4.0.
+the fourteen existing suites.

@@ -53,7 +53,7 @@ RhinoSpatial improves its established source categories through real project use
 
 ## 0.4.0 — 2026-11-01
 
-Version 0.4.0 is the recommended public release and is published as GitHub Latest. Component names, GUIDs and normal input/output connections are retained. Provider-specific compatibility continues to evolve.
+Component names, GUIDs and normal input/output connections are retained. Provider-specific compatibility continues to evolve.
 
 ### Automatic LoD2 ATOM downloads
 

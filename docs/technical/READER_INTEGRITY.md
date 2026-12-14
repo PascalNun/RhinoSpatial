@@ -1,7 +1,7 @@
 # Reader integrity and coordinate handling
 
-Development readers check terrain completeness, preserve polygon boundaries and
-use one coordinate-identifier parser. The public package remains 0.4.0. The
+The readers check terrain completeness, preserve polygon boundaries and
+use one coordinate-identifier parser. The
 [validation findings](READER_VALIDATION.md) document the original reproductions.
 
 ## Terrain completeness

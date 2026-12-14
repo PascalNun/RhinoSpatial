@@ -1,19 +1,19 @@
 # Service reliability and raster limits
 
-Development service loaders support cancellation, bounded transfers and validated
+The service loaders support cancellation, bounded transfers and validated
 cache publication. Local terrain windowing and remote BigTIFF remain planned
-extensions. The public package remains 0.4.0. Exact current limits and measured
+extensions. Exact current limits and measured
 results are in the [service guide](../../examples/RELIABILITY_WORKFLOWS.md).
 
 ## Support status
 
 | Area | Status | Behavior or required evidence |
 | --- | --- | --- |
-| WMS/WCS/OSM service loading | Implemented in development | Cancellable requests, response limits, completed caches and validated file reuse; OSM also coordinates matching transfers and complete relation boundaries |
-| OSM road and water processing | Implemented in development | Spatial groups, bounded topology operations, preserved holes and measurements; representative dense-area and native checks remain necessary |
+| WMS/WCS/OSM service loading | Available in 0.5.0 | Cancellable requests, response limits, completed caches and validated file reuse; OSM also coordinates matching transfers and complete relation boundaries |
+| OSM road and water processing | Available in 0.5.0 | Spatial groups, bounded topology operations, preserved holes and measurements; representative dense-area and native checks remain necessary |
 | Local terrain windows | Planned | Read selected TIFF samples without allocating a full elevation grid |
 | Remote BigTIFF | Planned | Bounded 64-bit metadata and offset handling, verified with remote image/elevation fixtures |
-| Native units and complete studies | Scale and selection corrected in development | macOS physical-unit and session regressions pass; Windows and full-study checks remain pending |
+| Native units and complete studies | Scale and selection corrected in 0.5.0 | macOS physical-unit and session regressions pass; Windows and full-study checks remain pending |
 
 ## Check units and the actual Rhino workflow
 
@@ -70,7 +70,7 @@ Rhino checks.
 
 ## OSM loading and recovery
 
-These changes are implemented in development and retain the existing component
+These changes are included in 0.5.0 and retain the existing component
 connections, shared placement and curated categories. They reduce repeated work
 and put explicit limits around expensive stages. They do not establish a general
 speedup for public Overpass or dense Rhino studies.
@@ -193,7 +193,7 @@ cache and waiting stages.
 | Dense areas | Record cold/repeated bytes, requests, relation reuse, source features, parsing, conversion and topology work; stop cleanly on budgets |
 | Native Rhino | Check normal Grasshopper solutions, changing terrain/units, partial-result warnings, cancellation and saved definitions on both platforms |
 
-The [reproduction guide](../../examples/RELIABILITY_WORKFLOWS.md#osm-request-and-geometry-processing-development)
+The [reproduction guide](../../examples/RELIABILITY_WORKFLOWS.md#osm-requests-and-geometry-processing)
 separates deterministic checks from earlier native results and remaining live
 acceptance. Timing should be recorded rather than used as a fragile pass/fail
 threshold. Public Overpass availability remains external to these changes.
