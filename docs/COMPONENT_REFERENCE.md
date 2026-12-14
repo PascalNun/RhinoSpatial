@@ -485,10 +485,14 @@ CityJSONSeq records are streamed with independent vertex indices and shared head
 
 WFS mode requests a small buffered area to reduce provider BBOX edge misses, then keeps buildings that intersect the actual Spatial Context.
 
-Local folder and ZIP workflows inspect file-level and building-level bounds where available. Files or buildings outside the selected context can be skipped before expensive Rhino geometry conversion. Very large single files may still take longer because they must first be inspected locally.
+For large files, start with a small study area. RhinoSpatial can skip files
+whose published extent lies outside the selection. It still needs to read
+each intersecting tile, even if you only need one building.
 
-**Development builds** use the horizontal bounds of each building part to
-select it. A roof or wall can extend past the study rectangle. When the source
+Development builds read CityGML files and ZIP entries one building at a time.
+The loader keeps the original branch order when processing several buildings
+together. It selects each part by its horizontal bounds, so a roof or wall
+can extend past the study rectangle. When the source
 only supplies a group of surfaces, they stay together. This can include geometry
 outside the rectangle, especially for irregular footprints.
 

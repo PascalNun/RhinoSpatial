@@ -14,7 +14,7 @@ namespace RhinoSpatial.Core
     {
         public static bool IsCityGmlDocument(Stream stream)
         {
-            using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+            using var reader = XmlReader.Create(stream, ReaderSettings());
             reader.MoveToContent();
             return reader.LocalName == "CityModel" && reader.NamespaceURI.StartsWith("http://www.opengis.net/citygml", StringComparison.Ordinal);
         }
@@ -30,181 +30,168 @@ namespace RhinoSpatial.Core
         public static List<Lod2Building> ReadBuildings(string gmlText, string sourceLayerName, BoundingBox2D? filterBounds, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            var document = XDocument.Parse(gmlText);
-            var root = document.Root;
-
-            if (root is null)
-            {
-                throw new InvalidOperationException("The XML response is empty.");
-            }
-
-            if (IsExceptionReport(root))
-            {
-                throw new InvalidOperationException(ReadExceptionMessage(root));
-            }
-
-            var buildings = new List<Lod2Building>();
-
-            var features = string.Equals(root.Name.LocalName, "FeatureCollection", StringComparison.OrdinalIgnoreCase)
-                ? root.Elements().Where(IsFeatureMemberElement).Select(m => m.Elements().FirstOrDefault()).OfType<XElement>()
-                : EnumerateCityGmlBuildingElements(root);
-
-            foreach (var featureElement in features)
-            {
-                token.ThrowIfCancellationRequested();
-                if (!FeatureElementIntersectsBounds(featureElement, filterBounds))
-                {
-                    continue;
-                }
-
-                var building = ReadBuilding(featureElement, sourceLayerName, filterBounds);
-                if (building.Surfaces.Count == 0)
-                {
-                    continue;
-                }
-
-                buildings.Add(building);
-            }
-
-            return buildings;
+            using var input = new StringReader(gmlText);
+            using var reader = XmlReader.Create(input, ReaderSettings());
+            return ReadBuildings(reader, sourceLayerName, filterBounds, token);
         }
 
-        private static bool FeatureElementIntersectsBounds(XElement featureElement, BoundingBox2D? filterBounds)
+        public static List<Lod2Building> ReadBuildings(Stream stream, string sourceLayerName, BoundingBox2D? filterBounds, CancellationToken token = default)
         {
-            if (filterBounds is null)
-            {
-                return true;
-            }
+            token.ThrowIfCancellationRequested();
+            using var reader = XmlReader.Create(stream, ReaderSettings());
+            return ReadBuildings(reader, sourceLayerName, filterBounds, token);
+        }
 
-            var featureBounds = ReadElementBoundingBox(featureElement);
-            return featureBounds is null || DoBoundingBoxesIntersect(featureBounds, filterBounds);
+        private static XmlReaderSettings ReaderSettings() => new()
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            IgnoreWhitespace = true
+        };
+
+        internal static List<Lod2Building> ReadBuildings(XmlReader reader, string layer, BoundingBox2D? bounds, CancellationToken token)
+        {
+            reader.MoveToContent();
+            if (IsExceptionReport(reader.LocalName))
+                throw new InvalidOperationException(ReadExceptionMessage((XElement)XNode.ReadFrom(reader)));
+
+            var buildings = new List<Lod2Building>();
+            bool collection = reader.LocalName.Equals("FeatureCollection", StringComparison.OrdinalIgnoreCase);
+            bool foundBuilding = false;
+            var ancestors = new Stack<(int Depth, string Srs, string Dimension)>();
+            while (!reader.EOF)
+            {
+                token.ThrowIfCancellationRequested();
+                if (reader.NodeType != XmlNodeType.Element)
+                {
+                    reader.Read();
+                    continue;
+                }
+
+                while (ancestors.Count > 0 && ancestors.Peek().Depth >= reader.Depth) ancestors.Pop();
+                var inherited = ancestors.Count == 0 ? (Depth: -1, Srs: "", Dimension: "") : ancestors.Peek();
+                bool member = collection && reader.Depth == 1 && IsFeatureMemberElement(reader.LocalName);
+                bool building = !collection && reader.LocalName.Equals("Building", StringComparison.OrdinalIgnoreCase);
+                bool part = !collection && reader.LocalName.Equals("BuildingPart", StringComparison.OrdinalIgnoreCase);
+                if (!member && !building && !part)
+                {
+                    var srs = ReadAttribute(reader, "srsName");
+                    var dimension = ReadAttribute(reader, "srsDimension");
+                    if (srs.Length > 0 || dimension.Length > 0)
+                        ancestors.Push((reader.Depth, srs.Length > 0 ? srs : inherited.Srs,
+                            dimension.Length > 0 ? dimension : inherited.Dimension));
+                    reader.Read();
+                    continue;
+                }
+
+                // Keep all siblings within a building together for forward links and shared walls.
+                // ReadFrom already advances to the next node, including an adjacent sibling.
+                var element = (XElement)XNode.ReadFrom(reader);
+                // Keep inherited coordinate attributes in scope without retaining earlier siblings.
+                if (inherited.Srs.Length > 0 || inherited.Dimension.Length > 0)
+                {
+                    var parent = new XElement("context", new XAttribute("srsName", inherited.Srs),
+                        new XAttribute("srsDimension", inherited.Dimension));
+                    parent.Add(element);
+                }
+                if (member)
+                {
+                    if (element.Elements().FirstOrDefault() is { } feature) Add(feature);
+                }
+                else if (building)
+                {
+                    // Standalone parts are the fallback only for documents without Buildings.
+                    if (!foundBuilding) buildings.Clear();
+                    foundBuilding = true;
+                    Add(element);
+                }
+                else if (!foundBuilding) Add(element);
+            }
+            token.ThrowIfCancellationRequested();
+            return buildings;
+
+            void Add(XElement feature)
+            {
+                token.ThrowIfCancellationRequested();
+                if (bounds is not null && !FeatureElementIntersectsBounds(feature, bounds)) return;
+                var building = ReadBuilding(feature, layer, bounds);
+                if (building.Surfaces.Count > 0) buildings.Add(building);
+            }
         }
 
         public static string ReadSourceSrsName(string gmlText)
         {
-            var document = XDocument.Parse(gmlText);
-            var root = document.Root;
-
-            if (root is null)
-            {
-                return string.Empty;
-            }
-
-            return root
-                .DescendantsAndSelf()
-                .Select(element => element
-                    .Attributes()
-                    .FirstOrDefault(attribute => string.Equals(attribute.Name.LocalName, "srsName", StringComparison.OrdinalIgnoreCase))
-                    ?.Value
-                    ?.Trim() ?? string.Empty)
-                .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? string.Empty;
+            using var text = new StringReader(gmlText);
+            using var reader = XmlReader.Create(text, ReaderSettings());
+            return ReadSourceSrsName(reader, CancellationToken.None);
         }
 
-        public static CityGmlSourceMetadata ReadSourceMetadata(Stream stream)
+        internal static string ReadSourceSrsName(XmlReader reader, CancellationToken token)
         {
-            var settings = new XmlReaderSettings
+            do
             {
-                DtdProcessing = DtdProcessing.Prohibit,
-                IgnoreComments = true,
-                IgnoreWhitespace = true
-            };
+                token.ThrowIfCancellationRequested();
+                if (reader.NodeType == XmlNodeType.Element && ReadAttribute(reader, "srsName") is { Length: > 0 } srs)
+                    return srs;
+            } while (reader.Read());
+            return string.Empty;
+        }
 
-            using var reader = XmlReader.Create(stream, settings);
-            var srsName = string.Empty;
-            BoundingBox2D? sourceBoundingBox = null;
+        public static CityGmlSourceMetadata ReadSourceMetadata(Stream stream) =>
+            ReadSourceMetadata(stream, CancellationToken.None);
 
-            while (reader.Read())
-            {
-                if (reader.NodeType != XmlNodeType.Element)
-                {
-                    continue;
-                }
-
-                if (string.IsNullOrWhiteSpace(srsName))
-                {
-                    srsName = ReadSrsNameAttribute(reader);
-                }
-
-                if (sourceBoundingBox is null &&
-                    string.Equals(reader.LocalName, "Envelope", StringComparison.OrdinalIgnoreCase))
-                {
-                    var envelopeSrsName = ReadSrsNameAttribute(reader);
-                    if (!string.IsNullOrWhiteSpace(envelopeSrsName))
-                    {
-                        srsName = envelopeSrsName;
-                    }
-
-                    if (TryReadEnvelopeFromReader(reader, string.IsNullOrWhiteSpace(envelopeSrsName) ? srsName : envelopeSrsName, out var bounds))
-                    {
-                        sourceBoundingBox = bounds;
-                    }
-                }
-
-                if (!string.IsNullOrWhiteSpace(srsName) && sourceBoundingBox is not null)
-                {
-                    break;
-                }
-            }
-
-            return new CityGmlSourceMetadata(srsName, sourceBoundingBox);
+        public static CityGmlSourceMetadata ReadSourceMetadata(Stream stream, CancellationToken token)
+        {
+            using var reader = XmlReader.Create(stream, ReaderSettings());
+            return ReadMetadata(reader, token);
         }
 
         public static BoundingBox2D? ReadSourceBoundingBox(string gmlText)
         {
-            var document = XDocument.Parse(gmlText);
-            var root = document.Root;
-
-            if (root is null)
-            {
-                return null;
-            }
-
-            var envelopeElement = root
-                .DescendantsAndSelf()
-                .FirstOrDefault(element => string.Equals(element.Name.LocalName, "Envelope", StringComparison.OrdinalIgnoreCase));
-
-            if (envelopeElement is null)
-            {
-                return null;
-            }
-
-            var srsName = FindSrsName(envelopeElement);
-            var lowerCorner = envelopeElement
-                .Elements()
-                .FirstOrDefault(element => string.Equals(element.Name.LocalName, "lowerCorner", StringComparison.OrdinalIgnoreCase));
-            var upperCorner = envelopeElement
-                .Elements()
-                .FirstOrDefault(element => string.Equals(element.Name.LocalName, "upperCorner", StringComparison.OrdinalIgnoreCase));
-
-            if (lowerCorner is null || upperCorner is null ||
-                !TryReadEnvelopeCorner(lowerCorner.Value, srsName, out var lower) ||
-                !TryReadEnvelopeCorner(upperCorner.Value, srsName, out var upper))
-            {
-                return null;
-            }
-
-            return new BoundingBox2D(
-                Math.Min(lower.X, upper.X),
-                Math.Min(lower.Y, upper.Y),
-                Math.Max(lower.X, upper.X),
-                Math.Max(lower.Y, upper.Y));
+            using var text = new StringReader(gmlText);
+            using var reader = XmlReader.Create(text, ReaderSettings());
+            return ReadMetadata(reader, CancellationToken.None).BoundingBox;
         }
 
-        private static string ReadSrsNameAttribute(XmlReader reader)
+        private static CityGmlSourceMetadata ReadMetadata(XmlReader reader, CancellationToken token)
         {
-            for (var attributeIndex = 0; attributeIndex < reader.AttributeCount; attributeIndex++)
+            string srs = "";
+            bool boundedBy = false;
+            while (reader.Read())
             {
-                reader.MoveToAttribute(attributeIndex);
-                if (string.Equals(reader.LocalName, "srsName", StringComparison.OrdinalIgnoreCase))
+                token.ThrowIfCancellationRequested();
+                if (reader.NodeType != XmlNodeType.Element) continue;
+                if (srs.Length == 0) srs = ReadAttribute(reader, "srsName");
+                // An envelope on a member or nested part cannot exclude the entire file.
+                if (reader.Depth == 1)
+                    boundedBy = reader.LocalName.Equals("boundedBy", StringComparison.OrdinalIgnoreCase);
+                if (reader.LocalName.Equals("Envelope", StringComparison.OrdinalIgnoreCase) &&
+                    (reader.Depth <= 1 || reader.Depth == 2 && boundedBy))
                 {
-                    var value = reader.Value?.Trim() ?? string.Empty;
-                    reader.MoveToElement();
-                    return value;
+                    var declared = ReadAttribute(reader, "srsName");
+                    if (declared.Length > 0) srs = declared;
+                    if (TryReadEnvelopeFromReader(reader, srs, out var bounds))
+                    {
+                        if (srs.Length == 0) srs = ReadSourceSrsName(reader, token);
+                        return new(srs, bounds);
+                    }
                 }
             }
+            return new(srs, null);
+        }
 
+        private static string ReadAttribute(XmlReader reader, string name)
+        {
+            if (!reader.HasAttributes) return "";
+            while (reader.MoveToNextAttribute())
+            {
+                if (!reader.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase)) continue;
+                var value = reader.Value.Trim();
+                reader.MoveToElement();
+                return value;
+            }
             reader.MoveToElement();
-            return string.Empty;
+            return "";
         }
 
         private static bool TryReadEnvelopeFromReader(XmlReader reader, string srsName, out BoundingBox2D bounds)
@@ -240,89 +227,48 @@ namespace RhinoSpatial.Core
             return true;
         }
 
-        private static BoundingBox2D? ReadElementBoundingBox(XElement element)
+        private static bool FeatureElementIntersectsBounds(XElement element, BoundingBox2D bounds)
         {
-            // The first nested part's envelope may exclude the rest of the building.
-            var envelopeElement = element.Elements().Where(e => e.Name.LocalName == "boundedBy")
-                .SelectMany(e => e.Elements()).FirstOrDefault(e => e.Name.LocalName == "Envelope");
-
-            if (envelopeElement is not null)
+            // Only reject a feature when every coordinate is known to lie on the
+            // same side of the selection. Ambiguous rings use the full part reader.
+            bool left = true, right = true, below = true, above = true, any = false;
+            foreach (var list in element.Descendants())
             {
-                var srsName = FindSrsName(envelopeElement);
-                var lowerCorner = envelopeElement
-                    .Elements()
-                    .FirstOrDefault(candidate => string.Equals(candidate.Name.LocalName, "lowerCorner", StringComparison.OrdinalIgnoreCase));
-                var upperCorner = envelopeElement
-                    .Elements()
-                    .FirstOrDefault(candidate => string.Equals(candidate.Name.LocalName, "upperCorner", StringComparison.OrdinalIgnoreCase));
-
-                if (lowerCorner is not null &&
-                    upperCorner is not null &&
-                    TryReadEnvelopeCorner(lowerCorner.Value, srsName, out var lower) &&
-                    TryReadEnvelopeCorner(upperCorner.Value, srsName, out var upper))
+                if (list.Name.LocalName.Equals("pos", StringComparison.OrdinalIgnoreCase)) return true;
+                if (!list.Name.LocalName.Equals("posList", StringComparison.OrdinalIgnoreCase)) continue;
+                if (list.Attribute("srsDimension")?.Value != "3" || list.Parent is not { } ring) return true;
+                var srs = FindSrsName(ring);
+                var text = list.Value.AsSpan().Trim();
+                while (!text.IsEmpty)
                 {
-                    return new BoundingBox2D(
-                        Math.Min(lower.X, upper.X),
-                        Math.Min(lower.Y, upper.Y),
-                        Math.Max(lower.X, upper.X),
-                        Math.Max(lower.Y, upper.Y));
+                    if (!ReadTriple(ref text, srs, out var x, out var y, out _)) return true;
+                    any = true;
+                    left &= x < bounds.MinX;
+                    right &= x > bounds.MaxX;
+                    below &= y < bounds.MinY;
+                    above &= y > bounds.MaxY;
+                    if (!(left || right || below || above)) return true;
                 }
             }
-
-            BoundingBox2D? bounds = null;
-
-            foreach (var posListElement in element
-                         .Descendants()
-                         .Where(candidate => string.Equals(candidate.Name.LocalName, "posList", StringComparison.OrdinalIgnoreCase)))
-            {
-                var srsName = FindSrsName(posListElement);
-                var rawValues = posListElement.Value.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                var dimension = GetCoordinateDimension(posListElement, srsName, rawValues);
-                bounds = AccumulateCoordinateBounds(bounds, rawValues, dimension, srsName);
-            }
-
-            foreach (var posElement in element
-                         .Descendants()
-                         .Where(candidate => string.Equals(candidate.Name.LocalName, "pos", StringComparison.OrdinalIgnoreCase)))
-            {
-                var srsName = FindSrsName(posElement);
-                var rawValues = posElement.Value.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                bounds = AccumulateCoordinateBounds(bounds, rawValues, rawValues.Length >= 3 ? 3 : 2, srsName);
-            }
-
-            return bounds;
+            return !any;
         }
 
-        private static BoundingBox2D? AccumulateCoordinateBounds(BoundingBox2D? bounds, IReadOnlyList<string> rawValues, int dimension, string srsName)
+        private static bool ReadTriple(ref ReadOnlySpan<char> text, string srs, out double x, out double y, out double z)
         {
-            for (int valueIndex = 0; valueIndex + 1 < rawValues.Count; valueIndex += dimension)
-            {
-                if (!double.TryParse(rawValues[valueIndex], NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var firstValue) ||
-                    !double.TryParse(rawValues[valueIndex + 1], NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var secondValue))
-                {
-                    continue;
-                }
-
-                var point = CreateCoordinate(firstValue, secondValue, 0.0, srsName);
-                bounds = bounds is null
-                    ? new BoundingBox2D(point.X, point.Y, point.X, point.Y)
-                    : new BoundingBox2D(
-                        Math.Min(bounds.MinX, point.X),
-                        Math.Min(bounds.MinY, point.Y),
-                        Math.Max(bounds.MaxX, point.X),
-                        Math.Max(bounds.MaxY, point.Y));
-            }
-
-            return bounds;
+            y = z = 0;
+            if (!ReadNumber(ref text, out x) || !ReadNumber(ref text, out y) || !ReadNumber(ref text, out z)) return false;
+            if (ShouldSwapAxisOrder(x, y, srs)) (x, y) = (y, x);
+            return true;
         }
 
-        private static bool DoBoundingBoxesIntersect(BoundingBox2D left, BoundingBox2D? right)
+        private static bool ReadNumber(ref ReadOnlySpan<char> text, out double number)
         {
-            return right is null ||
-                   left.MinX <= right.MaxX &&
-                   left.MaxX >= right.MinX &&
-                   left.MinY <= right.MaxY &&
-                   left.MaxY >= right.MinY;
+            int end = text.IndexOfAny(" \t\n\r");
+            if (end < 0) end = text.Length;
+            bool valid = double.TryParse(text[..end], NumberStyles.Float, CultureInfo.InvariantCulture, out number)
+                && double.IsFinite(number);
+            text = text[end..].TrimStart();
+            return valid;
         }
 
         private static bool TryReadEnvelopeCorner(string text, string srsName, out Coordinate3D corner)
@@ -349,25 +295,6 @@ namespace RhinoSpatial.Core
 
             corner = CreateCoordinate(firstValue, secondValue, thirdValue, srsName);
             return true;
-        }
-
-        private static IEnumerable<XElement> EnumerateCityGmlBuildingElements(XElement root)
-        {
-            var buildingElements = root
-                .DescendantsAndSelf()
-                .Where(element => string.Equals(element.Name.LocalName, "Building", StringComparison.OrdinalIgnoreCase))
-                .Where(element => !element.Ancestors().Any(ancestor => string.Equals(ancestor.Name.LocalName, "Building", StringComparison.OrdinalIgnoreCase)))
-                .ToList();
-
-            if (buildingElements.Count > 0)
-            {
-                return buildingElements;
-            }
-
-            return root
-                .DescendantsAndSelf()
-                .Where(element => string.Equals(element.Name.LocalName, "BuildingPart", StringComparison.OrdinalIgnoreCase))
-                .Where(element => !element.Ancestors().Any(ancestor => string.Equals(ancestor.Name.LocalName, "BuildingPart", StringComparison.OrdinalIgnoreCase)));
         }
 
         private static Lod2Building ReadBuilding(XElement featureElement, string sourceLayerName, BoundingBox2D? bounds)
@@ -537,6 +464,18 @@ namespace RhinoSpatial.Core
 
         private static List<Coordinate3D> ReadRingFromPosList(XElement posListElement, string srsName)
         {
+            if (posListElement.Attribute("srsDimension")?.Value == "3")
+            {
+                var text = posListElement.Value.AsSpan().Trim();
+                var points = new List<Coordinate3D>();
+                while (!text.IsEmpty)
+                {
+                    if (!ReadTriple(ref text, srsName, out var x, out var y, out var z)) return new();
+                    points.Add(new(x, y, z));
+                }
+                return points;
+            }
+
             var rawValues = posListElement.Value.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
             var dimension = GetCoordinateDimension(posListElement, srsName, rawValues);
             return ReadCoordinates(rawValues, dimension, srsName);
@@ -809,10 +748,10 @@ namespace RhinoSpatial.Core
             return string.Empty;
         }
 
-        private static bool IsFeatureMemberElement(XElement element)
+        private static bool IsFeatureMemberElement(string name)
         {
-            return string.Equals(element.Name.LocalName, "member", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(element.Name.LocalName, "featureMember", StringComparison.OrdinalIgnoreCase);
+            return string.Equals(name, "member", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "featureMember", StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool IsSupportedPolygonElement(XElement element)
@@ -832,10 +771,10 @@ namespace RhinoSpatial.Core
                     string.Equals(child.Name.LocalName, "PolygonPatch", StringComparison.OrdinalIgnoreCase));
         }
 
-        private static bool IsExceptionReport(XElement root)
+        private static bool IsExceptionReport(string name)
         {
-            return string.Equals(root.Name.LocalName, "ExceptionReport", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(root.Name.LocalName, "ServiceExceptionReport", StringComparison.OrdinalIgnoreCase);
+            return string.Equals(name, "ExceptionReport", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "ServiceExceptionReport", StringComparison.OrdinalIgnoreCase);
         }
 
         private static string ReadExceptionMessage(XElement root)

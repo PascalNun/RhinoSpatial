@@ -276,8 +276,8 @@ internal static class Lod2AtomChecks
                 using var stream = entry.Open();
                 var metadata = Lod2GmlReader.ReadSourceMetadata(stream);
                 var filter = Lod2AtomFeedReader.TransformBounds(new AtomSpatialExtent(context.ResolvedSrs, context.RequestBoundingBox), metadata.SrsName);
-                using var text = new StreamReader(entry.Open());
-                var buildings = Lod2GmlReader.ReadBuildings(await text.ReadToEndAsync(), entry.FullName, filter);
+                using var input = entry.Open();
+                var buildings = Lod2GmlReader.ReadBuildings(input, entry.FullName, filter);
                 Console.WriteLine($"{entry.FullName}: {metadata}; kept {buildings.Count} buildings / {buildings.Sum(b => b.Surfaces.Count)} surfaces.");
                 foreach (var point in buildings.SelectMany(b => b.Surfaces).SelectMany(surface => surface.OuterPoints).Take(1))
                 {

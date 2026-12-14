@@ -4,6 +4,16 @@ namespace RhinoSpatial.Sandbox;
 
 internal static class Lod2SelectionChecks
 {
+    private sealed class CancelDuringRead(byte[] data, CancellationTokenSource cancellation) : MemoryStream(data)
+    {
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = base.Read(buffer, offset, Math.Min(count, 1024));
+            if (Position >= 4096) cancellation.Cancel();
+            return read;
+        }
+    }
+
     private static void Require(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);
@@ -66,11 +76,82 @@ internal static class Lod2SelectionChecks
             Require(Lod2GmlReader.ReadBuildings(open, "site").Single().Surfaces.Any(f => f.OuterPoints.Count == 0),
                 "Open LinearRing was silently closed.");
         });
+        check("CityGML streams adjacent buildings from a ZIP entry with shared walls in order", () =>
+        {
+            var xml = "<CityModel>" + gml + gml.Replace("pair", "second") + "</CityModel>";
+            using var buffer = new MemoryStream();
+            using (var zip = new System.IO.Compression.ZipArchive(buffer, System.IO.Compression.ZipArchiveMode.Create, true))
+            using (var writer = new StreamWriter(zip.CreateEntry("tile.gml").Open()))
+                writer.Write(xml);
+            buffer.Position = 0;
+            using var archive = new System.IO.Compression.ZipArchive(buffer);
+            using var input = archive.Entries.Single().Open();
+            var buildings = Lod2GmlReader.ReadBuildings(input, "site", shared);
+            Require(input.CanRead && buildings.Select(b => b.Id).SequenceEqual(new[] { "pair", "second" }), "Stream closed or adjacent building lost.");
+            Require(buildings.All(b => b.Surfaces.Count == 4 && b.Surfaces.All(f => f.Part.IsSolid)), "A linked wall was lost.");
+        });
+        check("CityGML inherited dimensions and axes stay inside their original scope", () =>
+        {
+            var wall = Wall("a", 50).Replace(" srsDimension=\"3\"", "");
+            var xml = $"""
+                <CityModel srsDimension="3"><group srsName="EPSG:4326"><Building id="geo">{wall}</Building></group><Building id="xy">{wall}</Building></CityModel>
+                """;
+            var buildings = Lod2GmlReader.ReadBuildings(xml, "site");
+            Require(buildings.Count == 2 && buildings[0].Surfaces[0].OuterPoints[2] == new Coordinate3D(10, 50, 5)
+                && buildings[1].Surfaces[0].OuterPoints[2] == new Coordinate3D(50, 10, 5), "Inherited CRS changed between siblings.");
+        });
+        check("CityGML file selection ignores a nested member envelope", () =>
+        {
+            var xml = $"""
+                <CityModel><cityObjectMember><Building><boundedBy><Envelope srsName="EPSG:25832">
+                <lowerCorner>40 0</lowerCorner><upperCorner>50 10</upperCorner></Envelope></boundedBy>
+                {Wall("a", 45)}</Building></cityObjectMember><cityObjectMember>{gml}</cityObjectMember></CityModel>
+                """;
+            using var input = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(xml));
+            var meta = Lod2GmlReader.ReadSourceMetadata(input);
+            Require(meta.SrsName == "EPSG:25832" && meta.BoundingBox is null && Lod2GmlReader.ReadSourceBoundingBox(xml) is null,
+                "A member envelope was treated as the file extent.");
+            Require(Lod2GmlReader.ReadBuildings(xml, "site", inside).Single().Id == "pair", "Later building omitted.");
+        });
+        check("CityGML standalone parts and WFS members keep their source order", () =>
+        {
+            var parts = $"<BuildingPart id='first'>{Wall("a", 1)}</BuildingPart><BuildingPart id='next'>{Wall("b", 2)}</BuildingPart>";
+            Require(Lod2GmlReader.ReadBuildings($"<CityModel>{parts}</CityModel>", "site").Count == 2, "Standalone part lost.");
+            Require(Lod2GmlReader.ReadBuildings($"<CityModel>{parts}{gml}</CityModel>", "site").Single().Id == "pair", "Fallback parts duplicated.");
+            var collection = $"<FeatureCollection><member>{gml}</member><featureMember>{gml.Replace("pair", "next")}</featureMember></FeatureCollection>";
+            Require(Lod2GmlReader.ReadBuildings(collection, "site").Select(b => b.Id).SequenceEqual(new[] { "pair", "next" }), "Adjacent WFS member lost.");
+        });
+        check("CityGML rejects malformed tails and document types without returning a partial tile", () =>
+        {
+            foreach (var invalid in new[] { $"<CityModel>{gml}<truncated>", $"<!DOCTYPE CityModel><CityModel>{gml}</CityModel>" })
+            {
+                using var input = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(invalid));
+                try { Lod2GmlReader.ReadBuildings(input, "site", inside); }
+                catch (System.Xml.XmlException) { continue; }
+                throw new InvalidOperationException("Invalid document accepted.");
+            }
+        });
         check("Canceled CityGML load stops before parsing", () =>
         {
             try { Lod2GmlReader.ReadBuildings("not XML", "site", null, new CancellationToken(true)); }
             catch (OperationCanceledException) { return; }
             throw new InvalidOperationException("Canceled request parsed a document.");
+        });
+        check("Canceling a streamed tile leaves later buildings unread and allows a full retry", () =>
+        {
+            var xml = "<CityModel>" + string.Concat(Enumerable.Repeat(gml, 40)) + "</CityModel>";
+            using var cancel = new CancellationTokenSource();
+            using var input = new CancelDuringRead(System.Text.Encoding.UTF8.GetBytes(xml), cancel);
+            try
+            {
+                Lod2GmlReader.ReadBuildings(input, "site", shared, cancel.Token);
+                throw new InvalidOperationException("Canceled tile returned a partial result.");
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+            Require(input.Position < input.Length, "The reader consumed the full tile after cancellation.");
+            input.Position = 0;
+            var retry = Lod2GmlReader.ReadBuildings(input, "site", shared);
+            Require(retry.Count == 40 && retry.All(b => b.Surfaces.Count == 4), "Retry lost buildings or shared walls.");
         });
         check("CityGML nested part bounds do not hide later parts", () =>
         {

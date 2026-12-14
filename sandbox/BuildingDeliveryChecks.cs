@@ -175,7 +175,13 @@ internal static class BuildingDeliveryChecks
             var client=new StacBuildingClient();var result=await client.TryDownloadAsync(args[2],layer,ctx,Console.WriteLine)??throw new Exception("Not STAC");int buildings=0,surfaces=0;
             foreach(var file in result.Files)
             {
-                var text=await File.ReadAllTextAsync(file.FilePath);var srs=Lod2GmlReader.ReadSourceSrsName(text);var filter=Lod2AtomFeedReader.TransformBounds(new(ctx.ResolvedSrs,ctx.RequestBoundingBox),srs);var parsed=Lod2GmlReader.ReadBuildings(text,result.Selection.CollectionId,filter);buildings+=parsed.Count;surfaces+=parsed.Sum(v=>v.Surfaces.Count);
+                using var header = File.OpenRead(file.FilePath);
+                var srs = Lod2GmlReader.ReadSourceMetadata(header).SrsName;
+                var filter = Lod2AtomFeedReader.TransformBounds(new(ctx.ResolvedSrs, ctx.RequestBoundingBox), srs);
+                using var input = File.OpenRead(file.FilePath);
+                var parsed = Lod2GmlReader.ReadBuildings(input, result.Selection.CollectionId, filter);
+                buildings += parsed.Count;
+                surfaces += parsed.Sum(v => v.Surfaces.Count);
             }
             var warm=await client.TryDownloadAsync(args[2],layer,ctx);Console.WriteLine(JsonSerializer.Serialize(new{result.Selection.CollectionId,result.Selection.Pages,files=result.Files.Count,cached=warm!.Files.Count(f=>f.UsedCache),buildings,surfaces}));
         }

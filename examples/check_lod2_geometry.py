@@ -1,6 +1,6 @@
 """Run in Rhino 8 after loading Grasshopper and the development plug-in.
 
-Checks building solids and repeated unit conversion without baking geometry.
+Checks solids, unit conversion and branch order without baking geometry.
 """
 import json
 import clr
@@ -53,6 +53,33 @@ def check_solids(plugin, core):
                 if abs(solid.GetVolume() / scale**3 - volume) > 0.0001:
                     raise Exception(name + ' changed volume during unit conversion.')
         print('PASS ' + name)
+
+    # Cross the 16-building batch boundary with a mix of closed and open parts.
+    cases = [(box, 500), (court, 420), (box[:1]+box[2:], None)]
+    objects = {}
+    for i in range(19):
+        faces, volume = cases[i % len(cases)]
+        geometry = {'type': 'Solid', 'lod': '2.2', 'boundaries': [faces]}
+        objects['house-{0:02d}'.format(i)] = {'type': 'Building', 'geometry': [geometry]}
+    model = {'type': 'CityJSON', 'version': '2.0', 'vertices': vertices, 'CityObjects': objects}
+    buildings = read.Invoke(None, Array[Object]([json.dumps(model, sort_keys=True), 'site', None]))
+    args = Array[Object]([buildings, Array[String](['site']), 'EPSG:25832', 'EPSG:25832',
+                          Rhino.Geometry.Point3d.Origin, False, 0.0, None, token])
+    tree = builder.Invoke(None, args)
+    report = args[7]
+    if (tree.PathCount != 19 or report.GetType().GetProperty('ClosedParts').GetValue(report) != 13
+            or report.GetType().GetProperty('OpenParts').GetValue(report) != 6):
+        raise Exception('Part counts changed across batches.')
+    for i, branch in enumerate(tree.Branches):
+        volume = cases[i % len(cases)][1]
+        if list(tree.Paths[i].Indices) != [0, i] or any(not item.Value.IsValid for item in branch):
+            raise Exception('Invalid geometry or path in branch ' + str(i))
+        if volume is None:
+            if branch.Count != 5 or any(item.Value.IsSolid for item in branch):
+                raise Exception('Missing roof changed in branch ' + str(i))
+        elif branch.Count != 1 or not branch[0].Value.IsSolid or abs(branch[0].Value.GetVolume() - volume) > 0.0001:
+            raise Exception('Unexpected solid in branch ' + str(i))
+    print('PASS Ordered building batches')
 
 
 if __name__ == '__main__':

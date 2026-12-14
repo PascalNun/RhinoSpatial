@@ -5,7 +5,6 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using GH_IO.Serialization;
@@ -53,7 +52,7 @@ namespace RhinoSpatial
         private sealed record LocalCityGmlCandidate(
             string DisplayName,
             string SourcePath,
-            Func<string> ReadText,
+            Func<Stream> OpenRead,
             string SourceSrs,
             BoundingBox2D? SourceBoundingBox,
             long SourceByteLength);
@@ -62,7 +61,6 @@ namespace RhinoSpatial
             string DisplayName,
             string SourcePath,
             Func<Stream> OpenRead,
-            Func<string> ReadText,
             long ByteLength);
 
         private sealed class LocalCityGmlTimings
@@ -485,7 +483,7 @@ namespace RhinoSpatial
         {
             var timings = new LocalCityGmlTimings();
             var stopwatch = Stopwatch.StartNew();
-            var candidates = LoadLocalCityGmlCandidates(requestData, requestData.SourceKind, out var scannedFileCount, out var skippedByBoundsCount);
+            var candidates = LoadLocalCityGmlCandidates(requestData, requestData.SourceKind, token, out var scannedFileCount, out var skippedByBoundsCount);
             timings.CandidateScan = stopwatch.Elapsed;
 
             if (candidates.Count == 0)
@@ -541,13 +539,11 @@ namespace RhinoSpatial
                 token.ThrowIfCancellationRequested();
                 try
                 {
-                    var gmlText = candidate.ReadText();
-                    var candidateBuildings = Lod2GmlReader.ReadBuildings(gmlText, candidate.DisplayName, requestBoundingBox, token);
+                    using var stream = candidate.OpenRead();
+                    var candidateBuildings = Lod2GmlReader.ReadBuildings(stream, candidate.DisplayName, requestBoundingBox, token);
                     buildings.AddRange(candidateBuildings);
                     parsedFileCount++;
-                    totalByteCount += candidate.SourceByteLength > 0
-                        ? candidate.SourceByteLength
-                        : Encoding.UTF8.GetByteCount(gmlText);
+                    totalByteCount += candidate.SourceByteLength;
                 }
                 catch when (!token.IsCancellationRequested)
                 {
@@ -988,6 +984,7 @@ namespace RhinoSpatial
         private static List<LocalCityGmlCandidate> LoadLocalCityGmlCandidates(
             RequestData requestData,
             Lod2SourceKind sourceKind,
+            CancellationToken token,
             out int scannedFileCount,
             out int skippedByBoundsCount)
         {
@@ -1009,7 +1006,7 @@ namespace RhinoSpatial
                 CityGmlSourceMetadata sourceMetadata;
                 using (var sourceStream = sourceFile.OpenRead())
                 {
-                    sourceMetadata = Lod2GmlReader.ReadSourceMetadata(sourceStream);
+                    sourceMetadata = Lod2GmlReader.ReadSourceMetadata(sourceStream, token);
                 }
 
                 var sourceSrs = ResolveLocalCityGmlSrs(sourceMetadata.SrsName, requestData.SpatialContext);
@@ -1037,7 +1034,7 @@ namespace RhinoSpatial
                 candidates.Add(new LocalCityGmlCandidate(
                     displayName,
                     sourceFile.SourcePath,
-                    sourceFile.ReadText,
+                    sourceFile.OpenRead,
                     sourceSrs,
                     sourceBoundingBox,
                     sourceFile.ByteLength));
@@ -1056,7 +1053,6 @@ namespace RhinoSpatial
                         Path.GetFileNameWithoutExtension(source),
                         source,
                         () => File.OpenRead(source),
-                        () => File.ReadAllText(source),
                         new FileInfo(source).Length);
                 }
 
@@ -1073,7 +1069,6 @@ namespace RhinoSpatial
                         Path.GetFileNameWithoutExtension(filePath),
                         filePath,
                         () => File.OpenRead(filePath),
-                        () => File.ReadAllText(filePath),
                         new FileInfo(filePath).Length);
                 }
 
@@ -1092,7 +1087,6 @@ namespace RhinoSpatial
                         Path.GetFileNameWithoutExtension(entry.FullName),
                         $"{source}!{entry.FullName}",
                         () => OpenZipEntryReadStream(source, entryName),
-                        () => ReadZipEntryText(source, entryName),
                         entry.Length);
                 }
             }
@@ -1109,13 +1103,6 @@ namespace RhinoSpatial
             }
 
             return new ZipEntryReadStream(archive, entry.Open());
-        }
-
-        private static string ReadZipEntryText(string zipPath, string entryName)
-        {
-            using var stream = OpenZipEntryReadStream(zipPath, entryName);
-            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-            return reader.ReadToEnd();
         }
 
         private sealed class ZipEntryReadStream : Stream
@@ -1211,7 +1198,6 @@ namespace RhinoSpatial
                         Path.GetFileNameWithoutExtension(source),
                         source,
                         () => File.OpenRead(source),
-                        () => File.ReadAllText(source),
                         new FileInfo(source).Length);
                 }
 
@@ -1228,7 +1214,6 @@ namespace RhinoSpatial
                         Path.GetFileNameWithoutExtension(filePath),
                         filePath,
                         () => File.OpenRead(filePath),
-                        () => File.ReadAllText(filePath),
                         new FileInfo(filePath).Length);
                 }
 
@@ -1247,7 +1232,6 @@ namespace RhinoSpatial
                         Path.GetFileNameWithoutExtension(entry.FullName),
                         $"{source}!{entry.FullName}",
                         () => OpenZipEntryReadStream(source, entryName),
-                        () => ReadZipEntryText(source, entryName),
                         entry.Length);
                 }
             }

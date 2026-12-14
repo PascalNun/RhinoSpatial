@@ -237,15 +237,14 @@ public sealed class BuildingApiClient
         }
         else if (text.StartsWith('<'))
         {
-            using var stream = new MemoryStream(Encoding.UTF8.GetBytes(page.Text));
-            using (var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = PageBytes }))
-            {
-                reader.MoveToContent();
-                if (reader.LocalName is not ("CityModel" or "FeatureCollection")) throw new InvalidDataException("Building API XML is not a building collection.");
-                while (reader.Read()) token.ThrowIfCancellationRequested();
-            }
-            declared = Lod2GmlReader.ReadSourceSrsName(page.Text);
-            buildings = Lod2GmlReader.ReadBuildings(page.Text, layer, null, token);
+            var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
+                IgnoreWhitespace = true, MaxCharactersInDocument = PageBytes };
+            using var header = XmlReader.Create(new StringReader(text), settings);
+            header.MoveToContent();
+            if (header.LocalName is not ("CityModel" or "FeatureCollection")) throw new InvalidDataException("Building API XML is not a building collection.");
+            declared = Lod2GmlReader.ReadSourceSrsName(header, token);
+            using var reader = XmlReader.Create(new StringReader(text), settings);
+            buildings = Lod2GmlReader.ReadBuildings(reader, layer, null, token);
         }
         else throw new InvalidDataException("Building API returned neither CityJSON nor CityGML.");
         var srs = SpatialReferenceTransform.NormalizeSrs(string.IsNullOrWhiteSpace(declared) ? page.Crs : declared);

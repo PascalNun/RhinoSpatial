@@ -13,6 +13,54 @@ before using the plugin.
 
 It is intentionally small and practical. The point is to confirm that the core data layers still feel aligned, usable, and trustworthy after changes.
 
+## First load of a building tile — 2026-12-14
+
+For maintainers comparing builds, use the same local copy of the
+[CityGML test tile](../docs/technical/BUILDING_DOWNLOAD_PROVIDERS.md#niedersachsen-one-intersecting-citygml-tile)
+and the same selection in source coordinates. The file used here was
+49,838,412 bytes. The first rectangle selects 13 buildings. The second
+includes all 986 buildings, including parts extending past the tile boundary.
+
+```bash
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release -- lod2file LoD2_32_550_5802_1_ni.gml 550039.613,5802446.166,550108.825,5802558.085
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release -- lod2file LoD2_32_550_5802_1_ni.gml 549000,5801000,552000,5804000
+```
+
+| Stage | Previous build | Development build |
+| --- | ---: | ---: |
+| Read and select 13 buildings, 462 surfaces | 600 ms | 433 ms |
+| Managed allocations for that selection | 413.2 MB | 117.3 MB |
+| Read and select 986 buildings, 32,798 surfaces | 858 ms | 571 ms |
+| Managed allocations for the full selection | 533.4 MB | 168.3 MB |
+| Construct geometry for 986 buildings in Rhino | 6.94 s | 4.59 s |
+
+Reader timings include opening the file, parsing and selecting parts. They
+exclude the metadata scan. Three paired .NET 10 Release runs used the reader
+from `230853f` and the development reader with tiered compilation disabled.
+The table gives medians after warm-up across nine small and three full reads.
+Allocations are cumulative bytes on the parsing thread. Peak memory can differ.
+The ordered records matched by SHA-256 after serialization, including XYZ
+coordinates, openings, part ownership, references and attributes.
+
+The separate Rhino 8.16 comparison on macOS used a metre model and the same
+parsed buildings for both builders. In one full-tile run, all 5,155 Breps
+were valid. Both builders produced 986 branches and 2,589 closed solids.
+Checks compared ordered vertices, loop types, face and edge counts, areas,
+solid volumes, branch paths and diagnostics. Both builds reported 85 open
+parts, 37 faces that failed conversion and two duplicates. No extra faces
+were lost in this comparison.
+
+The builder processes up to two buildings at a time when a layer has at
+least eight buildings, multiple processors are available and no reprojection
+is needed. Batches of up to 16 return in source order. The join rules and
+tolerances are unchanged. Run [check_lod2_geometry.py](check_lod2_geometry.py)
+in Rhino to check branch order across batches with a mix of boxes, courtyards
+and missing roofs. Run `correctness-check` for streamed ZIP entries, inherited
+coordinates, malformed XML, cancellation and retry.
+
+These measurements exclude network transfer, a full Grasshopper solution
+and viewport display. Native Windows timings remain unmeasured.
+
 ## Building API and OSM loading — 2026-12-11
 
 The Release build completes with zero warnings/errors. All fourteen console

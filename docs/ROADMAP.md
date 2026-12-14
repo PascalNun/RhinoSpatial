@@ -40,7 +40,7 @@ package remains 0.4.0 until a separately validated release.
 ### Complete buildings and faster updates
 
 For designers planning a study and contributors testing the next release,
-the immediate goals are intact building geometry and faster OSM updates.
+the immediate goals are intact building geometry and faster LoD2 and OSM loads.
 The [geometry and loading tests](../examples/VALIDATION.md#building-solids-and-osm-updates--2026-12-12)
 give reference cases for each change.
 
@@ -57,13 +57,17 @@ give reference cases for each change.
    and recovery on larger studies with several tiles and shared relations.
 4. **Reuse expensive geometry · in development.** Unchanged road and water
    surfaces can move to the current terrain elevation. Measure peak memory,
-   first loads and repeat times in dense areas. Compare the cost of reading
-   building tiles with the cost of constructing their geometry.
+   first loads and repeat times in dense areas.
 5. **Speed up the first OSM load · in development.** Merge whole road shapes
    in batches and smooth independent city blocks separately. Road and water
    surfaces use fewer Rhino edges. The [large grid test](../examples/VALIDATION.md#first-load-of-a-road-network--2026-12-13)
    now completes. Next, measure irregular street networks and water with
    islands in real studies, including download time and viewport display.
+6. **Speed up the first LoD2 load · in development.** Read CityGML one
+   building at a time and convert independent buildings in pairs.
+   The [full-tile comparison](../examples/VALIDATION.md#first-load-of-a-building-tile--2026-12-14)
+   checks geometry, order and warnings. Investigate the faces that still
+   fail conversion and the parts that remain open.
 
 Keep existing Grasshopper inputs, outputs and building branches throughout.
 Verify saved definitions and normal component solves on both supported platforms

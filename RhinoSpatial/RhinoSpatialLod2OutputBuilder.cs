@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System;
 using System.Threading;
+using System.Threading.Tasks;
 using Nts = NetTopologySuite.Geometries;
 using NetTopologySuite.Triangulate.Polygon;
 using System.Linq;
@@ -48,6 +49,20 @@ namespace RhinoSpatial
             public BoundingBox? OutputBrepBounds { get; set; }
 
             public List<string> BuildingsWithoutOutputIds { get; } = new();
+
+            internal void Include(BuildReport building)
+            {
+                UnresolvedReferences += building.UnresolvedReferences;
+                ConstructedSurfaceCount += building.ConstructedSurfaceCount;
+                MalformedLoopSurfaceCount += building.MalformedLoopSurfaceCount;
+                DuplicateSurfaceCount += building.DuplicateSurfaceCount;
+                FailedSurfaceBrepCount += building.FailedSurfaceBrepCount;
+                ClosedParts += building.ClosedParts;
+                OpenParts += building.OpenParts;
+                if (OpenExamples.Count < 5) OpenExamples.AddRange(building.OpenExamples.Take(5 - OpenExamples.Count));
+                if (building.TransformedSurfaceBounds is { } bounds)
+                    TransformedSurfaceBounds = AccumulateBoundingBox(TransformedSurfaceBounds, bounds);
+            }
         }
 
         public static GH_Structure<GH_Brep> BuildBrepTree(
@@ -80,6 +95,10 @@ namespace RhinoSpatial
             var offsetX = useAbsoluteCoordinates ? 0.0 : placementOrigin.X;
             var offsetY = useAbsoluteCoordinates ? 0.0 : placementOrigin.Y;
 
+            // A reprojection owns mutable state. Only identity transforms can be shared.
+            bool canShare = Environment.ProcessorCount > 1 &&
+                SpatialReferenceTransform.NormalizeSrs(sourceSrs) == SpatialReferenceTransform.NormalizeSrs(targetSrs);
+            var options = new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = token };
             for (int layerIndex = 0; layerIndex < layerOrder.Count; layerIndex++)
             {
                 if (!buildingsByLayer.TryGetValue(layerOrder[layerIndex], out var layerBuildings))
@@ -87,44 +106,96 @@ namespace RhinoSpatial
                     continue;
                 }
 
-                for (int buildingIndex = 0; buildingIndex < layerBuildings.Count; buildingIndex++)
+                bool parallel = canShare && layerBuildings.Count >= 8;
+                const int batchSize = 16;
+                for (int start = 0; start < layerBuildings.Count; start += batchSize)
                 {
                     token.ThrowIfCancellationRequested();
-                    var building = layerBuildings[buildingIndex];
-                    report.UnresolvedReferences += building.UnassignedReferences;
-                    var buildingBreps = new List<Brep>();
-                    var vertices = new Dictionary<Coordinate3D, Point3d>();
-                    Point3d Place(Coordinate3D point)
+                    int count = Math.Min(batchSize, layerBuildings.Count - start);
+                    var batch = new (List<Brep> Pieces, BuildReport Report)[count];
+                    void Build(int i)
                     {
-                        if (vertices.TryGetValue(point, out var value)) return value;
-                        if (!transform(point.X, point.Y, out var x, out var y) || !double.IsFinite(point.Z))
-                            throw new InvalidOperationException($"Cannot transform a vertex of building {building.Id} into {targetSrs}.");
-                        return vertices[point] = new Point3d(x - offsetX, y - offsetY, point.Z - elevationBase);
+                        token.ThrowIfCancellationRequested();
+                        var pieces = new List<Brep>();
+                        var local = new BuildReport();
+                        batch[i] = (pieces, local);
+                        BuildBuilding(layerBuildings[start + i], pieces, local, transform, targetSrs,
+                            offsetX, offsetY, elevationBase, metric, tolerance, token);
                     }
 
-                    foreach (var part in building.Surfaces.GroupBy(s => s.Part))
+                    try
                     {
-                        report.UnresolvedReferences += part.Key.UnresolvedReferences;
-                        buildingBreps.AddRange(BuildPart(part, building.Id, Place, metric, tolerance, report, token));
+                        if (parallel && count > 1)
+                            Parallel.For(0, count, options, Build);
+                        else
+                            for (int i = 0; i < count; i++) Build(i);
+                        token.ThrowIfCancellationRequested();
                     }
-                    if (buildingBreps.Count == 0)
+                    catch (Exception error)
                     {
-                        TrackBuildingWithoutOutput(report, building);
-                        continue;
+                        foreach (var item in batch)
+                            if (item.Pieces != null) foreach (var face in item.Pieces) face.Dispose();
+                        foreach (GH_Brep prior in brepTree.AllData(true)) prior.Value.Dispose();
+                        token.ThrowIfCancellationRequested();
+                        if (error is AggregateException aggregate)
+                            throw new InvalidOperationException(aggregate.InnerExceptions[0].Message, aggregate);
+                        throw;
                     }
 
-                    report.BuildingsWithOutputCount++;
-                    var path = new GH_Path(layerIndex, buildingIndex);
-                    foreach (var brep in buildingBreps)
+                    // Grasshopper branches and warning examples follow source order.
+                    for (int i = 0; i < count; i++)
                     {
-                        brepTree.Append(new GH_Brep(brep), path);
-                        report.OutputBrepBounds = AccumulateBoundingBox(report.OutputBrepBounds, brep.GetBoundingBox(true));
-                        report.OutputBrepCount++;
+                        var (pieces, local) = batch[i];
+                        report.Include(local);
+                        if (pieces.Count == 0)
+                        {
+                            TrackBuildingWithoutOutput(report, layerBuildings[start + i]);
+                            continue;
+                        }
+                        report.BuildingsWithOutputCount++;
+                        var path = new GH_Path(layerIndex, start + i);
+                        foreach (var brep in pieces)
+                        {
+                            brepTree.Append(new GH_Brep(brep), path);
+                            report.OutputBrepBounds = AccumulateBoundingBox(report.OutputBrepBounds, brep.GetBoundingBox(true));
+                            report.OutputBrepCount++;
+                        }
                     }
                 }
             }
 
             return brepTree;
+        }
+
+        private static void BuildBuilding(Lod2Building building, List<Brep> pieces, BuildReport report,
+            SpatialReferenceTransform.XYTransform transform, string targetSrs, double offsetX, double offsetY,
+            double elevationBase, bool metric, double tolerance, CancellationToken token)
+        {
+            report.UnresolvedReferences += building.UnassignedReferences;
+            var vertices = new Dictionary<Coordinate3D, Point3d>();
+            Point3d Place(Coordinate3D point)
+            {
+                if (vertices.TryGetValue(point, out var value)) return value;
+                if (!transform(point.X, point.Y, out var x, out var y) || !double.IsFinite(point.Z))
+                    throw new InvalidOperationException($"Cannot transform a vertex of building {building.Id} into {targetSrs}.");
+                return vertices[point] = new Point3d(x - offsetX, y - offsetY, point.Z - elevationBase);
+            }
+
+            foreach (var part in building.Surfaces.GroupBy(s => s.Part))
+            {
+                report.UnresolvedReferences += part.Key.UnresolvedReferences;
+                var faces = new List<Brep>();
+                try
+                {
+                    BuildPart(part, building.Id, Place, metric, tolerance, report, token, faces);
+                    pieces.AddRange(faces);
+                }
+                catch
+                {
+                    foreach (var face in faces) face.Dispose();
+                    throw;
+                }
+            }
         }
 
         private static void TrackBuildingWithoutOutput(BuildReport report, Lod2Building building)
@@ -188,10 +259,10 @@ namespace RhinoSpatial
             return double.IsInfinity(minZ) ? 0.0 : minZ;
         }
 
-        private static List<Brep> BuildPart(IGrouping<Lod2Part, SurfacePolygon3D> part, string buildingId,
-            Func<Coordinate3D, Point3d> place, bool metric, double tolerance, BuildReport report, CancellationToken token)
+        private static void BuildPart(IGrouping<Lod2Part, SurfacePolygon3D> part, string buildingId,
+            Func<Coordinate3D, Point3d> place, bool metric, double tolerance, BuildReport report,
+            CancellationToken token, List<Brep> pieces)
         {
-            var pieces = new List<Brep>();
             string? reason = !metric ? "use a projected metre CRS" :
                 part.Key.UnresolvedReferences > 0 ? "missing surface references" : null;
             int edgeCount = 0;
@@ -264,7 +335,9 @@ namespace RhinoSpatial
                 {
                     foreach (var face in pieces) face.Dispose();
                     report.ClosedParts++;
-                    return new List<Brep> { solid };
+                    pieces.Clear();
+                    pieces.Add(solid);
+                    return;
                 }
                 report.OpenParts++;
                 if (report.OpenExamples.Count < 5)
@@ -275,7 +348,6 @@ namespace RhinoSpatial
             }
 
             OrientLooseFaces(pieces, tolerance, token);
-            return pieces;
         }
 
         private static bool TryJoin(List<Brep> pieces, double tolerance, out Brep solid)
@@ -431,7 +503,11 @@ namespace RhinoSpatial
             Point3d Original(Nts.Coordinate p) => vertices[(p.X, p.Y)];
             for (int i = 0; i < triangles.NumGeometries; i++)
             {
-                token.ThrowIfCancellationRequested();
+                if (token.IsCancellationRequested)
+                {
+                    foreach (var piece in result) piece.Dispose();
+                    token.ThrowIfCancellationRequested();
+                }
                 var points = triangles.GetGeometryN(i).Coordinates;
                 var face = Brep.CreateFromCornerPoints(Original(points[0]), Original(points[1]), Original(points[2]), tolerance);
                 if (face is not { IsValid: true })

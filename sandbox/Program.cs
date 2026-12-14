@@ -1025,19 +1025,23 @@ namespace RhinoSpatial.Sandbox
                 ? parsedBounds
                 : null;
             var metadataStartedAt = DateTime.UtcNow;
-            var text = System.IO.File.ReadAllText(filePath);
             var isCityJson = filePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ||
                              filePath.EndsWith(".cityjson", StringComparison.OrdinalIgnoreCase);
-            var metadata = isCityJson
-                ? ConvertCityJsonMetadata(CityJsonReader.ReadSourceMetadata(text))
-                : ReadCityGmlSourceMetadata(filePath);
+            CityGmlSourceMetadata metadata;
+            using (var header = System.IO.File.OpenRead(filePath))
+                metadata = isCityJson ? ConvertCityJsonMetadata(CityJsonReader.ReadSourceMetadata(header))
+                    : Lod2GmlReader.ReadSourceMetadata(header);
             var metadataElapsed = DateTime.UtcNow - metadataStartedAt;
 
             var startedAt = DateTime.UtcNow;
+            var allocated = GC.GetAllocatedBytesForCurrentThread();
+            using var input = System.IO.File.OpenRead(filePath);
+            var layer = System.IO.Path.GetFileNameWithoutExtension(filePath);
             var buildings = isCityJson
-                ? CityJsonReader.ReadBuildings(text, System.IO.Path.GetFileNameWithoutExtension(filePath), filterBounds)
-                : Lod2GmlReader.ReadBuildings(text, System.IO.Path.GetFileNameWithoutExtension(filePath), filterBounds);
+                ? CityJsonReader.ReadBuildings(input, layer, filterBounds)
+                : Lod2GmlReader.ReadBuildings(input, layer, filterBounds);
             var elapsed = DateTime.UtcNow - startedAt;
+            allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
 
             Console.WriteLine($"File: {filePath}");
             Console.WriteLine($"Source format: {(isCityJson ? "CityJSON" : "CityGML/GML")}");
@@ -1048,12 +1052,7 @@ namespace RhinoSpatial.Sandbox
             Console.WriteLine($"Parsed surfaces: {buildings.Sum(building => building.Surfaces.Count)}");
             Console.WriteLine($"Metadata elapsed: {metadataElapsed.TotalSeconds:0.###} s");
             Console.WriteLine($"Parse elapsed: {elapsed.TotalSeconds:0.###} s");
-        }
-
-        private static CityGmlSourceMetadata ReadCityGmlSourceMetadata(string filePath)
-        {
-            using var stream = System.IO.File.OpenRead(filePath);
-            return Lod2GmlReader.ReadSourceMetadata(stream);
+            Console.WriteLine($"Managed bytes allocated while parsing: {allocated}");
         }
 
         private static CityGmlSourceMetadata ConvertCityJsonMetadata(CityJsonSourceMetadata metadata)
