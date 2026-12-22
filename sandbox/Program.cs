@@ -21,6 +21,7 @@ namespace RhinoSpatial.Sandbox
             if (args.Length > 0 && args[0] == "osm-probe") { try { await OsmLoadingChecks.ProbeAsync(args); } catch (Exception ex) { Console.Error.WriteLine(ex.Message); Environment.ExitCode=1; } return; }
             if (args.Length > 0 && args[0] == "osm-loading-check") { await OsmLoadingChecks.RunAsync(); return; }
             if (args.Length > 0 && args[0] == "osm-tile-check") { OsmTileChecks.Run(); return; }
+            if (args.Length > 0 && args[0] == "osm-tile-client-check") { await OsmTileClientChecks.RunAsync(); return; }
             if (args.Length > 0 && args[0] == "building-api-check") { await BuildingApiChecks.RunAsync(); return; }
             if (args.Length > 0 && args[0] == "context-state-check") { await ContextStateChecks.RunAsync(); return; }
             if (args.Length > 0 && args[0] == "reliability-check") { await ReliabilityChecks.RunAsync(); return; }

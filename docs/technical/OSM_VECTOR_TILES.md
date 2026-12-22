@@ -191,8 +191,11 @@ geometry decoding is estimated at 300-400 lines, no dependency needed).
    mapping table above and confirmed height parity. Recordings are retained
    as offline fixtures for phase 2.
 2. **Core tile client.** Decoder, tile math, bounded-parallel fetcher with
-   cancellation and byte limits, disk cache (reuse `SourceDownloadCache`),
-   memory cache. Offline fixture suite in the sandbox pattern.
+   cancellation and byte limits, disk cache, memory cache. Offline fixture
+   suite in the sandbox pattern. The disk cache is a small purpose-built tile
+   cache keyed by the build-stamped URL (immutable content, so presence plus
+   length is sufficient validation); `SourceDownloadCache` proved ATOM-specific
+   on reading (payload inspection for CityGML/ZIP/GeoJSON) and is not reused.
 3. **Category mapping.** Tile layers/attributes -> `OsmDataSet` with today's
    tag keys; dedupe; per-category fixture tests including exclusions
    (tunnel, intermittent, underground).
@@ -213,6 +216,19 @@ geometry decoding is estimated at 300-400 lines, no dependency needed).
    `OsmRelationResolver`, and the relation cache after tile parity is
    verified. Keep `OsmGeometryProcessor`, the output builder, `OsmPlanCache`,
    and the `OsmDataSet` models.
+7. **Efficiency pass (separate, after phase 6 and only on Pascal's go).**
+   Once the tile path is complete and Overpass is retired, a dedicated pass
+   looks for further efficiency, driven by measurements from the running
+   system rather than assumptions. `Status` already separates data, parse
+   and geometry times, so the pass starts by recording cold/warm loads in
+   dense and sparse areas and identifying the measured bottleneck. Candidate
+   areas to examine, in no committed order: geometry conversion cost (road
+   union/buffer/smoothing on first loads), decode cost (the layer filter
+   already skips unneeded layers), fetch parallelism and per-tile budgets,
+   zoom selection versus detail, cache hit rates across category toggles and
+   nearby study areas, and output tree construction. Each change must show a
+   measured improvement and keep the honest limits; no optimization is
+   assumed before it is measured.
 
 ## Component and UX suggestions
 

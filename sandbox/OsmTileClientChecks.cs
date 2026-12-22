@@ -1,0 +1,200 @@
+using System.Net;
+using System.Text;
+using RhinoSpatial.Core;
+
+namespace RhinoSpatial.Sandbox;
+
+/// <summary>
+/// Offline checks for OsmTileClient against the recorded OpenFreeMap fixtures,
+/// served by a fake HTTP handler. No public service is contacted.
+/// </summary>
+internal static class OsmTileClientChecks
+{
+    private const string Host = "http://provider.test";
+    private const string TileJsonUrl = Host + "/planet";
+    private const string TemplateUrl = Host + "/planet/{z}/{x}/{y}.pbf";
+    private static readonly BoundingBox2D Study = new(13.400, 52.520, 13.405, 52.525);
+    private static readonly HashSet<string> NeededLayers = new(StringComparer.Ordinal)
+        { "building", "transportation", "water", "waterway", "landcover", "landuse", "park" };
+
+    private sealed class Handler : HttpMessageHandler
+    {
+        internal int TileJsonCalls;
+        internal int TileCalls;
+        internal string? FailTilePrefix;
+        internal bool BadTileJson;
+        internal int OversizedBytes;
+        private readonly string _tileJson;
+        private readonly Dictionary<string, byte[]> _tiles = new(StringComparer.Ordinal);
+
+        internal Handler(string tileJson, Dictionary<string, byte[]> tiles) { _tileJson = tileJson; _tiles = tiles; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            var url = request.RequestUri!.ToString();
+            if (url == TileJsonUrl)
+            {
+                TileJsonCalls++;
+                return Task.FromResult(BadTileJson ? Text("this is not json") : Text(_tileJson));
+            }
+            if (url.StartsWith(Host + "/planet/", StringComparison.Ordinal))
+            {
+                TileCalls++;
+                var key = url[(Host + "/planet/").Length..];
+                if (FailTilePrefix is not null && key.StartsWith(FailTilePrefix, StringComparison.Ordinal))
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError));
+                if (!_tiles.TryGetValue(key, out var bytes))
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+                if (OversizedBytes > 0) bytes = new byte[OversizedBytes];
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) });
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        }
+
+        private static HttpResponseMessage Text(string text) =>
+            new(HttpStatusCode.OK) { Content = new StringContent(text, Encoding.UTF8, "application/json") };
+    }
+
+    private static void Need(bool condition, string message)
+    {
+        if (!condition) throw new Exception(message);
+    }
+
+    public static async Task RunAsync()
+    {
+        var checks = 0;
+        async Task Check(string name, Func<Task> run) { await run(); checks++; Console.WriteLine("PASS " + name); }
+
+        var fixtureDirectory = Path.Combine("sandbox", "fixtures", "osm-tiles");
+        var tileJsonRaw = File.ReadAllText(Path.Combine(fixtureDirectory, "tilejson.json"));
+        const string originalStamp = "https://tiles.openfreemap.org/planet/20261220_080001_pt";
+        Need(tileJsonRaw.Contains(originalStamp, StringComparison.Ordinal), "Recorded TileJSON lost its build stamp.");
+        var tileJson = tileJsonRaw.Replace(originalStamp, Host + "/planet", StringComparison.Ordinal);
+        var tiles = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var file in Directory.GetFiles(fixtureDirectory, "z14-*.pbf"))
+        {
+            var parts = Path.GetFileNameWithoutExtension(file).Split('-');
+            tiles[$"14/{parts[1]}/{parts[2]}.pbf"] = File.ReadAllBytes(file);
+        }
+        Need(tiles.Count == 4, "Expected 4 recorded tiles.");
+
+        var cacheDirectory = Path.Combine(Path.GetTempPath(), "rhinospatial-tileclient-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var handler = new Handler(tileJson, tiles);
+            using var http = new HttpClient(handler);
+            var client = new OsmTileClient(http, cacheDirectory: cacheDirectory);
+            var options = new OsmTileRequestOptions { SourceUrl = TileJsonUrl, BoundingBox4326 = Study };
+
+            await Check("Discovery, parallel fetch and decode produce the four recorded tiles", async () =>
+            {
+                var result = await client.LoadTilesAsync(options, NeededLayers);
+                Need(result.Zoom == 14, $"Expected z14, got z{result.Zoom}.");
+                Need(result.TemplateUrl == TemplateUrl, "Template URL was not resolved from TileJSON.");
+                Need(result.Tiles.Count == 4, $"Expected 4 tiles, got {result.Tiles.Count}.");
+                Need(handler.TileJsonCalls == 1 && handler.TileCalls == 4,
+                    $"Unexpected request counts: tilejson {handler.TileJsonCalls}, tiles {handler.TileCalls}.");
+                var buildings = result.Tiles.Sum(t => t.Layers.First(l => l.Name == "building").Features.Count);
+                Need(buildings == 657, $"Expected 657 building features, got {buildings}.");
+                Need(result.Tiles.All(t => t.Layers.All(l => NeededLayers.Contains(l.Name))),
+                    "Layer filter leaked an unneeded layer.");
+                Need(Directory.GetFiles(cacheDirectory, "*.pbf").Length == 4, "Disk cache did not store 4 tiles.");
+            });
+
+            await Check("Second load reuses TileJSON and memory cache without HTTP", async () =>
+            {
+                var result = await client.LoadTilesAsync(options, NeededLayers);
+                Need(result.Tiles.Count == 4, "Second load lost tiles.");
+                Need(handler.TileJsonCalls == 1 && handler.TileCalls == 4,
+                    $"Second load hit HTTP: tilejson {handler.TileJsonCalls}, tiles {handler.TileCalls}.");
+            });
+
+            await Check("A fresh client reuses the disk cache without tile HTTP", async () =>
+            {
+                using var http2 = new HttpClient(handler);
+                var client2 = new OsmTileClient(http2, cacheDirectory: cacheDirectory);
+                var result = await client2.LoadTilesAsync(options, NeededLayers);
+                Need(result.Tiles.Count == 4, "Disk-cached load lost tiles.");
+                Need(handler.TileJsonCalls == 2, $"Expected one TileJSON re-fetch for the new client, got {handler.TileJsonCalls}.");
+                Need(handler.TileCalls == 4, $"Disk cache was bypassed: {handler.TileCalls} tile requests.");
+                var buildings = result.Tiles.Sum(t => t.Layers.First(l => l.Name == "building").Features.Count);
+                Need(buildings == 657, "Disk-cached decode changed building count.");
+            });
+
+            await Check("A direct template URL skips TileJSON discovery", async () =>
+            {
+                var direct = new OsmTileRequestOptions { SourceUrl = TemplateUrl, BoundingBox4326 = Study };
+                var before = handler.TileJsonCalls;
+                var result = await client.LoadTilesAsync(direct, NeededLayers);
+                Need(result.Tiles.Count == 4 && handler.TileJsonCalls == before, "Template input triggered discovery.");
+            });
+
+            await Check("Pre-cancellation stops the load", async () =>
+            {
+                using var cts = new CancellationTokenSource();
+                cts.Cancel();
+                var threw = false;
+                try { await client.LoadTilesAsync(options, NeededLayers, token: cts.Token); }
+                catch (OperationCanceledException) { threw = true; }
+                Need(threw, "Pre-canceled load did not throw OperationCanceledException.");
+            });
+
+            await Check("The per-tile byte limit is a distinct resource limit", async () =>
+            {
+                handler.OversizedBytes = 1024;
+                using var http2 = new HttpClient(handler);
+                var fresh = new OsmTileClient(http2, cacheDirectory: Path.Combine(cacheDirectory, "limited"));
+                var limited = new OsmTileRequestOptions { SourceUrl = TemplateUrl, BoundingBox4326 = Study, MaxTileBytes = 100 };
+                var threw = false;
+                try { await fresh.LoadTilesAsync(limited, NeededLayers); }
+                catch (ServiceLimitException) { threw = true; }
+                finally { handler.OversizedBytes = 0; }
+                Need(threw, "Oversized tile did not throw ServiceLimitException.");
+            });
+
+            await Check("A failing tile names the tile in the error", async () =>
+            {
+                handler.FailTilePrefix = "14/8802/";
+                using var http2 = new HttpClient(handler);
+                var fresh = new OsmTileClient(http2, cacheDirectory: Path.Combine(cacheDirectory, "failing"));
+                var threw = false;
+                try { await fresh.LoadTilesAsync(new OsmTileRequestOptions { SourceUrl = TemplateUrl, BoundingBox4326 = Study }, NeededLayers); }
+                catch (InvalidOperationException ex) { threw = ex.Message.Contains("z14/8802", StringComparison.Ordinal); }
+                finally { handler.FailTilePrefix = null; }
+                Need(threw, "Failing tile did not produce an error naming z14/8802.");
+            });
+
+            await Check("The zoom budget throws a clear limit for huge areas", async () =>
+            {
+                var huge = new OsmTileRequestOptions
+                {
+                    SourceUrl = TemplateUrl,
+                    BoundingBox4326 = new BoundingBox2D(-180, -85, 180, 85),
+                    MaxTiles = 1
+                };
+                var threw = false;
+                try { await client.LoadTilesAsync(huge, NeededLayers); }
+                catch (ServiceLimitException) { threw = true; }
+                Need(threw, "Huge area with one-tile budget did not throw ServiceLimitException.");
+            });
+
+            await Check("Malformed TileJSON fails honestly", async () =>
+            {
+                handler.BadTileJson = true;
+                using var http2 = new HttpClient(handler);
+                var client2 = new OsmTileClient(http2, cacheDirectory: Path.Combine(cacheDirectory, "other"));
+                var threw = false;
+                try { await client2.LoadTilesAsync(options, NeededLayers); }
+                catch (InvalidDataException) { threw = true; }
+                finally { handler.BadTileJson = false; }
+                Need(threw, "Malformed TileJSON did not throw InvalidDataException.");
+            });
+
+            Console.WriteLine($"OSM tile client checks passed ({checks} cases).");
+        }
+        finally
+        {
+            if (Directory.Exists(cacheDirectory)) Directory.Delete(cacheDirectory, true);
+        }
+    }
+}
