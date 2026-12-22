@@ -190,28 +190,38 @@ geometry decoding is estimated at 300-400 lines, no dependency needed).
    compared category counts against the Overpass probe. Produced the verified
    mapping table above and confirmed height parity. Recordings are retained
    as offline fixtures for phase 2.
-2. **Core tile client.** Decoder, tile math, bounded-parallel fetcher with
-   cancellation and byte limits, disk cache, memory cache. Offline fixture
-   suite in the sandbox pattern. The disk cache is a small purpose-built tile
+2. **Core tile client (completed — 678bb30, f2155f1).** Decoder, tile math,
+   bounded-parallel fetcher with cancellation and byte limits, disk cache,
+   memory cache. Offline fixture suite in the sandbox pattern
+   (`osm-tile-check`, `osm-tile-client-check`). The disk cache is a small purpose-built tile
    cache keyed by the build-stamped URL (immutable content, so presence plus
    length is sufficient validation); `SourceDownloadCache` proved ATOM-specific
    on reading (payload inspection for CityGML/ZIP/GeoJSON) and is not reused.
-3. **Category mapping.** Tile layers/attributes -> `OsmDataSet` with today's
-   tag keys; dedupe; per-category fixture tests including exclusions
-   (tunnel, intermittent, underground).
-4. **Component wiring.** Swap the client behind `LoadDataAsync`; update
-   `Status` source notes; implement the `OSM URL` input semantics decision.
-5. **Validation and docs.** Rewritten OSM sandbox suites, live dense-area
-   cold/warm timings against the 19 s baseline, global spot checks (for
-   example Sao Paulo, Seoul), cancellation and limit checks, native Rhino
-   checks per the [validation checklist](../../examples/VALIDATION.md).
+3. **Category mapping (completed — 65b3caa).** Tile layers/attributes ->
+   `OsmDataSet` with today's tag keys; dedupe; per-category fixture tests
+   including exclusions (tunnel, intermittent, underground)
+   (`osm-tile-mapping-check`).
+4. **Component wiring (completed — f35d16d).** The client behind
+   `LoadDataAsync` is swapped; `Status` source notes updated; the `OSM URL`
+   input semantics decision implemented (TileJSON URL or `{z}/{x}/{y}`
+   template, empty = built-in OpenFreeMap).
+5. **Validation and docs (in progress).** Documentation updated
+   ([COMPONENT_REFERENCE.md](../COMPONENT_REFERENCE.md) Load OSM section,
+   [SERVICE_RELIABILITY.md](SERVICE_RELIABILITY.md), README,
+   [CHANGELOG](../../CHANGELOG.md),
+   [TEST_SOURCES.md](../TEST_SOURCES.md),
+   [RELIABILITY_WORKFLOWS.md](../../examples/RELIABILITY_WORKFLOWS.md)).
+   Still open: live dense-area cold/warm timings against the 19 s baseline,
+   global spot checks (for example Sao Paulo, Seoul), and native Rhino
+   checks per the [validation checklist](../../examples/VALIDATION.md) —
+   these need Rhino and Pascal's manual run.
    Update [COMPONENT_REFERENCE.md](../COMPONENT_REFERENCE.md) (Load OSM
    section), [SERVICE_RELIABILITY.md](SERVICE_RELIABILITY.md), the README
    table, [CHANGELOG](../../CHANGELOG.md), the
    [TEST_SOURCES.md](../TEST_SOURCES.md) catalogue, and
    [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md) if a decoder
    dependency was added.
-6. **Retire the Overpass path (decision gate with Pascal).** Delete
+6. **Retire the Overpass path (awaiting Pascal's go).** Delete
    `OsmClient` query building, `OsmRequestCoordinator`,
    `OsmRelationResolver`, and the relation cache after tile parity is
    verified. Keep `OsmGeometryProcessor`, the output builder, `OsmPlanCache`,

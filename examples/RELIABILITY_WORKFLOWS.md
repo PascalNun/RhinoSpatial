@@ -2,6 +2,11 @@
 
 These examples use RhinoSpatial 0.5.0 Beta. See the [technical reference](../docs/technical/SERVICE_RELIABILITY.md) for request limits and caching.
 
+The OSM source moved from Overpass queries to pre-rendered vector tiles; see
+[OSM context from vector tiles](../docs/technical/OSM_VECTOR_TILES.md). OSM passages below that describe
+Overpass requests, relation resolution, category retries or the `osm-probe` command record the previous
+behavior and apply to the legacy path until it is retired. Current tile limits are listed below.
+
 ## Automated checks
 
 From the repository root:
@@ -62,9 +67,11 @@ These are metadata/download/parser checks, not Rhino alignment or scale measurem
 | Service metadata | 64 MiB; accommodates the measured large WMS catalogue |
 | WMS image | 64 MiB encoded; 16,777,216 decoded pixels |
 | WCS response, including multipart framing | 256 MiB; existing terrain allocation guards still apply |
-| Overpass response | 32 MiB, 500,000 elements and two million input/combined output coordinates |
-| OSM study responses | 128 MiB across selection and relation requests |
-| Selected OSM relations | 4,096; missing boundaries requested in batches of at most 64 IDs |
+| OSM vector tile | 16 MiB per tile; 64 tiles per load at zoom 13–14 |
+| OSM TileJSON document | Re-fetched at most every 12 hours; tile URLs are build-stamped and immutable |
+| Overpass response (legacy path) | 32 MiB, 500,000 elements and two million input/combined output coordinates |
+| OSM study responses (legacy path) | 128 MiB across selection and relation requests |
+| Selected OSM relations (legacy path) | 4,096; missing boundaries requested in batches of at most 64 IDs |
 | Road/water grouping input | 50,000 shapes and two million coordinates; two million candidate-envelope comparisons |
 | Road union batch or connected water group | 65,536 input coordinates |
 | Independent road block smoothing | Two million coordinates per step, including the outer boundary |
@@ -86,7 +93,10 @@ Completed metadata has a five-minute lifetime, at most 64 entries and a 128 MiB 
 
 Image/coverage downloads use versioned filenames and length/SHA-256 receipts. Only successfully transferred and validated files can become cache hits. Failed temporary files are removed and concurrent callers coordinate publication. Old texture files are preserved, but unverified legacy files are not trusted as new hits. This work adds no automatic disk cleanup or deletion of saved/baked image assets.
 
-OSM retains explicitly reported category failures and older-data fallback for ordinary provider failures. Fresh data lasts five minutes. Its cache is limited to 64 entries, four million retained coordinates and 128 MiB of estimated geometry/tag storage. Cancellation and resource limits stop the operation. Incomplete-query remarks and reduced category results are not cached as complete successful studies.
+Tile loads cache immutable tiles on disk and decoded layers in memory (bounded entries and weight);
+cancellation and resource limits stop the operation, and a failed tile is never cached as complete.
+
+The legacy Overpass path retains explicitly reported category failures and older-data fallback for ordinary provider failures. Fresh data lasts five minutes. Its cache is limited to 64 entries, four million retained coordinates and 128 MiB of estimated geometry/tag storage. Cancellation and resource limits stop the operation. Incomplete-query remarks and reduced category results are not cached as complete successful studies.
 
 Completed relation boundaries have a separate five-minute cache: at most 256
 entries, two million coordinates and 32 MiB of estimated geometry/tag storage.

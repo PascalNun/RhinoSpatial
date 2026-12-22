@@ -9,7 +9,8 @@ results are in the [service guide](../../examples/RELIABILITY_WORKFLOWS.md).
 
 | Area | Status | Behavior or required evidence |
 | --- | --- | --- |
-| WMS/WCS/OSM service loading | Available in 0.5.0 | Cancellable requests, response limits, completed caches and validated file reuse; OSM also coordinates matching transfers and complete relation boundaries |
+| WMS/WCS service loading | Available in 0.5.0 | Cancellable requests, response limits, completed caches and validated file reuse |
+| OSM tile loading | Available on main | Build-stamped immutable tiles, bounded parallel fetch, disk + memory cache, separate network/geometry deadlines; the Overpass path is pending its retirement gate |
 | OSM road and water processing | Available in 0.5.0 | Spatial groups, bounded topology operations, preserved holes and measurements; representative dense-area and native checks remain necessary |
 | Local terrain windows | Planned | Read selected TIFF samples without allocating a full elevation grid |
 | Remote BigTIFF | Planned | Bounded 64-bit metadata and offset handling, verified with remote image/elevation fixtures |
@@ -70,60 +71,28 @@ Rhino checks.
 
 ## OSM loading and recovery
 
-These changes are included in 0.5.0 and retain the existing component
-connections, shared placement and curated categories. They reduce repeated work
-and put explicit limits around expensive stages. They do not establish a general
-speedup for public Overpass or dense Rhino studies.
+The OSM source changed from Overpass queries to pre-rendered vector tiles; see
+[OSM context from vector tiles](OSM_VECTOR_TILES.md) for the plan, spike
+evidence and decisions. The Overpass-specific request coordination and relation
+resolution described here previously are removed with the retirement gate.
 
-### Requests, retry and cancellation
+### Requests, caching and cancellation
 
-For the same provider and exact bounds, a complete response can supply any
-subset of its requested categories for five minutes. This includes categories
-with zero features. The loader queries the remaining layers and checks for
-reusable tiles. A combined result expires with its oldest input. A retry after a
-water failure can reuse a successful road response, including a valid empty
-response. Matching active endpoint/query transfers are shared between callers in
-the standard client. Canceling one caller releases its wait; the transfer stops
-when its last caller leaves. Failed transfers are removed so a later retry can
-start independently.
+Tiles are fetched with bounded parallelism (6 concurrent) through the shared
+service request infrastructure: per-request timeouts, per-tile byte limits
+(16 MiB), an operation deadline, and cancellation through queueing, transfer
+and decode. Tile URLs are build-stamped and immutable, so the disk cache
+validates by presence and length; the memory cache holds decoded layers with
+bounded entries and weight. The TileJSON document is re-fetched at most every
+12 hours to discover a new provider build. Failures name the tile and keep
+cancellation, timeouts, resource limits and provider errors distinct.
 
-Requests to the same HTTP origin run one at a time, including different endpoint
-paths on that origin. Explicit `Retry-After` seconds or dates on HTTP 429/503
-responses delay subsequent work, up to two minutes and within each caller's
-operation deadline. Queueing and backoff remain cancellable. Within a load,
-rate-limited endpoints and endpoints that exhaust HTTP 502/503 attempts are not
-retried for every category. Two responses without a JSON object from the same
-endpoint also stop further requests there for this load. A successful batch
-resets that count. A later load can recover after the remaining delay.
-The coordinator does not increase concurrency to work around provider limits.
-
-Incomplete aggregate results are not cached as complete studies. Exact selected
-bounds remain part of cache identity, and way/relation IDs remain distinct. A
-feature can contribute to every applicable enabled category. Older cached or
-unavailable categories produce a component warning. Ordinary provider failures
-remain distinct from deliberate cancellation and resource limits.
-
-### Complete relation boundaries
-
-Area queries request way geometry and select relation IDs/tags first. Missing
-relation boundaries are then fetched in bounded ID batches. The same relation is
-resolved once per endpoint during a load and reused across neighboring tiles and
-categories. A separate bounded cache holds only completed, decoded relations for
-later loads. Results merge incrementally by source type and ID, avoiding a copy
-of the entire accumulated study after every tile.
-
-Boundary assembly looks up neighboring segment endpoints in a spatial index.
-It can join reversed segments and keeps closed rings separate where they touch.
-The search stops after two million candidate comparisons per set of outer or
-inner rings. A stray fragment, even one with only two points, fails the boundary
-check.
-
-A large lake or woodland can extend well beyond the selected area. Its complete
-boundary is retained within the response and coordinate budgets; returned
-coordinates are not cropped and closed into invented rings. Missing members,
-open rings, nested relation boundaries and malformed responses produce a clear
-failure for the affected category. A boundary that exceeds a resource limit
-stops the load rather than returning an apparently complete fragment.
+Zoom is selected from the study box (13–14) within a 64-tile budget; larger
+areas fail with a clear limit instead of a timeout. Features are included whole
+when any fragment intersects the study box; polygon fragments are unioned per
+source id and line fragments merged, so border features are reconstructed
+rather than truncated. Network loading and geometry processing carry separate
+two-minute budgets, and timeout messages name the stage.
 
 ### Road, water and footprint geometry
 
@@ -187,11 +156,11 @@ cache and waiting stages.
 
 | Area | Remaining acceptance check |
 | --- | --- |
-| Requests and backoff | Cancel a queued caller and one caller of a shared transfer; verify another caller can finish and later loads recover after backoff |
-| Relations | Select a small area crossing a large lake or woodland; verify complete holes and no repeated boundary download across tiles/categories |
+| Requests and caching | Cancel a load mid-fetch; verify disk and memory cache reuse across solves and restarts, and TileJSON refresh after 12 h |
+| Category mapping | Compare mapped counts and tags with the recorded fixture expectations (sandbox `osm-tile-mapping-check`); spot-check a large lake and a woodland for complete holes |
 | Road and water geometry | Compare grouped output with the same global operations for touching, overlapping and nearby regions, holes and separate water inside an island |
-| Dense areas | Record cold/repeated bytes, requests, relation reuse, source features, parsing, conversion and topology work; stop cleanly on budgets |
-| Native Rhino | Check normal Grasshopper solutions, changing terrain/units, partial-result warnings, cancellation and saved definitions on both platforms |
+| Dense areas | Record cold/repeated bytes, tile counts, source features, parsing, conversion and topology work; stop cleanly on budgets |
+| Native Rhino | Check normal Grasshopper solutions, changing terrain/units, warnings, cancellation and saved definitions on both platforms |
 
 The [reproduction guide](../../examples/RELIABILITY_WORKFLOWS.md#osm-requests-and-geometry-processing)
 separates deterministic checks from earlier native results and remaining live

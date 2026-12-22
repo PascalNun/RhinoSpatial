@@ -62,9 +62,8 @@ Try imagery with parcels for a site plan, terrain with buildings for a context m
 
 `List WFS Layers` and `List WMS Layers` help choose a layer from a service. `List WFS Layers` also lists local GeoPackage feature layers. Component names remain familiar as the supported sources grow.
 
-Start with the OSM layers you need. Adding a layer can
-[reuse recent downloads](examples/RELIABILITY_WORKFLOWS.md#osm-requests-and-geometry-processing)
-and unchanged road and water surfaces. For a building study, check `Status` to
+Start with the OSM layers you need. Adding a layer reuses
+cached tiles and unchanged road and water surfaces, so repeat loads need no network. For a building study, check `Status` to
 see which parts formed [closed polysurfaces](docs/COMPONENT_REFERENCE.md#outputs-and-diagnostics)
 and which still have separate faces.
 

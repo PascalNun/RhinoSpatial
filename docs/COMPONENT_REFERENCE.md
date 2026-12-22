@@ -549,11 +549,11 @@ and positive volume. Each distinct corner must match a separate vertex within
 
 Use `Load OSM` for fast OpenStreetMap context and figure-ground, black-plan, or general site studies.
 
-The component uses the Overpass API. Its source URL input is an advanced endpoint override; leave it empty for the built-in RhinoSpatial source.
+The component loads pre-rendered OpenStreetMap vector tiles. The built-in source is OpenFreeMap (no API key, global coverage, regenerated on the provider's schedule); `Status` names the source host, zoom and tile count. Tiles are immutable per provider build and cached on disk and in memory, so repeat loads and category changes need no network, and a loaded area keeps working offline.
 
 Public inputs are:
 
-- `OSM URL` — optional advanced Overpass endpoint override
+- `OSM URL` — optional tile source: a TileJSON URL or a `{z}/{x}/{y}` tile URL template, for example for a self-hosted or paid provider. Leave empty for the built-in source. Definitions that previously used this input as an Overpass endpoint must update it to a tile source.
 - `Spatial Context` — the shared selected area and placement context
 - `Buildings` — enabled by default
 - `Road` — enabled by default
@@ -569,17 +569,17 @@ Available geometry outputs are:
 - `Green`
 - `Rail`
 
-Read `Status` before using the result. It identifies any missing categories or
-older data used when a service was unavailable. Retrying
-the same study reuses recent successful downloads, including empty results.
-Matching requests share a download and each server handles one request at a
-time. If a server asks for a pause, the loader can try a fallback service.
+Read `Status` before using the result. It leads with the per-category counts, the source and the data/geometry times, and appends raw request metrics only when something needs attention. It identifies missing categories or older cached data when a source was unavailable.
 
-An OSM *relation* can describe a single lake or woodland using many boundary
-segments. The loader fetches the complete outline once and reuses it across
-tiles and categories. It reports incomplete or unsupported boundaries. A feature
-can appear in several categories, and a way and a relation with the same numeric
-ID remain distinct.
+How the tile source maps to the curated categories:
+
+- Buildings come from the tile building layer with their rendered height; missing heights keep the 4 m default and elevated parts use the rendered minimum height. Features marked as hidden in 3D (duplicate outlines, underground parts) are skipped.
+- Roads come from the transportation classes motorway through service, with ramps as link roads. Tiles carry no lane counts, so widths use the per-class defaults. Tunnel roads stay included, as before.
+- Water comes from water polygons (lake, pond, river, canal, reservoir); intermittent and tunnel water and swimming pools are excluded.
+- Green includes all grass landcover subclasses plus woodland.
+- Rail comes from rail and transit line classes (rail, light rail, tram, narrow gauge); subway stays excluded, as before.
+
+Features are included whole when any part intersects the selected area (no clipping). Fragments of one feature across tile boundaries are unioned back into full footprints, and line fragments are merged. The loader picks zoom 13–14 within a budget of 64 tiles per load; larger areas hit a clear limit instead of a timeout. Network loading and geometry processing have separate two-minute budgets, and timeout messages name the stage that exceeded its limit.
 
 Roads and water are merged in groups that can affect one another. Road cleanup
 and smoothing still apply. Each water feature keeps its own holes, so a pond on
@@ -590,16 +590,13 @@ Each road or water boundary can be a single closed
 polyline edge. If your definition selects individual segments by edge number,
 check those selections. Use `Explode` on the boundary curve to get its segments.
 
-If loading takes a long time, compare the data and geometry times in `Status`.
-Parsing is part of data time. Adding Water to a recent
-Buildings and Road study requests only the missing layer for the same provider
-and area. The component can reuse completed road and water surfaces, recalculating
+The component can reuse completed road and water surfaces, recalculating
 their elevation for the current terrain. A changed road width or water boundary
 requires a new surface calculation. Cancellation takes effect between
 geometry operations. If a [processing limit](../examples/RELIABILITY_WORKFLOWS.md#limits-and-cache-behavior)
 is reached, reduce the study area or enable fewer categories.
 
-OSM is community-maintained and should be treated as contextual reference unless the project explicitly accepts it as a source. The component is intentionally curated and should not become a full OSM query editor.
+OSM is community-maintained and should be treated as contextual reference unless the project explicitly accepts it as a source. Tile data can be days old, which is acceptable for context; use official sources when accuracy matters. The component is intentionally curated and should not become a full OSM query editor.
 
 ## 3D Tiles Viewer (Google)
 

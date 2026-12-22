@@ -143,7 +143,8 @@ follow the catalogue. For current build and test commands, use
 
 | ID | Region | Source | URL | Current Use |
 | --- | --- | --- | --- | --- |
-| `osm-default` | Global where Overpass has coverage | Built-in Overpass workflow | none | Curated Buildings / Road / Water / Green / Rail contextual outputs. |
+| `osm-default` | Global planet, regenerated on the provider schedule | Built-in OpenFreeMap vector tiles (TileJSON discovery, no API key) | `https://tiles.openfreemap.org/planet` | Curated Buildings / Road / Water / Green / Rail contextual outputs from pre-rendered tiles; build-stamped immutable URLs with disk + memory cache. Recorded Berlin fixtures in `sandbox/fixtures/osm-tiles` back the offline suites. |
+| `osm-overpass-legacy` | Global where Overpass has coverage | Legacy Overpass query workflow | `https://overpass-api.de/api/interpreter` | Previous query path, retained until the retirement gate in [the tile plan](technical/OSM_VECTOR_TILES.md); removed afterwards. |
 
 ### Google 3D Tiles Viewer
 
