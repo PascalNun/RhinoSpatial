@@ -106,13 +106,13 @@ the docs and `Status`.
 
 ### Category mapping (verified in the spike)
 
-| Category | OpenMapTiles layer (verified) | Attribute mapping to today's tag keys | Decisions |
+| Category | OpenMapTiles layer (verified) | Attribute mapping to today's tag keys | Decisions (2026-12-20) |
 | --- | --- | --- | --- |
-| Buildings | `building` (z13-z14) | `render_height` -> `height` (0 or missing keeps the 4 m default); `render_min_height` -> `min_height`; feature id present on all features | `hide_3d=true` features (115 of 657 tile-wide): skip or include like today's `building:part` |
-| Roads | `transportation` lines, class in motorway/trunk/primary/secondary/tertiary/minor/service, `ramp=1` -> `_link` variants | class -> `highway` tag so today's width defaults apply; no `lanes` attribute exists, so widths use today's class defaults (also today's behavior for ways without the tag) | `brunnel=tunnel` present (225 tile-wide); today roads are not tunnel-filtered — keep or exclude |
-| Water | `water` polygons, class in lake/pond/river/canal/reservoir | class -> `natural`/`water` keys; `intermittent=1` -> exclusion; `brunnel=tunnel` -> exclusion; `id` attribute present | `swimming_pool` class exists in tiles but is not in today's filter — exclude for parity |
-| Green | `landcover` class=wood, or class=grass with subclass in grass/meadow/park/grassland | class/subclass -> `landuse`/`leisure`/`natural` keys | proposed subclass list excludes scrub/garden/flowerbed, which today's filter also excludes; `park` and `landuse` layers carry no classes in today's filter |
-| Rail | `transportation` class=rail, subclass in rail/light_rail/tram/narrow_gauge | subclass -> `railway` tag; `brunnel=tunnel` -> exclusion | `subclass=subway` exists in tiles (23 tile-wide); today it is selected then dropped — decide deliberately |
+| Buildings | `building` (z13-z14) | `render_height` -> `height` (0 or missing keeps the 4 m default); `render_min_height` -> `min_height`; feature id present on all features | `hide_3d=true` features skipped for now; a future toggle may include them |
+| Roads | `transportation` lines, class in motorway/trunk/primary/secondary/tertiary/minor/service, `ramp=1` -> `_link` variants | class -> `highway` tag so today's width defaults apply; no `lanes` attribute exists, so widths use today's class defaults (also today's behavior for ways without the tag) | `brunnel=tunnel` kept included (parity with today) |
+| Water | `water` polygons, class in lake/pond/river/canal/reservoir | class -> `natural`/`water` keys; `intermittent=1` -> exclusion; `brunnel=tunnel` -> exclusion; `id` attribute present | `swimming_pool` class excluded (not in today's filter) |
+| Green | `landcover` class=grass (all subclasses) or class=wood | class/subclass -> `landuse`/`leisure`/`natural` keys | all grass subclasses included (deliberately broader than today's filter: scrub/garden/flowerbed now count as green) |
+| Rail | `transportation` class=rail, subclass in rail/light_rail/tram/narrow_gauge | subclass -> `railway` tag; `brunnel=tunnel` -> exclusion | subway dropped for now (parity with today's effective output); a future toggle may include it |
 
 The mapping writes today's tag keys, so `ResolveBuildingHeight`,
 `ResolveRoadWidth`, and the exclusion logic keep working unchanged.
@@ -252,35 +252,32 @@ They follow from reading the current implementation.
    stability principle preserves component and parameter names; the
    description should describe the tile URL template once the source changes.
 
-## Open decisions
+## Decisions (2026-12-20)
 
-Resolved by the spike: height parity (confirmed, `render_height` on all probe
-buildings) and the decoder question (purpose-built proven, no dependency
-recommended). Remaining, all Pascal's call:
+Resolved by the spike: height parity (confirmed) and the decoder question
+(purpose-built, no dependency). Decided with Pascal on 2026-12-20:
 
-1. **`hide_3d` buildings (the `building:part` question).** Tiles have no
-   separate part class; 115 of 657 tile buildings carry `hide_3d=true` (11 of
-   84 in the probe box), typically duplicate outlines or underground parts.
-   Skip them (recommended) or include them like today's `building:part`.
-2. **Subway rail.** `subclass=subway` exists in tiles (23 tile-wide). Today
-   the query selects subway and the parse filter drops it. Keep dropped
-   (parity) or include deliberately.
-3. **Road tunnels.** Today roads are not tunnel-filtered (unlike water and
-   rail). Tiles carry `brunnel=tunnel` (225 tile-wide). Keep included
-   (parity) or exclude.
-4. **Green subclass list.** Proposed: landcover class=wood, or class=grass
-   with subclass in {grass, meadow, park, grassland}; scrub/garden/flowerbed
-   stay excluded, matching today's filter. Confirm or adjust.
-5. **`OSM URL` input semantics.** Repurposing it from Overpass endpoint to
-   tile URL template breaks existing custom Overpass URLs (the input is
-   documented as a legacy/advanced override). Repurpose with a migration note
-   (recommended), or keep Overpass selectable during a transition.
-6. **Tile freshness.** Build-stamped URLs are immutable per build, so the
-   decision is the TileJSON revalidation interval (proposed: at most every
-   6-12 h) rather than a per-tile TTL. `Status` notes the data build date.
-7. **Provider usage policy at plugin scale.** Free providers have fair-use
-   expectations; the template input gives a self-hosted escape hatch. Monitor
-   and document.
+1. **`hide_3d` buildings: skipped for now.** Tiles have no separate part
+   class; `hide_3d=true` marks duplicate outlines and underground parts.
+2. **Subway rail: dropped for now** (parity with today's effective output).
+3. **Road tunnels: kept included** (parity; today roads are not
+   tunnel-filtered).
+4. **Green: all landcover class=grass subclasses plus class=wood.**
+   Deliberately broader than today's filter — scrub, garden and flowerbed
+   now count as green.
+5. **`OSM URL` input: repurposed to a tile URL template** with a migration
+   note in the docs; empty input uses the built-in provider.
+6. **Freshness: TileJSON re-fetched at most every 6-12 hours**; `Status`
+   shows the data build date.
+
+**Future option, not in the current scope:** a single "show hidden" toggle
+covering `hide_3d` building parts, subway rail and underground features,
+so users can opt into the hidden cluster later. Kept simple for now per
+Pascal's instruction.
+
+**Still open:** provider usage policy at plugin scale (monitor and document;
+the template input is the self-hosted escape hatch), and the phase 6 gate on
+retiring the Overpass path after parity is verified in validation.
 
 ## Success metrics
 
