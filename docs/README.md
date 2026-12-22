@@ -60,6 +60,7 @@ and measured limits.
 - [Remote rasters and GeoPackage](technical/REMOTE_RASTERS_AND_GEOPACKAGE.md)
 - [Reader correctness](technical/READER_INTEGRITY.md)
 - [Service reliability and remaining raster work](technical/SERVICE_RELIABILITY.md)
+- [OSM context from vector tiles](technical/OSM_VECTOR_TILES.md)
 - [Source compatibility review](technical/SOURCE_COMPATIBILITY_REVIEW.md)
 - [Reader validation findings](technical/READER_VALIDATION.md)
 
