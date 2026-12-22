@@ -57,6 +57,7 @@ public static class OsmTileMapping
         ArgumentNullException.ThrowIfNull(load);
         ArgumentNullException.ThrowIfNull(options);
         policy ??= new ServiceRequestPolicy();
+        var parseTimer = System.Diagnostics.Stopwatch.StartNew();
         var polygonGroups = new Dictionary<(string Category, long Id), PolygonGroup>();
         var lineGroups = new Dictionary<(string Category, long Id), LineGroup>();
         var syntheticId = long.MinValue;
@@ -173,7 +174,8 @@ public static class OsmTileMapping
         return new OsmDataSet(buildings, roads, water, green, rails)
         {
             UnavailableCategories = new List<string>(),
-            CachedCategories = new List<string>()
+            CachedCategories = new List<string>(),
+            Metrics = load.Metrics with { ParseMilliseconds = parseTimer.ElapsedMilliseconds }
         };
     }
 

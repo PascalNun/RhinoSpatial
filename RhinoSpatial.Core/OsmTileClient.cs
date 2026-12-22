@@ -20,7 +20,10 @@ public sealed record OsmTileRequestOptions
 
 public sealed record OsmTileData(int Zoom, int X, int Y, IReadOnlyList<MvtLayer> Layers);
 
-public sealed record OsmTileLoadResult(IReadOnlyList<OsmTileData> Tiles, string TemplateUrl, int Zoom);
+public sealed record OsmTileLoadResult(IReadOnlyList<OsmTileData> Tiles, string TemplateUrl, int Zoom)
+{
+    public OsmLoadMetrics Metrics { get; init; } = new();
+}
 
 /// <summary>
 /// Loads vector tiles for a study box: TileJSON discovery with a bounded
@@ -49,6 +52,12 @@ public sealed class OsmTileClient
     private readonly SemaphoreSlim _fetchGate = new(MaxParallelFetches, MaxParallelFetches);
 
     private sealed record TileJsonEntry(string TemplateUrl, DateTimeOffset FetchedUtc);
+
+    private sealed class FetchCounter
+    {
+        internal int Requests;
+        internal long Bytes;
+    }
 
     public OsmTileClient(HttpClient? http = null, ServiceRequestPolicy? policy = null, string? cacheDirectory = null)
     {
@@ -87,13 +96,17 @@ public sealed class OsmTileClient
         var zoom = TileMath.SelectZoom(options.BoundingBox4326, options.MinZoom, options.MaxZoom, options.MaxTiles);
         var tiles = TileMath.TilesCovering(options.BoundingBox4326, zoom);
         progress?.Invoke($"OSM tiles: {tiles.Count} tile(s) at z{zoom}");
+        var counter = new FetchCounter();
         var loaded = await Task.WhenAll(tiles.Select(t => LoadOneAsync(templateUrl, zoom, t.X, t.Y,
-            options.MaxTileBytes, layerFilter, progress, token))).ConfigureAwait(false);
-        return new OsmTileLoadResult(loaded, templateUrl, zoom);
+            options.MaxTileBytes, layerFilter, progress, counter, token))).ConfigureAwait(false);
+        return new OsmTileLoadResult(loaded, templateUrl, zoom)
+        {
+            Metrics = new OsmLoadMetrics { HttpRequestsStarted = counter.Requests, ResponseBytes = counter.Bytes }
+        };
     }
 
     private async Task<OsmTileData> LoadOneAsync(string templateUrl, int zoom, int x, int y, int maxTileBytes,
-        ISet<string>? layerFilter, Action<string>? progress, CancellationToken token)
+        ISet<string>? layerFilter, Action<string>? progress, FetchCounter counter, CancellationToken token)
     {
         var url = templateUrl.Replace("{z}", zoom.ToString()).Replace("{x}", x.ToString()).Replace("{y}", y.ToString());
         if (_memory.TryGet(url, out var cached))
@@ -142,6 +155,8 @@ public sealed class OsmTileClient
             {
                 throw new InvalidDataException($"OSM tile z{zoom}/{x}/{y}: {ex.Message}", ex);
             }
+            Interlocked.Increment(ref counter.Requests);
+            Interlocked.Add(ref counter.Bytes, bytes.Length);
             _disk.Store(url, bytes);
             _memory.Store(url, decoded, bytes.Length);
             return new OsmTileData(zoom, x, y, decoded);

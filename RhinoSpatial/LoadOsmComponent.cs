@@ -1,5 +1,6 @@
 using System.Threading;
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Data;
@@ -10,8 +11,8 @@ namespace RhinoSpatial
 {
     public class LoadOsmComponent : GH_TaskCapableComponent<LoadOsmComponent.SolveResults>
     {
-        private const string DefaultOverpassUrl = "https://overpass-api.de/api/interpreter";
-        private readonly OsmClient _osmClient = new();
+        // The default client constructor shares the static tile caches across components.
+        private readonly OsmTileClient _tileClient = new();
         private readonly OsmPlanCache _roadPlan = new();
         private readonly OsmPlanCache _waterPlan = new();
         private int _progressVersion;
@@ -62,7 +63,7 @@ namespace RhinoSpatial
 
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
-            pManager.AddTextParameter("OSM Service URL", "OSM URL", "Legacy/advanced override for the Overpass API endpoint. Leave empty to use the built-in RhinoSpatial OSM source.", GH_ParamAccess.item);
+            pManager.AddTextParameter("OSM Service URL", "OSM URL", "Optional tile source: a TileJSON URL or a {z}/{x}/{y} tile URL template. Leave empty to use the built-in OpenFreeMap source.", GH_ParamAccess.item);
             pManager.AddTextParameter("Spatial Context", "Spatial Context", "Shared RhinoSpatial spatial context.", GH_ParamAccess.item);
             pManager.AddBooleanParameter("Buildings", "Buildings", "Include OSM building massing geometry.", GH_ParamAccess.item, true);
             pManager.AddBooleanParameter("Road", "Road", "Include major street and road study surfaces.", GH_ParamAccess.item, true);
@@ -242,19 +243,38 @@ namespace RhinoSpatial
             }
 
             var timer = System.Diagnostics.Stopwatch.StartNew();
-            var dataSet = _osmClient.LoadDataAsync(new OsmRequestOptions
+            var layerFilter = new HashSet<string>(StringComparer.Ordinal);
+            if (requestData.IncludeBuildings) layerFilter.Add("building");
+            if (requestData.IncludeRoads || requestData.IncludeRail) layerFilter.Add("transportation");
+            if (requestData.IncludeWater) layerFilter.Add("water");
+            if (requestData.IncludeGreen) layerFilter.Add("landcover");
+            var load = _tileClient.LoadTilesAsync(new OsmTileRequestOptions
             {
-                BaseUrl = requestData.BaseUrl,
+                SourceUrl = requestData.BaseUrl,
+                BoundingBox4326 = queryBoundingBox
+            }, layerFilter, progress, token).GetAwaiter().GetResult();
+            var dataSet = OsmTileMapping.Map(load, new OsmTileMapOptions
+            {
                 BoundingBox4326 = queryBoundingBox,
                 IncludeBuildings = requestData.IncludeBuildings,
                 IncludeRoads = requestData.IncludeRoads,
                 IncludeWater = requestData.IncludeWater,
                 IncludeGreen = requestData.IncludeGreen,
                 IncludeRail = requestData.IncludeRail
-            }, progress, token).GetAwaiter().GetResult();
+            }, null, token);
 
             var dataMilliseconds = timer.ElapsedMilliseconds;
             timer.Restart();
+            // The tile client enforces its own network deadline; geometry gets a
+            // separate budget so a slow union cannot masquerade as a network timeout.
+            return SourceSolveDeadline.Run(token,
+                ct => SolveGeometry(requestData, dataSet, load, dataMilliseconds, timer, ct, progress),
+                "OSM geometry processing");
+        }
+
+        private SolveResults SolveGeometry(RequestData requestData, OsmDataSet dataSet, OsmTileLoadResult load,
+            long dataMilliseconds, System.Diagnostics.Stopwatch timer, CancellationToken token, Action<string> progress)
+        {
             var geometryFailures = 0;
             var geometryNotes = new System.Collections.Generic.List<string>();
             void ReportGeometry(string message) { geometryFailures++; if (geometryNotes.Count < 4) geometryNotes.Add(message); }
@@ -289,11 +309,18 @@ namespace RhinoSpatial
                 dataSet.Rails.Count;
 
             var metrics = dataSet.Metrics;
-            var loadingNote = $" HTTP started: {metrics.HttpRequestsStarted}; response data: {metrics.ResponseBytes / 1024.0:0.#} KiB; relations fetched/reused: {metrics.RelationsFetched}/{metrics.RelationsReused}; parse: {metrics.ParseMilliseconds} ms.";
+            var sourceNote = $"Source: {HostOf(load.TemplateUrl)}, z{load.Zoom}, {load.Tiles.Count} tile(s)";
+            var timingNote = $" Data: {dataMilliseconds} ms; geometry: {timer.ElapsedMilliseconds} ms; {totalFeatureCount} source features.";
             var topologyNote = $" Topology groups: {topology.Statistics.Groups}; operations: {topology.Statistics.UnionOperations + topology.Statistics.BufferOperations + topology.Statistics.DifferenceOperations}; peak input: {topology.Statistics.PeakOperationInputCoordinates} points; topology: {topology.Statistics.TopologyMilliseconds:0} ms.";
             if (topology.Statistics.RoadBlocks > 0) topologyNote += $" Processed {topology.Statistics.RoadBlocks} enclosed road blocks separately.";
             if (topology.Statistics.ReusedLayers > 0) topologyNote += $" Reused {topology.Statistics.ReusedLayers} plan layer(s) at the current elevation.";
             var geometryNote = geometryFailures == 0 ? "" : $" Skipped {geometryFailures} OSM feature(s) during geometry conversion: {string.Join("; ", geometryNotes)}.";
+            var hasWarnings = geometryFailures > 0 || dataSet.UnavailableCategories.Count > 0 ||
+                dataSet.CachedCategories.Count > 0 || !string.IsNullOrWhiteSpace(dataSet.StatusNote);
+            // Raw metrics only accompany warnings; the plain summary leads otherwise.
+            var detailNote = hasWarnings
+                ? $" HTTP requests: {metrics.HttpRequestsStarted}; response data: {metrics.ResponseBytes / 1024.0:0.#} KiB; parse: {metrics.ParseMilliseconds} ms." + topologyNote
+                : "";
             return new SolveResults
             {
                 Buildings = buildingTree,
@@ -303,7 +330,7 @@ namespace RhinoSpatial
                 Rail = railTree,
                 Status = totalFeatureCount == 0
                     ? "No OSM geometry was returned inside the current Spatial Context. " + dataSet.StatusNote + geometryNote
-                    : BuildStatusMessage(requestData, dataSet) + $" Data: {dataMilliseconds} ms; geometry: {timer.ElapsedMilliseconds} ms; {totalFeatureCount} source features." + loadingNote + topologyNote + geometryNote,
+                    : $"{BuildStatusMessage(requestData, dataSet)} {sourceNote}.{timingNote}{detailNote}{geometryNote}",
                 MessageLevel = geometryFailures > 0 ? GH_RuntimeMessageLevel.Warning : ResolveMessageLevel(totalFeatureCount, dataSet)
             };
         }
@@ -330,7 +357,7 @@ namespace RhinoSpatial
             }
             try
             {
-                return SourceSolveDeadline.Run(token, ct => Compute(requestData, ct, Progress));
+                return Compute(requestData, token, Progress);
             }
             catch (Exception ex)
             {
@@ -450,25 +477,22 @@ namespace RhinoSpatial
 
         private static string ResolveBaseUrl(string? baseUrl)
         {
-            if (string.IsNullOrWhiteSpace(baseUrl))
-            {
-                return DefaultOverpassUrl;
-            }
+            // Empty means the built-in tile source. Scheme-prefix validation (not
+            // Uri.TryCreate) so {z}/{x}/{y} templates remain valid input.
+            if (string.IsNullOrWhiteSpace(baseUrl)) return string.Empty;
+            var trimmed = baseUrl.Trim();
+            return trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                   trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                ? trimmed
+                : string.Empty;
+        }
 
-            var trimmedBaseUrl = baseUrl.Trim();
-            if (!Uri.TryCreate(trimmedBaseUrl, UriKind.Absolute, out var uri))
-            {
-                return DefaultOverpassUrl;
-            }
-
-            var scheme = uri.Scheme;
-            if (!string.Equals(scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-            {
-                return DefaultOverpassUrl;
-            }
-
-            return trimmedBaseUrl;
+        private static string HostOf(string url)
+        {
+            var schemeEnd = url.IndexOf("://", StringComparison.Ordinal);
+            var rest = schemeEnd >= 0 ? url[(schemeEnd + 3)..] : url;
+            var slash = rest.IndexOf('/');
+            return slash >= 0 ? rest[..slash] : rest;
         }
     }
 }

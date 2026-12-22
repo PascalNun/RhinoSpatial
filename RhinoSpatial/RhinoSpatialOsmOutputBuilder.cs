@@ -807,29 +807,6 @@ namespace RhinoSpatial
             };
         }
 
-        private static double ResolveRailWidth(IReadOnlyDictionary<string, string?> tags)
-        {
-            if (TryGetTagLength(tags, "width", out var widthMeters))
-            {
-                return Math.Max(widthMeters, 3.0);
-            }
-
-            if (!tags.TryGetValue("railway", out var railwayType) || string.IsNullOrWhiteSpace(railwayType))
-            {
-                return 4.0;
-            }
-
-            return railwayType switch
-            {
-                "rail" => 5.0,
-                "light_rail" => 4.0,
-                "tram" => 3.5,
-                "subway" => 4.5,
-                "narrow_gauge" => 3.5,
-                _ => 4.0
-            };
-        }
-
         private static bool TryGetTagLength(IReadOnlyDictionary<string, string?> tags, string key, out double meters)
         {
             meters = 0.0;
