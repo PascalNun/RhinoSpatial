@@ -144,7 +144,6 @@ follow the catalogue. For current build and test commands, use
 | ID | Region | Source | URL | Current Use |
 | --- | --- | --- | --- | --- |
 | `osm-default` | Global planet, regenerated on the provider schedule | Built-in OpenFreeMap vector tiles (TileJSON discovery, no API key) | `https://tiles.openfreemap.org/planet` | Curated Buildings / Road / Water / Green / Rail contextual outputs from pre-rendered tiles; build-stamped immutable URLs with disk + memory cache. Recorded Berlin fixtures in `sandbox/fixtures/osm-tiles` back the offline suites. |
-| `osm-overpass-legacy` | Global where Overpass has coverage | Legacy Overpass query workflow | `https://overpass-api.de/api/interpreter` | Previous query path, retained until the retirement gate in [the tile plan](technical/OSM_VECTOR_TILES.md); removed afterwards. |
 
 ### Google 3D Tiles Viewer
 
@@ -328,7 +327,7 @@ local raster reads and remote BigTIFF remain follow-up work.
 
 ## Service reliability validation (2026-11-02)
 
-The [service reliability reference](technical/SERVICE_RELIABILITY.md) describes request and cache behavior. The [reproduction guide](../examples/RELIABILITY_WORKFLOWS.md) contains 52 offline checks, a loopback WMS/WCS/OSM fixture server, exact public-service commands and measured limits. Run `reliability-check` locally; it also runs in macOS/Windows CI.
+The [service reliability reference](technical/SERVICE_RELIABILITY.md) describes request and cache behavior. The [reproduction guide](../examples/RELIABILITY_WORKFLOWS.md) contains 41 offline checks, a loopback WMS/WCS fixture server, exact public-service commands and measured limits. Run `reliability-check` locally; it also runs in macOS/Windows CI.
 
 Live Core checks parsed GeoMet's 39,668,951-byte WMS catalogue (7,606 layers), NRW 100×100 terrain (1,907 bytes), and USGS native EPSG:3857 100×100 terrain (65,924-byte TIFF extracted from a 68,591-byte multipart response). A forced geographic USGS subset returned HTTP 404; the native request succeeded. Overpass returned HTTP 502, so new OSM evidence is offline. Native Rhino cancellation, preview, saved-definition and package checks remain pending.
 
@@ -366,12 +365,13 @@ additional wrapped CityJSONFeature adapter in 0.5.0. Its native bbox,
 per-page transforms and 0.1 count convention are handled separately from ordinary
 GeoJSON vector data. Downloaded CityJSON remains a separate file-import route.
 
-`building-api-check` has 26 deterministic cases; `osm-loading-check` adds seven
-category/cache/geometry cases. Both run in macOS and Windows CI. Native macOS
-checks cover valid API Breps, definition persistence and all OSM categories using
-controlled responses. Live Overpass returned HTTP 502 or an HTML backend error
-on this date; those probes do not establish live OSM completeness. See the
-[reproduction notes](../examples/RELIABILITY_WORKFLOWS.md#osm-retry-and-category-checks--2026-12-11).
+`building-api-check` has 26 deterministic cases. The dated `osm-loading-check`
+category/cache/geometry cases ran against the retired Overpass path and were
+removed with it. Native macOS checks on this date covered valid API Breps,
+definition persistence and all OSM categories using controlled responses. Live
+Overpass returned HTTP 502 or an HTML backend error on this date; those probes
+do not establish live OSM completeness. Current OSM evidence comes from the
+offline tile fixtures and suites listed above.
 
 
 ### Additional building delivery candidates

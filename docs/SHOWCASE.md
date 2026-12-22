@@ -140,7 +140,7 @@ site studies.
 
 Available context groups include buildings, roads, water, green/open space,
 and rail. Leave the OSM URL empty to use the built-in public source, or provide
-an Overpass API endpoint as an advanced override.
+a TileJSON URL or a `{z}/{x}/{y}` tile template as an advanced override.
 
 ![OSM context workflow](images/workflow-07-osm-context.jpg)
 

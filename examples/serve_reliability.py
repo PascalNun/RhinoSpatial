@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
-"""Loopback-only WMS/WCS/Overpass fixtures for development cancellation checks."""
+"""Loopback-only WMS/WCS fixtures for development cancellation checks."""
 import argparse
-import json
-import re
 import struct
 import time
 import urllib.parse
@@ -77,23 +75,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(data, "image/tiff", scenario)
         else:
             self.send_error(404)
-
-    def do_POST(self):
-        path = urllib.parse.urlsplit(self.path).path.strip("/").split("/")
-        if len(path) != 2 or path[1] != "osm" or path[0].split("-", 1)[0] not in {"normal", "slow", "truncated", "oversized"}:
-            self.send_error(404)
-            return
-        length = int(self.headers.get("Content-Length", "0"))
-        if length < 0 or length > 65536:
-            self.send_error(413)
-            return
-        query = urllib.parse.parse_qs(self.rfile.read(length).decode()).get("data", [""])[0]
-        match = re.search(r"\((-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)\)", query)
-        south, west, north, east = map(float, match.groups()) if match else (52.5, 13.4, 52.501, 13.401)
-        data = {"elements": [{"type": "way", "id": 1, "tags": {"highway": "residential"}, "geometry": [
-            {"lon": west + (east - west) * .25, "lat": south + (north - south) * .25},
-            {"lon": west + (east - west) * .75, "lat": south + (north - south) * .75}]}]}
-        self.reply(json.dumps(data).encode(), "application/json", path[0].split("-", 1)[0])
 
     def log_message(self, format_string, *args):
         # Do not log source URLs or user queries.

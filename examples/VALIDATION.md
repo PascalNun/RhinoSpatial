@@ -4,7 +4,9 @@ This is the maintainer checklist for a release. For ordinary use, start with the
 [visual workflow](../docs/SHOWCASE.md) or [project-data guide](../docs/WORKING_WITH_PROJECT_DATA.md).
 Each result describes what was tested. Automated checks also run on macOS
 and Windows. Unchecked native items remain pending and are not implied by a successful
-console or CI run. The public package is 0.5.0 Beta.
+console or CI run. The public package is 0.5.0 Beta. Dated OSM entries before
+2026-12-20 describe the retired Overpass query path; the current source is
+pre-rendered vector tiles (see [OSM context from vector tiles](../docs/technical/OSM_VECTOR_TILES.md)).
 
 ## 0.5.0 Beta package checks — 2026-12-14
 
@@ -136,7 +138,7 @@ therefore the OSM result above establishes controlled loading and conversion,
 not live-provider completeness or dense-area performance. Complete multi-layer
 studies, vertical reference comparisons and native Windows acceptance remain
 separate requirements. Copyable inputs are in the [API example](COMPATIBILITY_WORKFLOWS.md#load-buildings-from-an-api)
-and [OSM reproduction notes](RELIABILITY_WORKFLOWS.md#osm-retry-and-category-checks--2026-12-11).
+and the OSM reproduction notes for that date.
 
 ## OSM footprint and recovery follow-up — 2026-12-11
 
@@ -179,7 +181,7 @@ overlapping water, invalid holes, road merging, cancellation and a coordinate
 limit. All 150 disconnected roads produced distinct valid surfaces, with at
 most 69 input coordinates in an individual topology operation.
 
-The small [live probe](RELIABILITY_WORKFLOWS.md#osm-retry-and-category-checks--2026-12-11)
+The small live probe on that date
 ended with an error page from the service. The [controlled checks](RELIABILITY_WORKFLOWS.md#osm-requests-and-geometry-processing)
 establish behavior on known inputs. Dense live studies and normal Grasshopper
 solutions still need the checks below.
@@ -546,8 +548,9 @@ workflow across sources; the cases below retain exact inputs for regression work
 - load `Road` and confirm the road region is continuous and stable
 - load `Water`, `Green`, and `Rail`
 - confirm category outputs feel trustworthy
-- confirm OSM still works gracefully when one category fails or times out
-- confirm status output stays readable during partial OSM failures
+- repeat a load and confirm `Status` reports cached tiles and no new requests; disconnect the network and confirm the loaded area still solves
+- confirm a study area beyond the 64-tile budget fails with a clear limit instead of a timeout
+- confirm status output stays readable during partial tile failures
 
 ## Google 3D Tiles Viewer
 

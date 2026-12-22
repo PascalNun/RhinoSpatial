@@ -10,7 +10,7 @@ results are in the [service guide](../../examples/RELIABILITY_WORKFLOWS.md).
 | Area | Status | Behavior or required evidence |
 | --- | --- | --- |
 | WMS/WCS service loading | Available in 0.5.0 | Cancellable requests, response limits, completed caches and validated file reuse |
-| OSM tile loading | Available on main | Build-stamped immutable tiles, bounded parallel fetch, disk + memory cache, separate network/geometry deadlines; the Overpass path is pending its retirement gate |
+| OSM tile loading | Available on main | Build-stamped immutable tiles, bounded parallel fetch, disk + memory cache, separate network/geometry deadlines |
 | OSM road and water processing | Available in 0.5.0 | Spatial groups, bounded topology operations, preserved holes and measurements; representative dense-area and native checks remain necessary |
 | Local terrain windows | Planned | Read selected TIFF samples without allocating a full elevation grid |
 | Remote BigTIFF | Planned | Bounded 64-bit metadata and offset handling, verified with remote image/elevation fixtures |
@@ -54,7 +54,7 @@ WFS metadata shares the bounded helper used during reference discovery.
 
 ### Budget selection
 
-The measured large WMS catalogue was approximately 40 MB, so the metadata budget is 64 MiB. The [limit table and live results](../../examples/RELIABILITY_WORKFLOWS.md#limits-and-cache-behavior) record transfer, decode, geometry and deadline limits. Tests cover known/unknown Content-Length, corruption, cache coordination and resource guards. A compressed-byte limit alone is not a decoded-memory bound; error bodies are bounded too. The recorded Overpass probe returned HTTP 502; OSM validation uses offline fixtures.
+The measured large WMS catalogue was approximately 40 MB, so the metadata budget is 64 MiB. The [limit table and live results](../../examples/RELIABILITY_WORKFLOWS.md#limits-and-cache-behavior) record transfer, decode, geometry and deadline limits. Tests cover known/unknown Content-Length, corruption, cache coordination and resource guards. A compressed-byte limit alone is not a decoded-memory bound; error bodies are bounded too. OSM validation uses the recorded offline tile fixtures.
 
 ### Validation requirements
 
@@ -71,10 +71,10 @@ Rhino checks.
 
 ## OSM loading and recovery
 
-The OSM source changed from Overpass queries to pre-rendered vector tiles; see
+The OSM source is pre-rendered vector tiles; see
 [OSM context from vector tiles](OSM_VECTOR_TILES.md) for the plan, spike
-evidence and decisions. The Overpass-specific request coordination and relation
-resolution described here previously are removed with the retirement gate.
+evidence and decisions. The previous Overpass query path, with its request
+coordination and relation resolution, was retired on 2026-12-20.
 
 ### Requests, caching and cancellation
 

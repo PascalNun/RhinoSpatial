@@ -205,7 +205,7 @@ geometry decoding is estimated at 300-400 lines, no dependency needed).
    `LoadDataAsync` is swapped; `Status` source notes updated; the `OSM URL`
    input semantics decision implemented (TileJSON URL or `{z}/{x}/{y}`
    template, empty = built-in OpenFreeMap).
-5. **Validation and docs (in progress).** Documentation updated
+5. **Validation and docs (completed — 07b7845; live timings and native Rhino checks remain on Pascal's checklist).** Documentation updated
    ([COMPONENT_REFERENCE.md](../COMPONENT_REFERENCE.md) Load OSM section,
    [SERVICE_RELIABILITY.md](SERVICE_RELIABILITY.md), README,
    [CHANGELOG](../../CHANGELOG.md),
@@ -221,11 +221,11 @@ geometry decoding is estimated at 300-400 lines, no dependency needed).
    [TEST_SOURCES.md](../TEST_SOURCES.md) catalogue, and
    [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md) if a decoder
    dependency was added.
-6. **Retire the Overpass path (awaiting Pascal's go).** Delete
+6. **Retire the Overpass path (completed — aad153b, on Pascal's go).** Deleted
    `OsmClient` query building, `OsmRequestCoordinator`,
-   `OsmRelationResolver`, and the relation cache after tile parity is
-   verified. Keep `OsmGeometryProcessor`, the output builder, `OsmPlanCache`,
-   and the `OsmDataSet` models.
+   `OsmRelationResolver`, the relation cache and the five legacy sandbox
+   suites. Kept `OsmGeometryProcessor`, the output builder, `OsmPlanCache`,
+   and the `OsmDataSet` models; `OsmLoadMetrics` moved to `Models.cs`.
 7. **Efficiency pass (separate, after phase 6 and only on Pascal's go).**
    Once the tile path is complete and Overpass is retired, a dedicated pass
    looks for further efficiency, driven by measurements from the running

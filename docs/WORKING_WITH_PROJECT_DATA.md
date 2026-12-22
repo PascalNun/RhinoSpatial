@@ -121,7 +121,7 @@ A successful metadata check means the source can be identified; it does not prov
 | Imagery | WMTS services, world-file TIFF/PNG/JPEG placement and remote COG image windows |
 | Terrain | Supported ATOM tile feeds, remote COG elevation windows, shared affine placement and explicit errors for incomplete TIFF reads |
 | Buildings | Direct downloads, 3D APIs, STAC catalogues, CityJSON detail selection, sequences, geometry templates and [closed polysurfaces for complete solids](COMPONENT_REFERENCE.md#outputs-and-diagnostics) |
-| OpenStreetMap | [Reuse recent layers](../examples/RELIABILITY_WORKFLOWS.md#osm-requests-and-geometry-processing) when changing categories and update the elevation of unchanged road and water surfaces |
+| OpenStreetMap | [Cached tiles are reused](../examples/RELIABILITY_WORKFLOWS.md#osm-requests-and-geometry-processing) when changing categories, and unchanged road and water surfaces update their elevation |
 | Map references | Additional source metadata, GeoPackage catalog extents, remote COG headers and consistent supported coordinate identifiers |
 
 The beta also adds consistent service cancellation, bounded downloads and validated cache reuse. See the [service reliability guide](../examples/RELIABILITY_WORKFLOWS.md) for examples and limits.
