@@ -104,20 +104,18 @@ self-hosted or paid provider. Shortbread support is a separate mapping and not
 part of the first phase. Attribution: ODbL plus provider attribution, stated in
 the docs and `Status`.
 
-### Category mapping (hypothesis to verify in the spike)
+### Category mapping (verified in the spike)
 
-| Category | OpenMapTiles layer (candidate) | Attribute mapping to today's tag keys | Verify in spike |
+| Category | OpenMapTiles layer (verified) | Attribute mapping to today's tag keys | Decisions |
 | --- | --- | --- | --- |
-| Buildings | `building` | `render_height` -> `height`; `render_min_height` -> `min_height`; missing height keeps the 4 m default | layer minzoom, class values, height coverage, whether `building:part` exists |
-| Roads | `transportation` (line features) | class -> `highway` values (minor -> residential/unclassified, ramp -> `_link` variants) so today's width defaults still apply; `lanes` if present -> `lanes` | exact class values, ramp attribute, lanes availability |
-| Water | `water` (polygons) | class -> `natural`/`water` keys; `intermittent` attribute -> exclusion | class values, intermittent/covered/tunnel attributes |
-| Green | `landcover`, `landuse`, `park` | class -> `landuse`/`leisure`/`natural` keys | exact class values per layer |
-| Rail | `transportation` (rail classes) | class -> `railway` values; tunnel attribute -> exclusion | rail class values, tunnel attribute; decide the subway question deliberately (today it is selected then dropped) |
+| Buildings | `building` (z13-z14) | `render_height` -> `height` (0 or missing keeps the 4 m default); `render_min_height` -> `min_height`; feature id present on all features | `hide_3d=true` features (115 of 657 tile-wide): skip or include like today's `building:part` |
+| Roads | `transportation` lines, class in motorway/trunk/primary/secondary/tertiary/minor/service, `ramp=1` -> `_link` variants | class -> `highway` tag so today's width defaults apply; no `lanes` attribute exists, so widths use today's class defaults (also today's behavior for ways without the tag) | `brunnel=tunnel` present (225 tile-wide); today roads are not tunnel-filtered — keep or exclude |
+| Water | `water` polygons, class in lake/pond/river/canal/reservoir | class -> `natural`/`water` keys; `intermittent=1` -> exclusion; `brunnel=tunnel` -> exclusion; `id` attribute present | `swimming_pool` class exists in tiles but is not in today's filter — exclude for parity |
+| Green | `landcover` class=wood, or class=grass with subclass in grass/meadow/park/grassland | class/subclass -> `landuse`/`leisure`/`natural` keys | proposed subclass list excludes scrub/garden/flowerbed, which today's filter also excludes; `park` and `landuse` layers carry no classes in today's filter |
+| Rail | `transportation` class=rail, subclass in rail/light_rail/tram/narrow_gauge | subclass -> `railway` tag; `brunnel=tunnel` -> exclusion | `subclass=subway` exists in tiles (23 tile-wide); today it is selected then dropped — decide deliberately |
 
 The mapping writes today's tag keys, so `ResolveBuildingHeight`,
-`ResolveRoadWidth`, and the exclusion logic keep working unchanged. Where a
-tile attribute has no equivalent (for example `lanes`), behavior falls back to
-today's class defaults, which is also today's behavior for ways without the tag.
+`ResolveRoadWidth`, and the exclusion logic keep working unchanged.
 
 ### Geometry and dedupe
 
@@ -132,21 +130,66 @@ Zoom is chosen from the bbox size with a tile-count budget (proposed: at most
 
 ### MVT decoder
 
-MVT is protobuf-based. Two options: a small purpose-built decoder (layer,
-feature, geometry commands, tags; roughly 300-500 lines, fixture-tested), or
-the `Mapbox.VectorTile` package (dependency change requires package inspection
-and a `THIRD-PARTY-NOTICES.md` update). Repository policy prefers the
-purpose-built version unless the spike shows a genuine need. Decision after
-the spike.
+MVT is protobuf-based (Tile layers = field 3; Layer name = 1, features = 2,
+keys = 3, values = 4, extent = 5, version = 15; Feature id = 1, tags = 2,
+type = 3, geometry = 4; Value string = 1, float = 2, double = 3, int = 4,
+uint = 5, sint = 6, bool = 7). The spike proved a small purpose-built decoder
+is sufficient: ~150 lines for inspection, an estimated 300-400 lines with
+full geometry command decoding. **Resolved: purpose-built, no dependency**,
+fixture-tested in the sandbox pattern. Repository policy prefers this over
+adding `Mapbox.VectorTile`, which would also require a
+`THIRD-PARTY-NOTICES.md` update.
+
+## Spike results
+
+Read-only probe against OpenFreeMap on 2026-12-20, Berlin Mitte study box
+13.400-13.405 / 52.520-52.525 (the box where the Overpass probe returned 103
+buildings from a partial load in 19.2 s). z14, 4 tiles, minimal purpose-built
+MVT decoder (~150 lines for inspection; a production decoder with full
+geometry decoding is estimated at 300-400 lines, no dependency needed).
+
+- **Fetch:** 298 ms wall time with 4 parallel requests, 1.93 MB total
+  (105-428 ms per tile sequentially). Repeat loads from a disk cache need no
+  network. Against the 19.2 s incomplete Overpass load this is roughly 60x
+  on transfer alone; the 100x end-to-end target is plausible because the
+  geometry pipeline is unchanged.
+- **Tile URLs are build-stamped** (`.../planet/20261220_080001_pt/{z}/{x}/{y}.pbf`)
+  and immutable per build. The TileJSON document advertises the current build
+  and the full layer/field schema. Cache keys can use the full URL; freshness
+  becomes a TileJSON revalidation interval, not a tile TTL. maxzoom is 14, so
+  z14 is the finest available zoom; a site-sized box needs 1-4 tiles.
+- **Height parity confirmed.** All 84 tile buildings intersecting the study
+  box carry a positive `render_height`; `render_min_height` is present on all
+  features (mostly 0, with elevated parts at 2-28 m). The 4 m default remains
+  the fallback for 0/missing heights.
+- **Feature ids are present on 100% of features in every layer**, and 9,328
+  (layer, id) pairs appeared in more than one of the 4 tiles. Dedupe by
+  (layer, id) is required and sufficient.
+- **Building count:** 84 tile buildings in the box versus 103 from the
+  partial Overpass load. Same order of magnitude; differences are explained
+  by the Overpass load being incomplete, `hide_3d` part handling, and bbox
+  semantics (Overpass selects ways with a node inside; tiles are tested by
+  feature-envelope overlap). Not exact parity — the mapping decisions below
+  tune it.
+- **Roads:** classes primary/secondary/tertiary/minor/service present (no
+  motorway/trunk in this central tile), `ramp=1` on 22, `brunnel=tunnel` on
+  225, `brunnel=bridge` on 109. No `lanes` attribute exists in the schema.
+- **Rail:** class=rail with subclasses rail/light_rail/tram/subway present;
+  `brunnel=tunnel` available for the existing exclusion.
+- **Water:** classes pond/lake/river/swimming_pool with `intermittent` and
+  `id` on all features; `swimming_pool` is not in today's filter.
+- **Green:** landcover class=grass (1,189) with subclasses grass/scrub/park
+  (87)/garden/meadow/grassland, class=wood (8). The `park` and `landuse`
+  layers carry no classes that today's filter includes.
 
 ## Phases
 
-1. **Spike (decision gate).** Fetch tiles for the Berlin probe block from
-   OpenFreeMap; record layer names, class values, height/lane/id attributes,
-   zoom behavior, URL pattern, and end-to-end latency; compare category counts
-   against the Overpass probe (103 buildings). Produces the finalized mapping
-   table and a go/no-go on height and width parity. Read-only; recordings
-   become offline fixtures.
+1. **Spike (completed — see Spike results).** Fetched and decoded z14 tiles
+   for the Berlin probe block from OpenFreeMap; verified layer names, class
+   values, height/id attributes, zoom behavior, URL pattern, and latency;
+   compared category counts against the Overpass probe. Produced the verified
+   mapping table above and confirmed height parity. Recordings are retained
+   as offline fixtures for phase 2.
 2. **Core tile client.** Decoder, tile math, bounded-parallel fetcher with
    cancellation and byte limits, disk cache (reuse `SourceDownloadCache`),
    memory cache. Offline fixture suite in the sandbox pattern.
@@ -211,25 +254,33 @@ They follow from reading the current implementation.
 
 ## Open decisions
 
-1. **Height parity.** If tiles lack usable height attributes, extrusion
-   falls back to the 4 m default for all buildings — a real functionality
-   loss. Gate: spike result; fallback is keeping a hybrid source.
-2. **`building:part`.** Likely absent from tiles. Accept massing-only
-   buildings, or keep a secondary source for parts. Pascal decides.
-3. **`OSM URL` input semantics.** Repurposing it from Overpass endpoint to
+Resolved by the spike: height parity (confirmed, `render_height` on all probe
+buildings) and the decoder question (purpose-built proven, no dependency
+recommended). Remaining, all Pascal's call:
+
+1. **`hide_3d` buildings (the `building:part` question).** Tiles have no
+   separate part class; 115 of 657 tile buildings carry `hide_3d=true` (11 of
+   84 in the probe box), typically duplicate outlines or underground parts.
+   Skip them (recommended) or include them like today's `building:part`.
+2. **Subway rail.** `subclass=subway` exists in tiles (23 tile-wide). Today
+   the query selects subway and the parse filter drops it. Keep dropped
+   (parity) or include deliberately.
+3. **Road tunnels.** Today roads are not tunnel-filtered (unlike water and
+   rail). Tiles carry `brunnel=tunnel` (225 tile-wide). Keep included
+   (parity) or exclude.
+4. **Green subclass list.** Proposed: landcover class=wood, or class=grass
+   with subclass in {grass, meadow, park, grassland}; scrub/garden/flowerbed
+   stay excluded, matching today's filter. Confirm or adjust.
+5. **`OSM URL` input semantics.** Repurposing it from Overpass endpoint to
    tile URL template breaks existing custom Overpass URLs (the input is
-   documented as a legacy/advanced override). Repurpose with a migration note,
-   or keep Overpass selectable during a transition. Pascal decides.
-4. **Tile freshness cap.** Proposed at most 7 days with HTTP header
-   revalidation; `Status` notes cached use. Confirm the cap.
-5. **Decoder dependency.** Purpose-built versus `Mapbox.VectorTile`. After
-   the spike.
-6. **Provider usage policy at plugin scale.** Free providers have fair-use
+   documented as a legacy/advanced override). Repurpose with a migration note
+   (recommended), or keep Overpass selectable during a transition.
+6. **Tile freshness.** Build-stamped URLs are immutable per build, so the
+   decision is the TileJSON revalidation interval (proposed: at most every
+   6-12 h) rather than a per-tile TTL. `Status` notes the data build date.
+7. **Provider usage policy at plugin scale.** Free providers have fair-use
    expectations; the template input gives a self-hosted escape hatch. Monitor
    and document.
-7. **Subway handling.** Today the query selects subway and the parse filter
-   drops it. Decide deliberately in the mapping rather than inheriting the
-   inconsistency.
 
 ## Success metrics
 
