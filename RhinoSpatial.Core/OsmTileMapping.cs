@@ -21,7 +21,7 @@ public sealed record OsmTileMapOptions
 /// source feature arrive once per intersecting tile: polygon fragments are
 /// unioned back into full footprints, line fragments and parts are merged with
 /// LineMerger. Features are included whole when any fragment intersects the
-/// study box (no clipping), matching the Overpass path. Category decisions
+/// study box (no clipping). Category decisions
 /// follow docs/technical/OSM_VECTOR_TILES.md.
 /// </summary>
 public static class OsmTileMapping
@@ -140,8 +140,8 @@ public static class OsmTileMapping
             var polygons = group.Fragments.Count == 1
                 ? group.Fragments[0]
                 : UnionFragments(group.Fragments);
-            // One feature per source id, with flat outer/inner ring lists like
-            // the Overpass path; the output builder assigns holes to the
+            // One feature per source id, with flat outer/inner ring lists;
+            // the output builder assigns holes to the
             // smallest containing shell itself.
             var outerRings = polygons.Select(p => new LinearRing(p.Exterior)).ToList();
             var innerRings = polygons.SelectMany(p => p.Interiors).Select(r => new LinearRing(r)).ToList();

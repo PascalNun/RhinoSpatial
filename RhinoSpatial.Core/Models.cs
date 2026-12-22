@@ -168,6 +168,13 @@ namespace RhinoSpatial.Core
         Dictionary<string, string?> Tags
     ) { public string SourceType { get; init; } = "way"; }
 
+    public sealed record OsmLoadMetrics
+    {
+        public int HttpRequestsStarted { get; init; }
+        public long ResponseBytes { get; init; }
+        public long ParseMilliseconds { get; init; }
+    }
+
     public record OsmDataSet(
         List<OsmAreaFeature> Buildings,
         List<OsmLinearFeature> Roads,

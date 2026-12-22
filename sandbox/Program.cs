@@ -11,15 +11,10 @@ namespace RhinoSpatial.Sandbox
         {
             if (args.Length > 0 && args[0] == "osm-road-probe") { OsmGeometryChecks.ProbeRoads(); return; }
             if (args.Length > 0 && args[0] == "osm-geometry-check") { OsmGeometryChecks.Run(); return; }
-            if (args.Length > 0 && args[0] == "osm-coordination-check") { await OsmCoordinationChecks.RunAsync(); return; }
-            if (args.Length > 0 && args[0] == "osm-pipeline-check") { await OsmPipelineChecks.RunAsync(); return; }
-            if (args.Length > 0 && args[0] == "osm-ring-assembly-check") { await OsmRingAssemblyChecks.RunAsync(); return; }
             if (args.Length > 0 && args[0] == "stac-building-check") { await BuildingDeliveryChecks.RunStacAsync(); return; }
             if (args.Length > 0 && args[0] == "cityjson-feature-api-check") { await BuildingDeliveryChecks.RunWrappedAsync(); return; }
             if (args.Length > 0 && args[0] == "building-delivery") { try { await BuildingDeliveryChecks.ProbeAsync(args); } catch (Exception ex) { Console.Error.WriteLine(ex.Message); Environment.ExitCode=1; } return; }
             if (args.Length > 0 && args[0] == "building-api") { try { await BuildingApiChecks.ProbeAsync(args); } catch (Exception ex) { Console.Error.WriteLine(ex.Message); Environment.ExitCode=1; } return; }
-            if (args.Length > 0 && args[0] == "osm-probe") { try { await OsmLoadingChecks.ProbeAsync(args); } catch (Exception ex) { Console.Error.WriteLine(ex.Message); Environment.ExitCode=1; } return; }
-            if (args.Length > 0 && args[0] == "osm-loading-check") { await OsmLoadingChecks.RunAsync(); return; }
             if (args.Length > 0 && args[0] == "osm-tile-check") { OsmTileChecks.Run(); return; }
             if (args.Length > 0 && args[0] == "osm-tile-client-check") { await OsmTileClientChecks.RunAsync(); return; }
             if (args.Length > 0 && args[0] == "osm-tile-mapping-check") { OsmTileMappingChecks.Run(); return; }

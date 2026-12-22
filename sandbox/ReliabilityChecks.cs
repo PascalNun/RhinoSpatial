@@ -11,14 +11,10 @@ internal static class ReliabilityChecks
     private const string WcsXml = "<Capabilities version='2.0.1'><Contents><CoverageSummary><CoverageId>dem</CoverageId></CoverageSummary></Contents></Capabilities>";
     private const string WfsXml = "<WFS_Capabilities version='2.0.0'><FeatureTypeList><FeatureType><Name>site</Name><Title>Site</Title><DefaultCRS>EPSG:25833</DefaultCRS></FeatureType></FeatureTypeList></WFS_Capabilities>";
     private const string Description = "<CoverageDescriptions><CoverageDescription><CoverageId>dem</CoverageId><Envelope srsName='EPSG:25833' axisLabels='x y'><lowerCorner>0 0</lowerCorner><upperCorner>4 4</upperCorner></Envelope></CoverageDescription></CoverageDescriptions>";
-    private const string Road = "{\"elements\":[{\"type\":\"way\",\"id\":1,\"tags\":{\"highway\":\"residential\"},\"geometry\":[{\"lon\":13,\"lat\":52},{\"lon\":13.001,\"lat\":52.001}]}]}";
-    private const string Water = "{\"elements\":[{\"type\":\"way\",\"id\":2,\"tags\":{\"natural\":\"water\"},\"geometry\":[{\"lon\":13,\"lat\":52},{\"lon\":13.001,\"lat\":52},{\"lon\":13.001,\"lat\":52.001},{\"lon\":13,\"lat\":52}]}]}";
     private static WmsRequestOptions ImageOptions(string name = "site") => new()
     { BaseUrl = "https://fixture.test/wms", GetMapBaseUrl = "https://fixture.test/wms", LayerName = name, SrsName = "EPSG:25833", Width = 1024, Height = 1024 };
     private static WcsRequestOptions TerrainOptions(string name = "dem") => new()
     { BaseUrl = "https://fixture.test/wcs", CoverageId = name, SrsName = "EPSG:25833", BoundingBox = new(0, 0, 4, 4), Format = "image/tiff" };
-    private static OsmRequestOptions OsmOptions() => new()
-    { BaseUrl = "https://fixture.test/osm", IncludeBuildings = false, IncludeRoads = true, BoundingBox4326 = new(13, 52, 13.001, 52.001) };
 
     internal static async Task RunAsync()
     {
@@ -125,7 +121,7 @@ internal static class ReliabilityChecks
                         Require(!Directory.EnumerateFiles(dir).Any(), "TIFF decoder failure was ignored.");
                     }
                 });
-            foreach (var service in new[] { "WMS", "WCS", "WFS", "OSM" })
+            foreach (var service in new[] { "WMS", "WCS", "WFS" })
                 await Check(service + " cancellation reaches headers", async () =>
                 {
                     var entered = Signal(); using var cancel = new CancellationTokenSource();
@@ -134,22 +130,20 @@ internal static class ReliabilityChecks
                     {
                         "WMS" => new WmsClient(http, Cache()).DownloadImageAsync(ImageOptions(), cancel.Token),
                         "WCS" => new WcsClient(http, Cache()).DownloadCoverageAsync(TerrainOptions(), cancel.Token),
-                        "WFS" => new WfsClient(http).LoadCapabilitiesAsync("https://fixture.test/wfs", cancel.Token),
-                        _ => new OsmClient(http).LoadDataAsync(OsmOptions(), cancel.Token)
+                        _ => new WfsClient(http).LoadCapabilitiesAsync("https://fixture.test/wfs", cancel.Token)
                     };
                     await entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); cancel.Cancel(); await Fails<OperationCanceledException>(() => run); Require(h.Calls == 1, "Cancellation retried a request.");
                 });
-            foreach (var service in new[] { "WMS", "WCS", "OSM" })
+            foreach (var service in new[] { "WMS", "WCS" })
                 await Check(service + " cancellation reaches body and removes partial files", async () =>
                 {
-                    var dir = Cache(); var payload = service == "WCS" ? tiff : service == "OSM" ? Encoding.UTF8.GetBytes(Road) : png;
-                    var stream = new ProbeStream(payload, blockAt: 4); var h = new Handler((_, _) => Done(StreamResponse(stream, service == "WCS" ? "image/tiff" : service == "OSM" ? "application/json" : "image/png")));
+                    var dir = Cache(); var payload = service == "WCS" ? tiff : png;
+                    var stream = new ProbeStream(payload, blockAt: 4); var h = new Handler((_, _) => Done(StreamResponse(stream, service == "WCS" ? "image/tiff" : "image/png")));
                     using var http = new HttpClient(h); using var cancel = new CancellationTokenSource();
                     Task run = service switch
                     {
                         "WMS" => new WmsClient(http, dir).DownloadImageAsync(ImageOptions(), cancel.Token),
-                        "WCS" => new WcsClient(http, dir).DownloadCoverageAsync(TerrainOptions(), cancel.Token),
-                        _ => new OsmClient(http).LoadDataAsync(OsmOptions(), cancel.Token)
+                        _ => new WcsClient(http, dir).DownloadCoverageAsync(TerrainOptions(), cancel.Token)
                     };
                     await stream.Blocked.Task.WaitAsync(TimeSpan.FromSeconds(5)); cancel.Cancel(); await Fails<OperationCanceledException>(() => run);
                     Require(stream.Disposed && !Directory.EnumerateFiles(dir).Any() && h.Calls == 1, "Cancellation leaked a stream/file or fell back.");
@@ -223,64 +217,6 @@ internal static class ReliabilityChecks
                 var h = new Handler((_, _) => Done(Bytes(tiff, "image/tiff"))); using var http = new HttpClient(h); var dir = Cache();
                 var results = await Task.WhenAll(new WcsClient(http, dir).DownloadCoverageAsync(TerrainOptions()), new WcsClient(http, dir).DownloadCoverageAsync(TerrainOptions()));
                 Require(h.Calls == 1 && results.Count(r => r.UsedCachedFile) == 1, "Concurrent coverages did not coordinate.");
-            });
-            await Check("OSM valid data and pre-canceled cache access", async () =>
-            {
-                var h = new Handler((_, _) => Done(Bytes(Encoding.UTF8.GetBytes(Road), "application/json"))); using var http = new HttpClient(h); var client = new OsmClient(http);
-                Require((await client.LoadDataAsync(OsmOptions())).Roads.Count == 1, "Valid road was lost.");
-                using var cancel = new CancellationTokenSource(); cancel.Cancel(); await Fails<OperationCanceledException>(() => client.LoadDataAsync(OsmOptions(), cancel.Token)); Require(h.Calls == 1, "Canceled cache access contacted the server.");
-            });
-            foreach (var kind in new[] { "bytes", "elements", "coordinates" })
-                await Check("OSM " + kind + " limit cannot fall back", async () =>
-                {
-                    var body = kind == "elements" ? Road.Replace("[{", "[{\"type\":\"node\",\"id\":9},{", StringComparison.Ordinal) : Road;
-                    var policy = kind == "bytes" ? new ServiceRequestPolicy { MaximumOsmBytes = 16 } : kind == "elements" ? new ServiceRequestPolicy { MaximumOsmElements = 1 } : new ServiceRequestPolicy { MaximumOsmCoordinates = 1 };
-                    var h = new Handler((_, _) => Done(Bytes(Encoding.UTF8.GetBytes(body), "application/json"))); using var http = new HttpClient(h);
-                    await Fails<ServiceLimitException>(() => new OsmClient(http, policy).LoadDataAsync(OsmOptions())); Require(h.Calls == 1, "A resource limit retried another endpoint.");
-                });
-            await Check("OSM incomplete-query remark is not cached as success", async () =>
-            {
-                var h = new Handler((_, _) => Done(Bytes(Encoding.UTF8.GetBytes(Road.Replace("{\"elements\"", "{\"remark\":\"runtime error: Query timed out\",\"elements\"")), "application/json"))); using var http = new HttpClient(h); var client = new OsmClient(http);
-                await Fails<InvalidOperationException>(() => client.LoadDataAsync(OsmOptions()));
-                h.Reply = (_, _) => Done(Bytes(Encoding.UTF8.GetBytes(Road), "application/json")); Require((await client.LoadDataAsync(OsmOptions())).Roads.Count == 1 && h.Calls == 2, "Incomplete query became a cache hit.");
-            });
-            await Check("OSM reports provider category failure and retries the missing category", async () =>
-            {
-                var failWater = true;
-                var h = new Handler(async (r, _) =>
-                {
-                    var query = await r.Content!.ReadAsStringAsync(); var water = query.Contains("water", StringComparison.OrdinalIgnoreCase);
-                    return water && failWater ? new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("Unavailable") } : Bytes(Encoding.UTF8.GetBytes(water ? Water : Road), "application/json");
-                });
-                using var http = new HttpClient(h); var client = new OsmClient(http); var options = OsmOptions() with { IncludeWater = true };
-                var reduced = await client.LoadDataAsync(options); Require(reduced.Roads.Count == 1 && reduced.UnavailableCategories.Contains("Water"), "Category failure was hidden.");
-                failWater = false; var full = await client.LoadDataAsync(options); Require(full.WaterAreas.Count == 1 && full.UnavailableCategories.Count == 0, "Reduced aggregate was cached as complete.");
-            });
-            await Check("OSM cancellation during retry never reaches another attempt", async () =>
-            {
-                var sent = Signal(); using var cancel = new CancellationTokenSource();
-                var h = new Handler((_, _) => { sent.TrySetResult(); return Done(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("Busy") }); }); using var http = new HttpClient(h);
-                var run = new OsmClient(http).LoadDataAsync(OsmOptions() with { BaseUrl = "" }, cancel.Token); await sent.Task; cancel.Cancel(); await Fails<OperationCanceledException>(() => run); Require(h.Calls == 1, "Cancellation fell back to another endpoint.");
-            });
-            await Check("OSM cancellation after a completed category cannot return a reduced success", async () =>
-            {
-                var entered = Signal(); using var cancel = new CancellationTokenSource();
-                var h = new Handler(async (r, token) =>
-                {
-                    if ((await r.Content!.ReadAsStringAsync()).Contains("water", StringComparison.OrdinalIgnoreCase))
-                    { entered.TrySetResult(); await Task.Delay(Timeout.Infinite, token); }
-                    return Bytes(Encoding.UTF8.GetBytes(Road), "application/json");
-                });
-                using var http = new HttpClient(h);
-                var run = new OsmClient(http).LoadDataAsync(OsmOptions() with { IncludeWater = true }, cancel.Token);
-                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); cancel.Cancel(); await Fails<OperationCanceledException>(() => run);
-                Require(h.Calls == 2, "Canceled categories triggered more requests.");
-            });
-            await Check("Overall deadline includes OSM retry delay", async () =>
-            {
-                var h = new Handler((_, _) => Done(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("Busy") })); using var http = new HttpClient(h);
-                await Fails<TimeoutException>(() => new OsmClient(http, new() { OperationTimeout = TimeSpan.FromMilliseconds(150) }).LoadDataAsync(OsmOptions() with { BaseUrl = "" }));
-                Require(h.Calls == 1, "Retry reset the operation deadline.");
             });
             await Check("Request body timeout is distinct from user cancellation", async () =>
             {
