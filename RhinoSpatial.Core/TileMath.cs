@@ -1,0 +1,75 @@
+namespace RhinoSpatial.Core;
+
+/// <summary>
+/// Slippy-map tile math for Web Mercator vector tiles. Longitudes are clamped
+/// to [-180, 180] and latitudes to the Mercator limit; study areas are small,
+/// so antimeridian-spanning boxes are not split into wrapped tile ranges.
+/// </summary>
+public static class TileMath
+{
+    public const double MaxMercatorLatitude = 85.05112878;
+
+    public static int LongitudeToTileX(double longitude, int zoom)
+    {
+        var clamped = Math.Clamp(longitude, -180.0, 180.0);
+        var n = 1 << zoom;
+        return Math.Clamp((int)Math.Floor((clamped + 180.0) / 360.0 * n), 0, n - 1);
+    }
+
+    public static int LatitudeToTileY(double latitude, int zoom)
+    {
+        var clamped = Math.Clamp(latitude, -MaxMercatorLatitude, MaxMercatorLatitude);
+        var radians = clamped * Math.PI / 180.0;
+        var n = 1 << zoom;
+        var y = (int)Math.Floor((1.0 - Math.Log(Math.Tan(radians) + 1.0 / Math.Cos(radians)) / Math.PI) / 2.0 * n);
+        return Math.Clamp(y, 0, n - 1);
+    }
+
+    /// <summary>Converts tile-local extent units to longitude/latitude.</summary>
+    public static Coordinate2D TileToLonLat(int tileX, int tileY, int zoom, double localX, double localY, int extent)
+    {
+        if (extent <= 0) throw new ArgumentOutOfRangeException(nameof(extent));
+        var n = 1 << zoom;
+        var longitude = (tileX + localX / extent) / n * 360.0 - 180.0;
+        var mercator = Math.PI * (1.0 - 2.0 * (tileY + localY / extent) / n);
+        var latitude = Math.Atan(Math.Sinh(mercator)) * 180.0 / Math.PI;
+        return new Coordinate2D(longitude, latitude);
+    }
+
+    public static BoundingBox2D TileBounds(int tileX, int tileY, int zoom)
+    {
+        var northWest = TileToLonLat(tileX, tileY, zoom, 0, 0, 1);
+        var southEast = TileToLonLat(tileX, tileY, zoom, 1, 1, 1);
+        return new BoundingBox2D(northWest.X, southEast.Y, southEast.X, northWest.Y);
+    }
+
+    /// <summary>All tiles whose bounds intersect the box, row-major from north-west.</summary>
+    public static List<(int X, int Y)> TilesCovering(BoundingBox2D box, int zoom)
+    {
+        ArgumentNullException.ThrowIfNull(box);
+        if (zoom is < 0 or > 30) throw new ArgumentOutOfRangeException(nameof(zoom));
+        var x0 = LongitudeToTileX(box.MinX, zoom);
+        var x1 = LongitudeToTileX(box.MaxX, zoom);
+        var y0 = LatitudeToTileY(box.MaxY, zoom);
+        var y1 = LatitudeToTileY(box.MinY, zoom);
+        var tiles = new List<(int X, int Y)>();
+        for (var y = y0; y <= y1; y++)
+            for (var x = x0; x <= x1; x++)
+                tiles.Add((x, y));
+        return tiles;
+    }
+
+    /// <summary>
+    /// Largest zoom in [minZoom, maxZoom] whose tile count stays within
+    /// maxTiles. Throws when even minZoom needs more tiles.
+    /// </summary>
+    public static int SelectZoom(BoundingBox2D box, int minZoom, int maxZoom, int maxTiles)
+    {
+        if (minZoom < 0 || maxZoom > 30 || minZoom > maxZoom) throw new ArgumentOutOfRangeException(nameof(minZoom));
+        if (maxTiles <= 0) throw new ArgumentOutOfRangeException(nameof(maxTiles));
+        for (var zoom = maxZoom; zoom >= minZoom; zoom--)
+            if (TilesCovering(box, zoom).Count <= maxTiles)
+                return zoom;
+        throw new ServiceLimitException($"The study area needs more than {maxTiles} tiles at zoom {minZoom}. Reduce the study area.");
+    }
+}
