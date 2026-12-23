@@ -227,6 +227,57 @@ internal static class OsmTileMappingChecks
                 "The repaired union produced no footprint.");
         });
 
+        Check("An inner ring outside every outer ring is repaired instead of skipping the feature", () =>
+        {
+            // A clipped ring whose first point lies inside its shell but which
+            // bulges outside it: the decoder classifies it as an inner ring,
+            // and the output builder would skip the whole feature. The mapping
+            // must repair it so no inner ring is left outside every outer ring.
+            const int tileX = 8802, tileY = 5371, zoom = 14, extent = 4096;
+            Coordinate2D Local(double lon, double lat)
+            {
+                var n = 1 << zoom;
+                var localX = ((lon + 180.0) / 360.0 * n - tileX) * extent;
+                var mercator = Math.Asinh(Math.Tan(lat * Math.PI / 180.0));
+                var localY = ((1.0 - mercator / Math.PI) / 2.0 * n - tileY) * extent;
+                return new Coordinate2D(localX, localY);
+            }
+            List<Coordinate2D> Ring(params (double, double)[] points) =>
+                points.Select(p => Local(p.Item1, p.Item2)).ToList();
+
+            var layer = new MvtLayer { Name = "building", Extent = extent };
+            var feature = new MvtFeature { Id = 999, HasId = true, Type = MvtGeometryType.Polygon };
+            feature.Tags["render_height"] = 8.0;
+            feature.Polygons.Add(new MvtPolygon(Ring(
+                (13.4030, 52.5480), (13.4040, 52.5480), (13.4040, 52.5490),
+                (13.4030, 52.5490), (13.4030, 52.5480)),
+                new List<List<Coordinate2D>>
+                {
+                    Ring((13.4035, 52.5485), (13.4050, 52.5485), (13.4050, 52.5475),
+                        (13.4035, 52.5475), (13.4035, 52.5485))
+                }));
+            layer.Features.Add(feature);
+            var synthetic = new OsmTileLoadResult(
+                new[] { new OsmTileData(zoom, tileX, tileY, new[] { layer }) }, "test", zoom);
+            var data = OsmTileMapping.Map(synthetic, new OsmTileMapOptions
+            {
+                BoundingBox4326 = new BoundingBox2D(13.4020, 52.5470, 13.4060, 52.5500),
+                IncludeBuildings = true
+            });
+            Need(data.Buildings.Count == 1, $"Expected the feature to survive repair, got {data.Buildings.Count}.");
+            Need(data.StatusNote.Contains("Repaired", StringComparison.Ordinal),
+                "The repair was not reported in the status note.");
+            var factory = new NetTopologySuite.Geometries.GeometryFactory();
+            var shells = data.Buildings[0].OuterRings.Select(r => factory.CreatePolygon(
+                r.Points.Select(p => new NetTopologySuite.Geometries.Coordinate(p.X, p.Y)).ToArray())).ToList();
+            foreach (var inner in data.Buildings[0].InnerRings)
+            {
+                var hole = factory.CreatePolygon(inner.Points.Select(p =>
+                    new NetTopologySuite.Geometries.Coordinate(p.X, p.Y)).ToArray());
+                Need(shells.Any(s => s.Covers(hole)), "An inner ring is still outside every outer ring after repair.");
+            }
+        });
+
         Console.WriteLine($"OSM tile mapping checks passed ({checks} cases).");
     }
 

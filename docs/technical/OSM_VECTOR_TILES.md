@@ -258,6 +258,13 @@ geometry decoding is estimated at 300-400 lines, no dependency needed).
      concatenate exactly. Controlled same-process measurement on the 24-tile
      box: union stage 1732 ms -> 1043 ms with identical output area; small-box
      mapping unchanged (106 -> 109 ms).
+   - Features whose inner rings lie outside every outer ring (tile clipping
+     artifacts the decoder classifies by first point) are repaired by local
+     re-union instead of being skipped whole by the output builder — one
+     skipped feature could hide hundreds of building parts. Measured: orphan
+     rings 22 -> 0 on the fixture box and 95 -> 0 on the 24-tile box; mapping
+     cost +40-70 ms on the fixture box (106 -> ~150 ms), repair touches only
+     the clusters containing an orphan ring. Found during native testing.
 
    Candidates measured and rejected: coordinate rounding to the source grid
    (no time change, same throw count), higher fetch parallelism (cold-load

@@ -60,6 +60,7 @@ public static class OsmTileMapping
         policy ??= new ServiceRequestPolicy();
         var parseTimer = System.Diagnostics.Stopwatch.StartNew();
         var notes = new List<string>();
+        var repairedFeatures = 0;
         var polygonGroups = new Dictionary<(string Category, long Id), PolygonGroup>();
         var lineGroups = new Dictionary<(string Category, long Id), LineGroup>();
         var syntheticId = long.MinValue;
@@ -142,6 +143,8 @@ public static class OsmTileMapping
             var polygons = group.Fragments.Count == 1
                 ? group.Fragments[0]
                 : UnionFragments(group.Fragments, notes);
+            polygons = RepairOrphanInners(polygons, notes, out var wasRepaired);
+            if (wasRepaired) repairedFeatures++;
             // One feature per source id, with flat outer/inner ring lists;
             // the output builder assigns holes to the
             // smallest containing shell itself.
@@ -157,6 +160,9 @@ public static class OsmTileMapping
             }
             features++;
         }
+
+        if (repairedFeatures > 0)
+            notes.Add($"Repaired {repairedFeatures} feature(s) whose inner boundaries lay outside every outer boundary.");
 
         foreach (var (key, group) in lineGroups)
         {
@@ -268,6 +274,11 @@ public static class OsmTileMapping
         foreach (var polygon in fragment)
             polygons.Add(ToNtsPolygon(polygon));
         if (polygons.Count == 0) return new List<MvtPolygon>();
+        return UnionPolygons(polygons, notes).Select(ToMvtPolygon).ToList();
+    }
+
+    private static List<Polygon> UnionPolygons(List<Polygon> polygons, List<string> notes)
+    {
         // Only polygons whose envelopes interact can change one another in a
         // union; disjoint clusters concatenate exactly. Clustering first keeps
         // large multi-part features out of one big topology call.
@@ -277,7 +288,77 @@ public static class OsmTileMapping
             if (cluster.Count == 1) united.Add(cluster[0]);
             else united.AddRange(UnionCluster(cluster, notes));
         }
-        return united.Select(ToMvtPolygon).ToList();
+        return united;
+    }
+
+    /// <summary>
+    /// Tile clipping can leave an inner ring outside every outer ring (the
+    /// decoder classifies rings by their first point). The output builder
+    /// skips such a feature whole, which can hide hundreds of building parts,
+    /// so failing features are rebuilt and re-unioned here: each inner ring
+    /// goes to its smallest covering shell, rings outside every shell become
+    /// standalone parts, and the set is unioned again.
+    /// </summary>
+    private static List<MvtPolygon> RepairOrphanInners(List<MvtPolygon> polygons, List<string> notes, out bool wasRepaired)
+    {
+        wasRepaired = false;
+        if (polygons.All(p => p.Interiors.Count == 0)) return polygons;
+        var shells = polygons.Select(p => Factory.CreatePolygon(
+            p.Exterior.Select(c => new Coordinate(c.X, c.Y)).ToArray())).ToList();
+        var shellEnvelopes = shells.Select(s => s.EnvelopeInternal).ToList();
+        var orphans = new List<Polygon>();
+        for (var p = 0; p < polygons.Count; p++)
+        foreach (var ring in polygons[p].Interiors)
+        {
+            var hole = Factory.CreatePolygon(ring.Select(c => new Coordinate(c.X, c.Y)).ToArray());
+            var envelope = hole.EnvelopeInternal;
+            // Well-classified rings are covered by their own shell; only
+            // misclassified ones need the full search.
+            if (EnvContains(shellEnvelopes[p], envelope) && shells[p].Covers(hole)) continue;
+            var covered = false;
+            for (var i = 0; i < shells.Count && !covered; i++)
+            {
+                if (i == p) continue;
+                var e = shellEnvelopes[i];
+                if (e.MinX > envelope.MinX || e.MaxX < envelope.MaxX || e.MinY > envelope.MinY || e.MaxY < envelope.MaxY) continue;
+                covered = shells[i].Covers(hole);
+            }
+            if (!covered) orphans.Add(hole);
+        }
+        if (orphans.Count == 0) return polygons;
+        // Rebuild with full owner assignment (smallest covering shell).
+        var owned = shells.Select(_ => new List<NetTopologySuite.Geometries.LinearRing>()).ToList();
+        foreach (var polygon in polygons)
+        foreach (var ring in polygon.Interiors)
+        {
+            var hole = Factory.CreatePolygon(ring.Select(c => new Coordinate(c.X, c.Y)).ToArray());
+            var envelope = hole.EnvelopeInternal;
+            var owner = -1;
+            for (var i = 0; i < shells.Count; i++)
+            {
+                var e = shellEnvelopes[i];
+                if (e.MinX > envelope.MinX || e.MaxX < envelope.MaxX || e.MinY > envelope.MinY || e.MaxY < envelope.MaxY) continue;
+                if (shells[i].Covers(hole) && (owner < 0 || shells[i].Area < shells[owner].Area)) owner = i;
+            }
+            if (owner >= 0) owned[owner].Add((NetTopologySuite.Geometries.LinearRing)hole.ExteriorRing);
+        }
+        wasRepaired = true;
+        var rebuilt = new List<Polygon>();
+        for (var i = 0; i < shells.Count; i++)
+            rebuilt.Add(owned[i].Count == 0
+                ? shells[i]
+                : Factory.CreatePolygon((NetTopologySuite.Geometries.LinearRing)shells[i].ExteriorRing, owned[i].ToArray()));
+        var orphanSet = new HashSet<Polygon>(orphans);
+        rebuilt.AddRange(orphans);
+        // Only clusters containing an orphan ring need re-unioning; envelope
+        // clustering keeps every shell the repair could touch in the cluster.
+        var result = new List<Polygon>();
+        foreach (var cluster in ClusterByEnvelope(rebuilt))
+        {
+            if (cluster.Any(orphanSet.Contains)) result.AddRange(UnionCluster(cluster, notes));
+            else result.AddRange(cluster);
+        }
+        return result.Select(ToMvtPolygon).ToList();
     }
 
     private static List<List<Polygon>> ClusterByEnvelope(List<Polygon> polygons)
@@ -297,6 +378,9 @@ public static class OsmTileMapping
         return polygons.Select((polygon, i) => (polygon, Root: Find(i)))
             .GroupBy(x => x.Root).Select(g => g.Select(x => x.polygon).ToList()).ToList();
     }
+
+    private static bool EnvContains(Envelope outer, Envelope inner) =>
+        outer.MinX <= inner.MinX && outer.MaxX >= inner.MaxX && outer.MinY <= inner.MinY && outer.MaxY >= inner.MaxY;
 
     private static List<Polygon> UnionCluster(List<Polygon> cluster, List<string> notes)
     {
