@@ -81,6 +81,7 @@ public static class OsmTileMapping
         var parseTimer = System.Diagnostics.Stopwatch.StartNew();
         var notes = new List<string>();
         var repairedFeatures = 0;
+        var undergroundRoads = 0;
         var candidates = new List<PolygonCandidate>();
         var lineGroups = new Dictionary<(string Category, long Id), LineGroup>();
         var syntheticId = long.MinValue;
@@ -109,12 +110,22 @@ public static class OsmTileMapping
                 var highway = MapHighway(cls, Truthy(feature.Tags, "ramp"));
                 if (highway is not null && options.IncludeRoads)
                 {
+                    // Below-grade roads stay out of the above-ground context,
+                    // like rail tunnels; bridge decks keep their layer tag as
+                    // an elevation offset for the output builder.
+                    var layerValue = Number(feature.Tags, "layer");
+                    if (Tag(feature.Tags, "brunnel") == "tunnel" || layerValue < 0)
+                    {
+                        if (LineIntersectsBox(feature, tile, layer, options.BoundingBox4326)) undergroundRoads++;
+                        continue;
+                    }
                     var tags = new Dictionary<string, string?>(StringComparer.Ordinal) { ["highway"] = highway };
+                    if (layerValue > 0) tags["layer"] = layerValue.ToString(CultureInfo.InvariantCulture);
                     AddLine(lineGroups, ("road", id), id, tags, tile, layer, feature, options.BoundingBox4326, token);
                 }
                 else
                 {
-                    // Road tunnels stay included (decision); rail tunnels are excluded like today.
+                    // Rail tunnels are excluded; road tunnels were filtered above.
                     var railway = MapRailway(cls, subclass);
                     if (railway is not null && options.IncludeRail && Tag(feature.Tags, "brunnel") != "tunnel")
                     {
@@ -145,6 +156,8 @@ public static class OsmTileMapping
         // overlapping tiles deliver under different batch ids are reunited
         // geometrically (positive length overlap, identical tags, different
         // tiles). Groups whose parts never intersect the study box are dropped.
+        if (undergroundRoads > 0)
+            notes.Add($"Excluded {undergroundRoads} road feature(s) below grade (tunnel or negative layer).");
         var lineList = MergeCrossTileLineGroups(lineGroups, notes);
         lineList.RemoveAll(p => !p.Group.AnyHit);
 
@@ -213,7 +226,11 @@ public static class OsmTileMapping
             foreach (var clipped in ClipLineToBox(points, options.BoundingBox4326))
             {
                 coordinates += clipped.Count;
-                var line = new OsmLinearFeature(group.Id, new LineString(clipped), group.Tags) { SourceType = "tile" };
+                var line = new OsmLinearFeature(group.Id, new LineString(clipped), group.Tags)
+                {
+                    SourceType = "tile",
+                    ElevationOffset = LayerOffsetMeters(group.Tags)
+                };
                 if (category == "road") roads.Add(line); else rails.Add(line);
                 features++;
             }
@@ -293,6 +310,20 @@ public static class OsmTileMapping
 
     private static bool Intersects(double minX, double minY, double maxX, double maxY, BoundingBox2D box) =>
         maxX >= box.MinX && minX <= box.MaxX && maxY >= box.MinY && minY <= box.MaxY;
+
+    // Envelope test on the raw line parts, same approximation AddLine uses
+    // for its any-hit flag; only in-box exclusions are worth reporting.
+    private static bool LineIntersectsBox(MvtFeature feature, OsmTileData tile, MvtLayer layer, BoundingBox2D box)
+    {
+        var envelope = new Envelope();
+        foreach (var part in feature.Lines)
+        foreach (var point in part)
+        {
+            var lonLat = TileMath.TileToLonLat(tile.X, tile.Y, tile.Zoom, point.X, point.Y, layer.Extent);
+            envelope.ExpandToInclude(lonLat.X, lonLat.Y);
+        }
+        return !envelope.IsNull && Intersects(envelope.MinX, envelope.MinY, envelope.MaxX, envelope.MaxY, box);
+    }
 
     private static readonly GeometryFactory Factory = new();
 
@@ -834,5 +865,18 @@ public static class OsmTileMapping
         if (!tags.TryGetValue(key, out var value) || value is null) return 0;
         try { return Convert.ToDouble(value, CultureInfo.InvariantCulture); }
         catch (Exception ex) when (ex is FormatException or InvalidCastException) { return 0; }
+    }
+
+    // OSM layer is a relative stacking order, not an absolute height; one
+    // level is conventionally about 5 m. Bridge decks use it as an offset
+    // above the shared plan elevation.
+    private const double MetersPerLayer = 5.0;
+
+    private static double LayerOffsetMeters(IReadOnlyDictionary<string, string?> tags)
+    {
+        if (!tags.TryGetValue("layer", out var value) || value is null) return 0;
+        return double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var layer) && layer > 0
+            ? layer * MetersPerLayer
+            : 0;
     }
 }

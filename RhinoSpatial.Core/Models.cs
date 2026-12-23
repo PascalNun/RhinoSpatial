@@ -166,7 +166,14 @@ namespace RhinoSpatial.Core
         long Id,
         LineString CenterLine,
         Dictionary<string, string?> Tags
-    ) { public string SourceType { get; init; } = "way"; }
+    )
+    {
+        public string SourceType { get; init; } = "way";
+
+        // Meters above the shared plan elevation, from the OSM layer tag
+        // (bridge decks). Zero for at-grade lines.
+        public double ElevationOffset { get; init; }
+    }
 
     public sealed record OsmLoadMetrics
     {

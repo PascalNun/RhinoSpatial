@@ -23,6 +23,8 @@ internal static class OsmTileMappingChecks
           "primary_link", "secondary_link", "tertiary_link", "residential", "service", "unclassified" };
     private static readonly HashSet<string> TodayRailValues = new(StringComparer.Ordinal)
         { "rail", "light_rail", "tram", "narrow_gauge" };
+    private static readonly HashSet<string> TileRoadClasses = new(StringComparer.Ordinal)
+        { "motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service" };
     private static readonly GeometryFactory Factory = new();
 
     private static void Need(bool condition, string message)
@@ -149,6 +151,52 @@ internal static class OsmTileMappingChecks
         };
     }
 
+    private static double Number(Dictionary<string, object?> tags, string key)
+    {
+        if (!tags.TryGetValue(key, out var value) || value is null) return 0;
+        try { return Convert.ToDouble(value, CultureInfo.InvariantCulture); }
+        catch (Exception ex) when (ex is FormatException or InvalidCastException) { return 0; }
+    }
+
+    /// <summary>
+    /// Independent probe of the raw decode: in-box road line features, how
+    /// many lie below grade (tunnel tag or negative layer), and the distinct
+    /// in-box (tile, id) groups. The mapper's exclusion note must match the
+    /// below-grade count exactly.
+    /// </summary>
+    private static (int InBox, int BelowGrade, int Groups, int BelowGradeGroups) ProbeRoads(OsmTileLoadResult load)
+    {
+        var inBox = 0; var below = 0;
+        var groups = new HashSet<(int, int, long)>();
+        var belowGroups = new HashSet<(int, int, long)>();
+        foreach (var tile in load.Tiles)
+        foreach (var layer in tile.Layers)
+        {
+            if (layer.Name != "transportation") continue;
+            foreach (var feature in layer.Features)
+            {
+                if (feature.Type != MvtGeometryType.Line) continue;
+                var cls = Tag(feature.Tags, "class");
+                if (cls is null || !TileRoadClasses.Contains(cls)) continue;
+                double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+                foreach (var part in feature.Lines)
+                foreach (var point in part)
+                {
+                    var ll = TileMath.TileToLonLat(tile.X, tile.Y, tile.Zoom, point.X, point.Y, layer.Extent);
+                    minX = Math.Min(minX, ll.X); maxX = Math.Max(maxX, ll.X);
+                    minY = Math.Min(minY, ll.Y); maxY = Math.Max(maxY, ll.Y);
+                }
+                if (maxX < Study.MinX || minX > Study.MaxX || maxY < Study.MinY || minY > Study.MaxY) continue;
+                inBox++;
+                var key = (tile.X, tile.Y, feature.HasId ? (long)feature.Id : -1L);
+                groups.Add(key);
+                var layerValue = Number(feature.Tags, "layer");
+                if (Tag(feature.Tags, "brunnel") == "tunnel" || layerValue < 0) { below++; belowGroups.Add(key); }
+            }
+        }
+        return (inBox, below, groups.Count, belowGroups.Count);
+    }
+
     public static void Run()
     {
         var checks = 0;
@@ -265,12 +313,13 @@ internal static class OsmTileMappingChecks
         Check("Road and rail output stays within bounds and value sets", () =>
         {
             var data = OsmTileMapping.Map(load, all);
-            Need(data.Roads.Count == 89, $"Expected 89 road features, got {data.Roads.Count}.");
+            Need(data.Roads.Count == 83, $"Expected 83 road features, got {data.Roads.Count}.");
             Need(data.Rails.Count == 64, $"Expected 64 rail features, got {data.Rails.Count}.");
             // Independent bound: distinct mapped ids cannot exceed the raw
-            // in-box (tile, id) groups; cross-tile reunite only removes.
-            Need(data.Roads.Select(r => r.Id).Distinct().Count() == 53,
-                $"Expected 53 unique road ids, got {data.Roads.Select(r => r.Id).Distinct().Count()}.");
+            // in-box (tile, id) groups minus the below-grade ones; cross-tile
+            // reunite only removes.
+            Need(data.Roads.Select(r => r.Id).Distinct().Count() == 50,
+                $"Expected 50 unique road ids, got {data.Roads.Select(r => r.Id).Distinct().Count()}.");
             Need(data.Rails.Select(r => r.Id).Distinct().Count() == 4,
                 $"Expected 4 unique rail ids, got {data.Rails.Select(r => r.Id).Distinct().Count()}.");
             Need(data.Roads.All(r => r.Tags.TryGetValue("highway", out var h) && h is not null && TodayRoadValues.Contains(h)),
@@ -278,6 +327,87 @@ internal static class OsmTileMappingChecks
             Need(data.Roads.All(r => r.CenterLine.Points.Count >= 2), "A road line has fewer than two points.");
             Need(data.Rails.All(r => r.Tags.TryGetValue("railway", out var v) && v is not null && TodayRailValues.Contains(v)),
                 "A rail line carries a railway value outside today's effective set (subway must stay dropped).");
+        });
+
+        Check("Below-grade roads are excluded and reported against an independent probe", () =>
+        {
+            var data = OsmTileMapping.Map(load, all);
+            var (inBox, belowGrade, groups, belowGradeGroups) = ProbeRoads(load);
+            Need(belowGrade > 0, "Probe found no below-grade roads; check is vacuous.");
+            Need(inBox > belowGrade, "Probe found only below-grade roads; check is vacuous.");
+            Need(data.StatusNote.Contains($"Excluded {belowGrade} road feature(s) below grade", StringComparison.Ordinal),
+                $"The status note does not report the probed {belowGrade} below-grade road(s): {data.StatusNote}");
+            Need(data.Roads.Select(r => r.Id).Distinct().Count() <= groups - belowGradeGroups,
+                "Distinct mapped road ids exceed the raw in-box groups minus the below-grade groups.");
+            foreach (var road in data.Roads)
+            {
+                if (!road.Tags.TryGetValue("layer", out var layerText) || layerText is null)
+                {
+                    Need(road.ElevationOffset == 0, $"Road {road.Id} has an offset without a layer tag.");
+                    continue;
+                }
+                Need(double.TryParse(layerText, NumberStyles.Float, CultureInfo.InvariantCulture, out var layer) && layer > 0,
+                    $"Road {road.Id} carries a non-positive layer tag.");
+                Need(road.ElevationOffset == layer * 5.0,
+                    $"Road {road.Id} offset {road.ElevationOffset} does not match layer {layer} x 5 m.");
+            }
+        });
+
+        Check("Road tunnels and negative layers are skipped; bridge decks keep their layer offset", () =>
+        {
+            // Below-grade roads (tunnel tag or negative layer) stay out of the
+            // above-ground context; a positive layer rides along as an
+            // elevation offset for the output builder (5 m per layer).
+            const int tileX = 8802, tileY = 5371, zoom = 14, extent = 4096;
+            Coordinate2D Local(double lon, double lat)
+            {
+                var n = 1 << zoom;
+                var localX = ((lon + 180.0) / 360.0 * n - tileX) * extent;
+                var mercator = Math.Asinh(Math.Tan(lat * Math.PI / 180.0));
+                var localY = ((1.0 - mercator / Math.PI) / 2.0 * n - tileY) * extent;
+                return new Coordinate2D(localX, localY);
+            }
+            List<Coordinate2D> Line(params (double, double)[] points) =>
+                points.Select(p => Local(p.Item1, p.Item2)).ToList();
+
+            var layer = new MvtLayer { Name = "transportation", Extent = extent };
+            void Road(long id, string? brunnel, string? layerTag, params (double, double)[] points)
+            {
+                var feature = new MvtFeature { Id = (ulong)id, HasId = true, Type = MvtGeometryType.Line };
+                feature.Tags["class"] = "minor";
+                if (brunnel is not null) feature.Tags["brunnel"] = brunnel;
+                if (layerTag is not null) feature.Tags["layer"] = layerTag;
+                feature.Lines.Add(Line(points));
+                layer.Features.Add(feature);
+            }
+            Road(1, null, null, (13.4030, 52.5475), (13.4040, 52.5480));
+            Road(2, "tunnel", null, (13.4030, 52.5480), (13.4040, 52.5485));
+            Road(3, null, "-1", (13.4030, 52.5485), (13.4040, 52.5490));
+            Road(4, "bridge", "1", (13.4045, 52.5475), (13.4055, 52.5480));
+            Road(5, null, "2", (13.4045, 52.5480), (13.4055, 52.5485));
+            // Outside the study box: excluded silently, not counted in the note.
+            Road(6, "tunnel", null, (13.4070, 52.5480), (13.4080, 52.5485));
+            var synthetic = new OsmTileLoadResult(
+                new[] { new OsmTileData(zoom, tileX, tileY, new[] { layer }) }, "test", zoom);
+            var data = OsmTileMapping.Map(synthetic, new OsmTileMapOptions
+            {
+                BoundingBox4326 = new BoundingBox2D(13.4020, 52.5470, 13.4060, 52.5500),
+                IncludeRoads = true
+            });
+            Need(data.Roads.Count == 3, $"Expected 3 roads (plain, bridge, layer 2), got {data.Roads.Count}.");
+            Need(data.Roads.Select(r => r.Id).OrderBy(id => id).SequenceEqual(new long[] { 1, 4, 5 }),
+                "The surviving road ids are not the plain, bridge and layer-2 roads.");
+            var plain = data.Roads.Single(r => r.Id == 1);
+            Need(!plain.Tags.ContainsKey("layer") && plain.ElevationOffset == 0,
+                "The at-grade road gained a layer tag or offset.");
+            var bridge = data.Roads.Single(r => r.Id == 4);
+            Need(bridge.Tags.TryGetValue("layer", out var bridgeLayer) && bridgeLayer == "1",
+                "The bridge deck lost its layer tag.");
+            Need(bridge.ElevationOffset == 5.0, $"Layer 1 should offset 5 m, got {bridge.ElevationOffset}.");
+            var stacked = data.Roads.Single(r => r.Id == 5);
+            Need(stacked.ElevationOffset == 10.0, $"Layer 2 should offset 10 m, got {stacked.ElevationOffset}.");
+            Need(data.StatusNote.Contains("Excluded 2 road feature(s) below grade", StringComparison.Ordinal),
+                $"The note should count only the two in-box exclusions: {data.StatusNote}");
         });
 
         Check("Every emitted feature is clipped to the study box", () =>

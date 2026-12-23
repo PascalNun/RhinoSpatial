@@ -108,7 +108,7 @@ the docs and `Status`.
 | Category | OpenMapTiles layer (verified) | Attribute mapping to today's tag keys | Decisions (2026-12-20) |
 | --- | --- | --- | --- |
 | Buildings | `building` (z13-z14) | `render_height` -> `height` (0 or missing keeps the 4 m default); `render_min_height` -> `min_height`; feature id present on all features | `hide_3d=true` features skipped for now; a future toggle may include them |
-| Roads | `transportation` lines, class in motorway/trunk/primary/secondary/tertiary/minor/service, `ramp=1` -> `_link` variants | class -> `highway` tag so today's width defaults apply; no `lanes` attribute exists, so widths use today's class defaults (also today's behavior for ways without the tag) | `brunnel=tunnel` kept included (parity with today) |
+| Roads | `transportation` lines, class in motorway/trunk/primary/secondary/tertiary/minor/service, `ramp=1` -> `_link` variants | class -> `highway` tag so today's width defaults apply; no `lanes` attribute exists, so widths use today's class defaults (also today's behavior for ways without the tag); positive `layer` -> bridge-deck elevation offset | `brunnel=tunnel` or negative `layer` excluded (below grade, decision 9); bridge decks elevated by `layer` x 5 m |
 | Water | `water` polygons, class in lake/pond/river/canal/reservoir | class -> `natural`/`water` keys; `intermittent=1` -> exclusion; `brunnel=tunnel` -> exclusion; `id` attribute present | `swimming_pool` class excluded (not in today's filter) |
 | Green | `landcover` class=grass (all subclasses) or class=wood | class/subclass -> `landuse`/`leisure`/`natural` keys | all grass subclasses included (deliberately broader than today's filter: scrub/garden/flowerbed now count as green) |
 | Rail | `transportation` class=rail, subclass in rail/light_rail/tram/narrow_gauge | subclass -> `railway` tag; `brunnel=tunnel` -> exclusion | subway dropped for now (parity with today's effective output); a future toggle may include it |
@@ -374,7 +374,7 @@ Resolved by the spike: height parity (confirmed) and the decoder question
    class; `hide_3d=true` marks duplicate outlines and underground parts.
 2. **Subway rail: dropped for now** (parity with today's effective output).
 3. **Road tunnels: kept included** (parity; today roads are not
-   tunnel-filtered).
+   tunnel-filtered). *Superseded by decision 9.*
 4. **Green: all landcover class=grass subclasses plus class=wood.**
    Deliberately broader than today's filter — scrub, garden and flowerbed
    now count as green.
@@ -404,6 +404,18 @@ Decided with Pascal on 2026-12-23 after native testing:
    becomes its own `OsmAreaFeature` (one outer ring plus its holes), because
    the output builder skips a whole feature on one bad ring. `Status` counts
    now name individual buildings, not provider batches.
+
+9. **Below-grade roads are excluded; bridge decks are elevated** (2026-12-23,
+   decided with Pascal after native testing showed no bridges). The
+   transportation layer carries `brunnel` and `layer`, unlike the building
+   layer which drops them (measured on the Frankfurter box: 242 tunnel and
+   39 bridge line features, layer values -4 to -1 and 1). Road features with
+   `brunnel=tunnel` or a negative `layer` are skipped like rail tunnels; a
+   positive `layer` rides along as an elevation offset of 5 m per level (OSM
+   layer is a relative stacking order, not an absolute height). The output
+   builder forms separate road plans per offset so decks never merge with
+   at-grade roads; the plan cache still translates every surface by the same
+   base delta on reuse. `Status` counts the excluded in-box roads.
 
 **Future option, not in the current scope:** a single "show hidden" toggle
 covering `hide_3d` building parts, subway rail and underground features,

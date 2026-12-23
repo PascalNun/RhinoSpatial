@@ -69,6 +69,7 @@ namespace RhinoSpatial
             foreach (var road in roads)
             {
                 yield return ResolveRoadWidth(road.Tags);
+                yield return road.ElevationOffset;
                 yield return road.CenterLine.Points.Count;
                 foreach (var point in road.CenterLine.Points)
                 {
@@ -105,8 +106,6 @@ namespace RhinoSpatial
             var tree = new GH_Structure<IGH_GeometricGoo>();
             var tolerance = RhinoDoc.ActiveDoc?.ModelAbsoluteTolerance ?? 0.01;
             var planZ = ResolveSharedLinearPlanElevation(roads, spatialContext);
-            var roadRegions = new List<NtsGeometry>();
-            var collectedWidths = new List<double>();
             long coordinates = 0;
             if (roads.Count > processor.Policy.MaximumGeometries)
                 throw new ServiceLimitException("OSM roads exceed the shape budget. Select a smaller area.");
@@ -124,53 +123,59 @@ namespace RhinoSpatial
             if (!SpatialReferenceTransform.TryCreateXYTransform("EPSG:4326", spatialContext.ResolvedSrs, out var transform))
                 throw new InvalidOperationException("OSM roads require a supported project coordinate system.");
 
-            for (var featureIndex = 0; featureIndex < roads.Count; featureIndex++)
-            {
-                token.ThrowIfCancellationRequested();
-                var road = roads[featureIndex];
-                if (road.CenterLine.Points.Count > processor.Policy.MaximumOperationCoordinates)
-                    throw new ServiceLimitException("An OSM road centerline exceeds the coordinate budget. Select a smaller area.");
-                if (!RhinoSpatialContextTools.TryTransformPolyline(road.CenterLine.Points, spatialContext, "EPSG:4326", planZ, false, out var centerLine, transform))
-                {
-                    Failure($"road {road.SourceType}/{road.Id}: the centerline could not be placed.");
-                    continue;
-                }
-
-                var width = ResolveRoadWidth(road.Tags);
-                try
-                {
-                    if (!TryCreateBufferedLineRegion(centerLine, width, processor, token, out var roadRegion))
-                        throw new InvalidDataException("The centerline could not form a road region.");
-                    foreach (var polygon in Polygons(roadRegion))
-                    {
-                        coordinates += polygon.NumPoints;
-                        processor.CheckTotalCoordinates(processor.Statistics.InputCoordinates + coordinates);
-                        if (roadRegions.Count >= processor.Policy.MaximumGeometries)
-                            throw new ServiceLimitException("OSM roads exceed the shape budget. Select a smaller area.");
-                        roadRegions.Add(polygon);
-                    }
-                    collectedWidths.Add(width);
-                }
-                catch (Exception ex) when (ex is InvalidDataException or ArgumentException)
-                { Failure($"road {road.SourceType}/{road.Id}: {ex.Message}"); }
-            }
-
-            if (roadRegions.Count == 0)
-            {
-                return tree;
-            }
-
-            var representativeWidth = ResolveRepresentativeRoadWidth(collectedWidths, tolerance);
-            var holeAreaThreshold = ResolveRoadHoleAreaThreshold(representativeWidth, tolerance);
-            var cleanup = ResolveRoadCleanupDistance(representativeWidth, tolerance);
-            var smoothing = ResolveRoadSmoothingDistance(representativeWidth, tolerance);
-            var groups = processor.Partition(roadRegions, cleanup + smoothing, token);
+            // Bridge decks sit above the shared plan elevation; each offset
+            // forms its own plans so decks never merge with at-grade roads.
+            // The plan cache translates every surface by the same base delta,
+            // so mixed offsets stay correct when the plan is reused.
             var pathIndex = 0;
-            foreach (var group in groups)
+            foreach (var elevationGroup in roads.GroupBy(road => road.ElevationOffset).OrderBy(group => group.Key))
             {
-                token.ThrowIfCancellationRequested();
-                var merged = processor.BuildRoadPlan(group, cleanup, smoothing, token);
-                AppendPlanGeometry(tree, merged, processor.Policy, planZ, tolerance, holeAreaThreshold, ref pathIndex, "road", Failure, token);
+                var groupZ = planZ + elevationGroup.Key;
+                var roadRegions = new List<NtsGeometry>();
+                var collectedWidths = new List<double>();
+                foreach (var road in elevationGroup)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (road.CenterLine.Points.Count > processor.Policy.MaximumOperationCoordinates)
+                        throw new ServiceLimitException("An OSM road centerline exceeds the coordinate budget. Select a smaller area.");
+                    if (!RhinoSpatialContextTools.TryTransformPolyline(road.CenterLine.Points, spatialContext, "EPSG:4326", groupZ, false, out var centerLine, transform))
+                    {
+                        Failure($"road {road.SourceType}/{road.Id}: the centerline could not be placed.");
+                        continue;
+                    }
+
+                    var width = ResolveRoadWidth(road.Tags);
+                    try
+                    {
+                        if (!TryCreateBufferedLineRegion(centerLine, width, processor, token, out var roadRegion))
+                            throw new InvalidDataException("The centerline could not form a road region.");
+                        foreach (var polygon in Polygons(roadRegion))
+                        {
+                            coordinates += polygon.NumPoints;
+                            processor.CheckTotalCoordinates(processor.Statistics.InputCoordinates + coordinates);
+                            if (roadRegions.Count >= processor.Policy.MaximumGeometries)
+                                throw new ServiceLimitException("OSM roads exceed the shape budget. Select a smaller area.");
+                            roadRegions.Add(polygon);
+                        }
+                        collectedWidths.Add(width);
+                    }
+                    catch (Exception ex) when (ex is InvalidDataException or ArgumentException)
+                    { Failure($"road {road.SourceType}/{road.Id}: {ex.Message}"); }
+                }
+
+                if (roadRegions.Count == 0) continue;
+
+                var representativeWidth = ResolveRepresentativeRoadWidth(collectedWidths, tolerance);
+                var holeAreaThreshold = ResolveRoadHoleAreaThreshold(representativeWidth, tolerance);
+                var cleanup = ResolveRoadCleanupDistance(representativeWidth, tolerance);
+                var smoothing = ResolveRoadSmoothingDistance(representativeWidth, tolerance);
+                var groups = processor.Partition(roadRegions, cleanup + smoothing, token);
+                foreach (var group in groups)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var merged = processor.BuildRoadPlan(group, cleanup, smoothing, token);
+                    AppendPlanGeometry(tree, merged, processor.Policy, groupZ, tolerance, holeAreaThreshold, ref pathIndex, "road", Failure, token);
+                }
             }
 
             if (key != null) cache!.Store(key, planZ, processor.Statistics.InputCoordinates - initialCount, tree, token);
