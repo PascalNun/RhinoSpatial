@@ -104,7 +104,7 @@ The startup order is deterministic:
 2. otherwise fit a readable `Reference Source` extent;
 3. otherwise show a neutral world view.
 
-If no project coordinate system can be inferred, the component reports that `EPSG:3857` is only a global fallback. It does not silently assume a project location or local coordinate system.
+If no project coordinate system can be inferred, the component reports in `Status` that `EPSG:3857` is only a global fallback. This is the universal default working as designed, so it appears as an informational remark rather than a warning bubble; genuine metadata problems still raise warnings. The component does not silently assume a project location or local coordinate system.
 
 ### Localized and absolute placement
 

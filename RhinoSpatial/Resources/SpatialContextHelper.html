@@ -49,11 +49,12 @@
     main {
       display: grid;
       grid-template-columns: minmax(320px, 380px) 1fr;
-      min-height: 100vh;
+      height: 100vh;
     }
 
     .panel {
       padding: 24px;
+      overflow-y: auto;
       background: var(--panel);
       border-right: 1px solid var(--border);
       backdrop-filter: blur(10px);
@@ -179,12 +180,12 @@
 
     .map-stage {
       position: relative;
-      min-height: 100vh;
+      height: 100%;
     }
 
     #map {
       width: 100%;
-      min-height: 100vh;
+      height: 100%;
     }
 
     .map-hint {
@@ -246,15 +247,22 @@
     @media (max-width: 900px) {
       main {
         grid-template-columns: 1fr;
+        height: auto;
+        min-height: 100vh;
       }
 
       .panel {
+        overflow-y: visible;
         border-right: 0;
         border-bottom: 1px solid var(--border);
       }
 
+      .map-stage {
+        height: auto;
+      }
+
       #map {
-        min-height: 60vh;
+        height: 60vh;
       }
 
       .map-hint {
@@ -290,9 +298,7 @@
         <p>
           If a <code>Reference Source</code> is connected, this map will try to zoom to its service layer or local-file extent automatically.
         </p>
-        <div id="selectedSrsNote" class="selected-srs-note">
-          RhinoSpatial has not passed a preferred SRS yet.
-        </div>
+        <div id="selectedSrsNote" class="selected-srs-note" hidden></div>
       </div>
 
       <details class="card advanced-card">
@@ -508,8 +514,12 @@
     function updateSelectedSrsNote() {
       const preferredSrs = normalizeSupportedSrs(pageParams.get("preferredSrs"));
 
+      // Without a preferred SRS the component uses its universal default;
+      // that is normal operation, so no note is shown. The note only
+      // confirms an SRS that was actually passed in.
+      selectedSrsNote.hidden = !preferredSrs;
       if (!preferredSrs) {
-        selectedSrsNote.textContent = "RhinoSpatial has not passed a preferred SRS yet. The values below are only for manual copy if you need them.";
+        selectedSrsNote.textContent = "";
         return;
       }
 

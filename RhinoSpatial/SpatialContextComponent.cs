@@ -337,10 +337,13 @@ namespace RhinoSpatial
 
             if (string.IsNullOrWhiteSpace(requestData.BaseUrl))
             {
+                // The universal default, not a problem: the component works
+                // without reference metadata, so this stays a remark and does
+                // not paint the component orange. The text remains in Status.
                 return (
                     "EPSG:3857",
                     "No project SRS or reference metadata was provided, so Spatial Context is using the global EPSG:3857 fallback. Enter the project SRS for accurate project-coordinate work.",
-                    GH_RuntimeMessageLevel.Warning);
+                    GH_RuntimeMessageLevel.Remark);
             }
 
             try
