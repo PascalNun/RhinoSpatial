@@ -109,6 +109,23 @@ internal static class OsmTileClientChecks
                     $"Second load hit HTTP: tilejson {handler.TileJsonCalls}, tiles {handler.TileCalls}.");
             });
 
+            await Check("A category toggle re-decodes instead of reusing wrongly filtered layers", async () =>
+            {
+                var handler3 = new Handler(tileJson, tiles);
+                using var http3 = new HttpClient(handler3);
+                var dir3 = Path.Combine(Path.GetTempPath(), "rhinospatial-tileclient-" + Guid.NewGuid().ToString("N"));
+                var client3 = new OsmTileClient(http3, cacheDirectory: dir3);
+                var buildingsOnly = new HashSet<string>(StringComparer.Ordinal) { "building" };
+                var first = await client3.LoadTilesAsync(options, buildingsOnly);
+                Need(first.Tiles.All(t => t.Layers.All(l => l.Name == "building")), "First load leaked layers.");
+                var second = await client3.LoadTilesAsync(options, NeededLayers);
+                Need(second.Tiles.All(t => t.Layers.Any(l => l.Name == "transportation")),
+                    "Category toggle reused layers decoded with the previous filter.");
+                var third = await client3.LoadTilesAsync(options, buildingsOnly);
+                Need(third.Tiles.All(t => t.Layers.All(l => l.Name == "building")),
+                    "Narrowing the filter reused layers decoded with a wider filter.");
+            });
+
             await Check("A fresh client reuses the disk cache without tile HTTP", async () =>
             {
                 using var http2 = new HttpClient(handler);

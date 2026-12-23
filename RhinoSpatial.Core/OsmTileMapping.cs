@@ -1,5 +1,6 @@
 using System.Globalization;
 using NetTopologySuite.Geometries;
+using NetTopologySuite.Index.Strtree;
 using NetTopologySuite.Operation.Linemerge;
 using NetTopologySuite.Operation.Union;
 
@@ -58,6 +59,7 @@ public static class OsmTileMapping
         ArgumentNullException.ThrowIfNull(options);
         policy ??= new ServiceRequestPolicy();
         var parseTimer = System.Diagnostics.Stopwatch.StartNew();
+        var notes = new List<string>();
         var polygonGroups = new Dictionary<(string Category, long Id), PolygonGroup>();
         var lineGroups = new Dictionary<(string Category, long Id), LineGroup>();
         var syntheticId = long.MinValue;
@@ -139,7 +141,7 @@ public static class OsmTileMapping
             token.ThrowIfCancellationRequested();
             var polygons = group.Fragments.Count == 1
                 ? group.Fragments[0]
-                : UnionFragments(group.Fragments);
+                : UnionFragments(group.Fragments, notes);
             // One feature per source id, with flat outer/inner ring lists;
             // the output builder assigns holes to the
             // smallest containing shell itself.
@@ -173,6 +175,7 @@ public static class OsmTileMapping
 
         return new OsmDataSet(buildings, roads, water, green, rails)
         {
+            StatusNote = string.Join(" ", notes),
             UnavailableCategories = new List<string>(),
             CachedCategories = new List<string>(),
             Metrics = load.Metrics with { ParseMilliseconds = parseTimer.ElapsedMilliseconds }
@@ -258,15 +261,86 @@ public static class OsmTileMapping
 
     private static readonly GeometryFactory Factory = new();
 
-    private static List<MvtPolygon> UnionFragments(List<List<MvtPolygon>> fragments)
+    private static List<MvtPolygon> UnionFragments(List<List<MvtPolygon>> fragments, List<string> notes)
     {
         var polygons = new List<Polygon>();
         foreach (var fragment in fragments)
         foreach (var polygon in fragment)
             polygons.Add(ToNtsPolygon(polygon));
         if (polygons.Count == 0) return new List<MvtPolygon>();
-        var union = UnaryUnionOp.Union(polygons);
-        return ExtractPolygons(union).ToList();
+        // Only polygons whose envelopes interact can change one another in a
+        // union; disjoint clusters concatenate exactly. Clustering first keeps
+        // large multi-part features out of one big topology call.
+        var united = new List<Polygon>();
+        foreach (var cluster in ClusterByEnvelope(polygons))
+        {
+            if (cluster.Count == 1) united.Add(cluster[0]);
+            else united.AddRange(UnionCluster(cluster, notes));
+        }
+        return united.Select(ToMvtPolygon).ToList();
+    }
+
+    private static List<List<Polygon>> ClusterByEnvelope(List<Polygon> polygons)
+    {
+        var parents = Enumerable.Range(0, polygons.Count).ToArray();
+        int Find(int value)
+        {
+            while (parents[value] != value) { parents[value] = parents[parents[value]]; value = parents[value]; }
+            return value;
+        }
+        var index = new STRtree<int>();
+        for (var i = 0; i < polygons.Count; i++) index.Insert(polygons[i].EnvelopeInternal, i);
+        index.Build();
+        for (var i = 0; i < polygons.Count; i++)
+            foreach (var other in index.Query(polygons[i].EnvelopeInternal))
+                if (other > i) parents[Find(i)] = Find(other);
+        return polygons.Select((polygon, i) => (polygon, Root: Find(i)))
+            .GroupBy(x => x.Root).Select(g => g.Select(x => x.polygon).ToList()).ToList();
+    }
+
+    private static List<Polygon> UnionCluster(List<Polygon> cluster, List<string> notes)
+    {
+        try
+        {
+            return ExtractNtsPolygons(UnaryUnionOp.Union(cluster)).ToList();
+        }
+        catch (TopologyException)
+        {
+            // Tile clipping can leave self-intersecting rings that the classic
+            // overlay engine rejects. Repair invalid rings with a zero buffer
+            // and retry once; if the union still fails, keep the repaired
+            // fragments whole instead of failing the load, and say so.
+            var repaired = cluster.SelectMany(p => p.IsValid
+                ? new[] { p }
+                : ExtractNtsPolygons(p.Buffer(0))).ToList();
+            try
+            {
+                return ExtractNtsPolygons(UnaryUnionOp.Union(repaired)).ToList();
+            }
+            catch (TopologyException)
+            {
+                notes.Add("Some OSM footprints could not be unioned after invalid tile geometry; their parts may overlap.");
+                return repaired;
+            }
+        }
+    }
+
+    private static IEnumerable<Polygon> ExtractNtsPolygons(Geometry geometry)
+    {
+        if (geometry is Polygon polygon) yield return polygon;
+        else if (geometry is GeometryCollection collection)
+            for (var i = 0; i < collection.NumGeometries; i++)
+                foreach (var p in ExtractNtsPolygons(collection.GetGeometryN(i)))
+                    yield return p;
+    }
+
+    private static MvtPolygon ToMvtPolygon(Polygon poly)
+    {
+        var exterior = poly.ExteriorRing.Coordinates.Select(c => new Coordinate2D(c.X, c.Y)).ToList();
+        var interiors = Enumerable.Range(0, poly.NumInteriorRings)
+            .Select(i => poly.GetInteriorRingN(i).Coordinates.Select(c => new Coordinate2D(c.X, c.Y)).ToList())
+            .ToList();
+        return new MvtPolygon(exterior, interiors);
     }
 
     private static Polygon ToNtsPolygon(MvtPolygon polygon)
@@ -276,24 +350,6 @@ public static class OsmTileMapping
             .Select(r => Factory.CreateLinearRing(r.Select(p => new Coordinate(p.X, p.Y)).ToArray()))
             .ToArray();
         return Factory.CreatePolygon(shell, holes);
-    }
-
-    private static IEnumerable<MvtPolygon> ExtractPolygons(Geometry geometry)
-    {
-        if (geometry is Polygon poly)
-        {
-            var exterior = poly.ExteriorRing.Coordinates.Select(c => new Coordinate2D(c.X, c.Y)).ToList();
-            var interiors = Enumerable.Range(0, poly.NumInteriorRings)
-                .Select(i => poly.GetInteriorRingN(i).Coordinates.Select(c => new Coordinate2D(c.X, c.Y)).ToList())
-                .ToList();
-            yield return new MvtPolygon(exterior, interiors);
-        }
-        else if (geometry is GeometryCollection collection)
-        {
-            for (var i = 0; i < collection.NumGeometries; i++)
-                foreach (var p in ExtractPolygons(collection.GetGeometryN(i)))
-                    yield return p;
-        }
     }
 
     private static IEnumerable<List<Coordinate2D>> MergeLines(List<List<Coordinate2D>> parts)

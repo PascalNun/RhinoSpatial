@@ -226,19 +226,48 @@ geometry decoding is estimated at 300-400 lines, no dependency needed).
    `OsmRelationResolver`, the relation cache and the five legacy sandbox
    suites. Kept `OsmGeometryProcessor`, the output builder, `OsmPlanCache`,
    and the `OsmDataSet` models; `OsmLoadMetrics` moved to `Models.cs`.
-7. **Efficiency pass (separate, after phase 6 and only on Pascal's go).**
-   Once the tile path is complete and Overpass is retired, a dedicated pass
-   looks for further efficiency, driven by measurements from the running
-   system rather than assumptions. `Status` already separates data, parse
-   and geometry times, so the pass starts by recording cold/warm loads in
-   dense and sparse areas and identifying the measured bottleneck. Candidate
-   areas to examine, in no committed order: geometry conversion cost (road
-   union/buffer/smoothing on first loads), decode cost (the layer filter
-   already skips unneeded layers), fetch parallelism and per-tile budgets,
-   zoom selection versus detail, cache hit rates across category toggles and
-   nearby study areas, and output tree construction. Each change must show a
-   measured improvement and keep the honest limits; no optimization is
-   assumed before it is measured.
+7. **Efficiency pass (completed — on Pascal's go, 2026-12-20).** Driven by
+   measurements, not assumptions, using the sandbox `osm-tile-bench` command
+   against the live built-in provider (Berlin Mitte fixture box, a 24-tile
+   dense box, a sparse countryside box) plus controlled in-process timings.
+   Numbers are machine- and network-dependent.
+
+   Measured stage costs:
+
+   | Stage | Measurement |
+   | --- | --- |
+   | Cold load, 4 tiles / 1.9 MB | ~0.7 s; network latency dominates, and the first load in a process also pays connection setup |
+   | Cold load, 15 sparse tiles / 75 KB | ~0.1–1 s, same latency bound; steady-state 15 tiles fetch in ~110 ms |
+   | Disk-warm load | decode-bound, ~13–17 ms per tile |
+   | Memory-warm load | ~0 ms |
+   | Category mapping, 24-tile dense box | ~0.4–1.1 s, dominated by building fragment unions (top 5 groups = 87% of union time; one 1,483-polygon complex alone ~440 ms) |
+   | Decode, isolated | ~17 ms/tile all layers, ~3.5 ms/tile building-only; skipped layers cost ~0.5 ms/tile |
+
+   Changes kept, each with measured evidence:
+
+   - The memory cache key now includes the layer-filter signature. A category
+     toggle previously reused layers decoded with the previous filter and
+     silently dropped newly enabled categories; a regression test covers both
+     widening and narrowing the filter.
+   - Fragment unions repair invalid rings (zero buffer, one retry) instead of
+     crashing the load. Live tile data threw `side location conflict` on two
+     building groups; the regression test uses the captured rings and fails on
+     the old code.
+   - Fragment unions cluster polygons by envelope interaction (STRtree +
+     union-find) and union only interacting clusters; disjoint clusters
+     concatenate exactly. Controlled same-process measurement on the 24-tile
+     box: union stage 1732 ms -> 1043 ms with identical output area; small-box
+     mapping unchanged (106 -> 109 ms).
+
+   Candidates measured and rejected: coordinate rounding to the source grid
+   (no time change, same throw count), higher fetch parallelism (cold-load
+   variance is connection warmup, not concurrency), and decoder skip-path
+   optimization (skipped layers already cost ~0.5 ms/tile).
+
+   Open follow-ups, deliberately not implemented without native validation: a
+   mapped-data cache across repeat solves (memory-warm loads are ~0 ms but
+   mapping re-runs on every solve), an NTS upgrade to the newer overlay engine,
+   and geometry-stage measurement inside Rhino.
 
 ## Component and UX suggestions
 

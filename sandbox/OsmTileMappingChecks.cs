@@ -170,6 +170,63 @@ internal static class OsmTileMappingChecks
             Need(threw, "Tiny coordinate budget did not throw ServiceLimitException.");
         });
 
+        Check("Invalid tile fragments cannot crash the fragment union", () =>
+        {
+            // Rings captured from a live OpenFreeMap building group whose hole
+            // lies on the shell boundary; the classic overlay engine threw
+            // "side location conflict" unioning these two fragments. Tile-local
+            // coordinates round-trip through TileMath.TileToLonLat.
+            const int tileX = 8802, tileY = 5371, zoom = 14, extent = 4096;
+            Coordinate2D Local(double lon, double lat)
+            {
+                var n = 1 << zoom;
+                var localX = ((lon + 180.0) / 360.0 * n - tileX) * extent;
+                var mercator = Math.Asinh(Math.Tan(lat * Math.PI / 180.0));
+                var localY = ((1.0 - mercator / Math.PI) / 2.0 * n - tileY) * extent;
+                var back = TileMath.TileToLonLat(tileX, tileY, zoom, localX, localY, extent);
+                Need(Math.Abs(back.X - lon) < 1e-12 && Math.Abs(back.Y - lat) < 1e-12,
+                    "Tile-local round-trip drifted.");
+                return new Coordinate2D(localX, localY);
+            }
+            List<Coordinate2D> Ring(params (double, double)[] points) =>
+                points.Select(p => Local(p.Item1, p.Item2)).ToList();
+
+            var layer = new MvtLayer { Name = "building", Extent = extent };
+            var first = new MvtFeature { Id = 152170, HasId = true, Type = MvtGeometryType.Polygon };
+            first.Tags["render_height"] = 10.0;
+            first.Polygons.Add(new MvtPolygon(Ring(
+                (13.40331495, 52.54892170), (13.40335250, 52.54875860), (13.40299308, 52.54872272),
+                (13.40297699, 52.54879448), (13.40297699, 52.54889234), (13.40301991, 52.54889560),
+                (13.40303063, 52.54885320), (13.40305209, 52.54884667), (13.40323985, 52.54886624),
+                (13.40326130, 52.54887603), (13.40325058, 52.54891517), (13.40331495, 52.54892170)),
+                new List<List<Coordinate2D>>
+                {
+                    Ring((13.40297699, 52.54879448), (13.40299308, 52.54872272),
+                        (13.40297699, 52.54872272), (13.40297699, 52.54879448))
+                }));
+            var second = new MvtFeature { Id = 152170, HasId = true, Type = MvtGeometryType.Polygon };
+            second.Tags["render_height"] = 10.0;
+            second.Polygons.Add(new MvtPolygon(Ring(
+                (13.40367973, 52.54895106), (13.40371728, 52.54878796), (13.40335250, 52.54875860),
+                (13.40331495, 52.54892170), (13.40339005, 52.54892822), (13.40339541, 52.54889886),
+                (13.40339005, 52.54889886), (13.40338469, 52.54887603), (13.40363145, 52.54889560),
+                (13.40361536, 52.54891844), (13.40360999, 52.54894779), (13.40367973, 52.54895106)),
+                new List<List<Coordinate2D>>()));
+            layer.Features.Add(first);
+            layer.Features.Add(second);
+            var synthetic = new OsmTileLoadResult(
+                new[] { new OsmTileData(zoom, tileX, tileY, new[] { layer }) }, "test", zoom);
+            var box = new BoundingBox2D(13.4029, 52.5487, 13.4038, 52.5490);
+            var data = OsmTileMapping.Map(synthetic, new OsmTileMapOptions
+            {
+                BoundingBox4326 = box, IncludeBuildings = true
+            });
+            Need(data.Buildings.Count == 1, $"Expected one unioned building, got {data.Buildings.Count}.");
+            Need(data.Buildings[0].OuterRings.Count > 0 &&
+                data.Buildings[0].OuterRings.Sum(r => r.Points.Count) > 0,
+                "The repaired union produced no footprint.");
+        });
+
         Console.WriteLine($"OSM tile mapping checks passed ({checks} cases).");
     }
 
