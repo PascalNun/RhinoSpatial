@@ -551,6 +551,8 @@ workflow across sources; the cases below retain exact inputs for regression work
 - repeat a load and confirm `Status` reports cached tiles and no new requests; disconnect the network and confirm the loaded area still solves
 - confirm a study area beyond the 64-tile budget fails with a clear limit instead of a timeout
 - confirm status output stays readable during partial tile failures
+- with terrain loaded in the same Spatial Context, confirm building bases sit on the terrain (ring-average elevation plus min_height) and road/water planes follow the terrain average; compare against LoD2 on the same area, and check a sloped spot for floating or sunken footprint edges
+- confirm emitted geometry stays inside the selected area (clipping) and that buildings missing from the source data are only the documented skips
 
 ## Google 3D Tiles Viewer
 
