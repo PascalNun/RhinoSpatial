@@ -18,13 +18,18 @@ public sealed record OsmTileMapOptions
 
 /// <summary>
 /// Maps decoded vector tiles onto the OsmDataSet contract the OSM output
-/// builder consumes. Tile features are clipped per tile, so fragments of one
-/// source feature arrive once per intersecting tile: polygon fragments are
-/// unioned back into full footprints, line fragments and parts are merged with
-/// LineMerger. A feature is included when any fragment intersects the study
-/// box and is then clipped to the box (decision: everything is cut to the
-/// selected area). Category decisions
-/// follow docs/technical/OSM_VECTOR_TILES.md.
+/// builder consumes. The provider merges thousands of distinct buildings with
+/// identical attributes into one tile feature, so provider ids identify
+/// attribute batches, not real-world features. Every polygon part is therefore
+/// treated as an individual footprint candidate: candidates are clipped to the
+/// study box (decision: everything is cut to the selected area), copies of the
+/// same footprint are reunited geometrically (across tiles on any positive
+/// area overlap; within one tile only near-complete copies above half mutual
+/// coverage, so distinct neighbours stay separate; identical tags throughout),
+/// and each resulting footprint is emitted as its own feature so one invalid
+/// ring can only ever hide one building. Line parts stay grouped per provider
+/// id and are merged with LineMerger. Category decisions follow
+/// docs/technical/OSM_VECTOR_TILES.md.
 /// </summary>
 public static class OsmTileMapping
 {
@@ -37,12 +42,25 @@ public static class OsmTileMapping
     private static readonly HashSet<string> WaterClasses = new(StringComparer.Ordinal)
         { "lake", "pond", "river", "canal", "reservoir" };
 
-    private sealed class PolygonGroup
+    private sealed class PolygonCandidate
     {
-        internal long Id;
-        internal bool AnyHit;
-        internal readonly Dictionary<string, string?> Tags = new(StringComparer.Ordinal);
-        internal readonly List<List<MvtPolygon>> Fragments = new();
+        internal PolygonCandidate(string category, long id, Dictionary<string, string?> tags,
+            int tileX, int tileY, MvtPolygon polygon)
+        {
+            Category = category;
+            Id = id;
+            Tags = tags;
+            TileX = tileX;
+            TileY = tileY;
+            Polygon = polygon;
+        }
+
+        internal string Category { get; }
+        internal long Id { get; }
+        internal Dictionary<string, string?> Tags { get; }
+        internal int TileX { get; }
+        internal int TileY { get; }
+        internal MvtPolygon Polygon { get; }
     }
 
     private sealed class LineGroup
@@ -51,6 +69,7 @@ public static class OsmTileMapping
         internal bool AnyHit;
         internal readonly Dictionary<string, string?> Tags = new(StringComparer.Ordinal);
         internal readonly List<List<Coordinate2D>> Parts = new();
+        internal readonly List<(int X, int Y)> PartTiles = new();
     }
 
     public static OsmDataSet Map(OsmTileLoadResult load, OsmTileMapOptions options,
@@ -62,7 +81,7 @@ public static class OsmTileMapping
         var parseTimer = System.Diagnostics.Stopwatch.StartNew();
         var notes = new List<string>();
         var repairedFeatures = 0;
-        var polygonGroups = new Dictionary<(string Category, long Id), PolygonGroup>();
+        var candidates = new List<PolygonCandidate>();
         var lineGroups = new Dictionary<(string Category, long Id), LineGroup>();
         var syntheticId = long.MinValue;
 
@@ -83,7 +102,7 @@ public static class OsmTileMapping
                 var minHeight = Number(feature.Tags, "render_min_height");
                 if (height > 0) tags["height"] = height.ToString(CultureInfo.InvariantCulture);
                 if (minHeight > 0) tags["min_height"] = minHeight.ToString(CultureInfo.InvariantCulture);
-                AddPolygon(polygonGroups, ("building", id), id, tags, tile, layer, feature, options.BoundingBox4326, token);
+                AddPolygonCandidates(candidates, "building", id, tags, tile, layer, feature, token);
             }
             else if (layer.Name == "transportation" && feature.Type == MvtGeometryType.Line)
             {
@@ -110,7 +129,7 @@ public static class OsmTileMapping
                 if (Truthy(feature.Tags, "intermittent") || Tag(feature.Tags, "brunnel") == "tunnel") continue;
                 var tags = new Dictionary<string, string?>(StringComparer.Ordinal)
                     { ["natural"] = "water", ["water"] = cls };
-                AddPolygon(polygonGroups, ("water", id), id, tags, tile, layer, feature, options.BoundingBox4326, token);
+                AddPolygonCandidates(candidates, "water", id, tags, tile, layer, feature, token);
             }
             else if (layer.Name == "landcover" && options.IncludeGreen && feature.Type == MvtGeometryType.Polygon)
             {
@@ -118,17 +137,16 @@ public static class OsmTileMapping
                 if (cls is not ("grass" or "wood")) continue;
                 var tags = new Dictionary<string, string?>(StringComparer.Ordinal);
                 if (cls == "grass") tags["landuse"] = "grass"; else tags["natural"] = "wood";
-                AddPolygon(polygonGroups, ("green", id), id, tags, tile, layer, feature, options.BoundingBox4326, token);
+                AddPolygonCandidates(candidates, "green", id, tags, tile, layer, feature, token);
             }
         }
 
-        // Groups whose fragments never intersect the study box are dropped;
-        // kept groups contribute ALL their fragments, so border features are
-        // reconstructed whole instead of truncated to the hitting fragments.
-        foreach (var key in polygonGroups.Where(p => !p.Value.AnyHit).Select(p => p.Key).ToList())
-            polygonGroups.Remove(key);
-        foreach (var key in lineGroups.Where(p => !p.Value.AnyHit).Select(p => p.Key).ToList())
-            lineGroups.Remove(key);
+        // Line parts stay grouped per provider id; fragments of one road that
+        // overlapping tiles deliver under different batch ids are reunited
+        // geometrically (positive length overlap, identical tags, different
+        // tiles). Groups whose parts never intersect the study box are dropped.
+        var lineList = MergeCrossTileLineGroups(lineGroups, notes);
+        lineList.RemoveAll(p => !p.Group.AnyHit);
 
         var buildings = new List<OsmAreaFeature>();
         var water = new List<OsmAreaFeature>();
@@ -138,36 +156,57 @@ public static class OsmTileMapping
         long coordinates = 0;
         var features = 0;
 
-        foreach (var (key, group) in polygonGroups)
+        // Clip every footprint candidate to the study box, then reunite the
+        // copies that overlapping tiles deliver of the same real-world
+        // footprint. Clipping first is exact: box intersection distributes
+        // over the union of the copies.
+        var clippedCandidates = new List<PolygonCandidate>();
+        foreach (var candidate in candidates)
         {
             token.ThrowIfCancellationRequested();
-            var polygons = group.Fragments.Count == 1
-                ? group.Fragments[0]
-                : UnionFragments(group.Fragments, notes);
-            polygons = RepairOrphanInners(polygons, notes, out var wasRepaired);
-            if (wasRepaired) repairedFeatures++;
-            polygons = ClipPolygonsToBox(polygons, options.BoundingBox4326, notes);
-            if (polygons.Count == 0) continue;
-            // One feature per source id, with flat outer/inner ring lists;
-            // the output builder assigns holes to the
-            // smallest containing shell itself.
-            var outerRings = polygons.Select(p => new LinearRing(p.Exterior)).ToList();
-            var innerRings = polygons.SelectMany(p => p.Interiors).Select(r => new LinearRing(r)).ToList();
-            coordinates += outerRings.Sum(r => r.Points.Count) + innerRings.Sum(r => r.Points.Count);
-            var area = new OsmAreaFeature(group.Id, outerRings, innerRings, group.Tags) { SourceType = "tile" };
-            switch (key.Category)
+            foreach (var polygon in ClipPolygonsToBox(new List<MvtPolygon> { candidate.Polygon }, options.BoundingBox4326, notes))
+                clippedCandidates.Add(new PolygonCandidate(candidate.Category, candidate.Id, candidate.Tags,
+                    candidate.TileX, candidate.TileY, polygon));
+        }
+
+        // One feature per footprint: the output builder skips a whole feature
+        // when one ring fails, so fine granularity keeps one bad ring from
+        // hiding hundreds of buildings batched under the same provider id.
+        foreach (var (category, id, tags, polygons) in DedupPolygonCandidates(clippedCandidates, notes))
+        {
+            token.ThrowIfCancellationRequested();
+            List<MvtPolygon> repaired;
+            try
             {
-                case "building": buildings.Add(area); break;
-                case "water": water.Add(area); break;
-                case "green": green.Add(area); break;
+                repaired = RepairOrphanInners(polygons, notes, out var wasRepaired);
+                if (wasRepaired) repairedFeatures++;
             }
-            features++;
+            catch (ArgumentException)
+            {
+                // Degenerate rings that even the repair cannot build: emit the
+                // raw rings and let the output builder report the feature.
+                repaired = polygons;
+            }
+            foreach (var polygon in repaired)
+            {
+                var outerRings = new List<LinearRing> { new(polygon.Exterior) };
+                var innerRings = polygon.Interiors.Select(r => new LinearRing(r)).ToList();
+                coordinates += outerRings.Sum(r => r.Points.Count) + innerRings.Sum(r => r.Points.Count);
+                var area = new OsmAreaFeature(id, outerRings, innerRings, tags) { SourceType = "tile" };
+                switch (category)
+                {
+                    case "building": buildings.Add(area); break;
+                    case "water": water.Add(area); break;
+                    case "green": green.Add(area); break;
+                }
+                features++;
+            }
         }
 
         if (repairedFeatures > 0)
             notes.Add($"Repaired {repairedFeatures} feature(s) whose inner boundaries lay outside every outer boundary.");
 
-        foreach (var (key, group) in lineGroups)
+        foreach (var (category, group) in lineList)
         {
             token.ThrowIfCancellationRequested();
             foreach (var points in MergeLines(group.Parts))
@@ -175,7 +214,7 @@ public static class OsmTileMapping
             {
                 coordinates += clipped.Count;
                 var line = new OsmLinearFeature(group.Id, new LineString(clipped), group.Tags) { SourceType = "tile" };
-                if (key.Category == "road") roads.Add(line); else rails.Add(line);
+                if (category == "road") roads.Add(line); else rails.Add(line);
                 features++;
             }
         }
@@ -209,27 +248,16 @@ public static class OsmTileMapping
         return null;
     }
 
-    private static void AddPolygon(Dictionary<(string, long), PolygonGroup> groups, (string, long) key, long id,
-        Dictionary<string, string?> tags, OsmTileData tile, MvtLayer layer, MvtFeature feature,
-        BoundingBox2D studyBox, CancellationToken token)
+    private static void AddPolygonCandidates(List<PolygonCandidate> candidates, string category, long id,
+        Dictionary<string, string?> tags, OsmTileData tile, MvtLayer layer, MvtFeature feature, CancellationToken token)
     {
-        var converted = new List<MvtPolygon>();
-        var minX = double.MaxValue; var minY = double.MaxValue;
-        var maxX = double.MinValue; var maxY = double.MinValue;
         foreach (var polygon in feature.Polygons)
         {
             token.ThrowIfCancellationRequested();
-            var exterior = ConvertRing(tile, layer, polygon.Exterior, ref minX, ref minY, ref maxX, ref maxY);
-            var interiors = polygon.Interiors
-                .Select(r => ConvertRing(tile, layer, r, ref minX, ref minY, ref maxX, ref maxY)).ToList();
-            converted.Add(new MvtPolygon(exterior, interiors));
+            var exterior = ConvertRing(tile, layer, polygon.Exterior);
+            var interiors = polygon.Interiors.Select(r => ConvertRing(tile, layer, r)).ToList();
+            candidates.Add(new PolygonCandidate(category, id, tags, tile.X, tile.Y, new MvtPolygon(exterior, interiors)));
         }
-        if (converted.Count == 0) return;
-        if (!groups.TryGetValue(key, out var group))
-            groups[key] = group = new PolygonGroup { Id = id };
-        if (group.Fragments.Count == 0) foreach (var (k, v) in tags) group.Tags[k] = v;
-        group.AnyHit |= Intersects(minX, minY, maxX, maxY, studyBox);
-        group.Fragments.Add(converted);
     }
 
     private static void AddLine(Dictionary<(string, long), LineGroup> groups, (string, long) key, long id,
@@ -237,32 +265,29 @@ public static class OsmTileMapping
         BoundingBox2D studyBox, CancellationToken token)
     {
         var parts = new List<List<Coordinate2D>>();
-        var minX = double.MaxValue; var minY = double.MaxValue;
-        var maxX = double.MinValue; var maxY = double.MinValue;
         foreach (var part in feature.Lines)
         {
             token.ThrowIfCancellationRequested();
-            parts.Add(ConvertRing(tile, layer, part, ref minX, ref minY, ref maxX, ref maxY));
+            parts.Add(ConvertRing(tile, layer, part));
         }
         if (parts.Count == 0) return;
+        var envelope = new Envelope();
+        foreach (var part in parts)
+        foreach (var point in part)
+            envelope.ExpandToInclude(point.X, point.Y);
         if (!groups.TryGetValue(key, out var group))
             groups[key] = group = new LineGroup { Id = id };
         if (group.Parts.Count == 0) foreach (var (k, v) in tags) group.Tags[k] = v;
-        group.AnyHit |= Intersects(minX, minY, maxX, maxY, studyBox);
+        group.AnyHit |= Intersects(envelope.MinX, envelope.MinY, envelope.MaxX, envelope.MaxY, studyBox);
         group.Parts.AddRange(parts);
+        for (var i = 0; i < parts.Count; i++) group.PartTiles.Add((tile.X, tile.Y));
     }
 
-    private static List<Coordinate2D> ConvertRing(OsmTileData tile, MvtLayer layer, List<Coordinate2D> ring,
-        ref double minX, ref double minY, ref double maxX, ref double maxY)
+    private static List<Coordinate2D> ConvertRing(OsmTileData tile, MvtLayer layer, List<Coordinate2D> ring)
     {
         var converted = new List<Coordinate2D>(ring.Count);
         foreach (var point in ring)
-        {
-            var lonLat = TileMath.TileToLonLat(tile.X, tile.Y, tile.Zoom, point.X, point.Y, layer.Extent);
-            converted.Add(lonLat);
-            minX = Math.Min(minX, lonLat.X); maxX = Math.Max(maxX, lonLat.X);
-            minY = Math.Min(minY, lonLat.Y); maxY = Math.Max(maxY, lonLat.Y);
-        }
+            converted.Add(TileMath.TileToLonLat(tile.X, tile.Y, tile.Zoom, point.X, point.Y, layer.Extent));
         return converted;
     }
 
@@ -270,16 +295,6 @@ public static class OsmTileMapping
         maxX >= box.MinX && minX <= box.MaxX && maxY >= box.MinY && minY <= box.MaxY;
 
     private static readonly GeometryFactory Factory = new();
-
-    private static List<MvtPolygon> UnionFragments(List<List<MvtPolygon>> fragments, List<string> notes)
-    {
-        var polygons = new List<Polygon>();
-        foreach (var fragment in fragments)
-        foreach (var polygon in fragment)
-            polygons.Add(ToNtsPolygon(polygon));
-        if (polygons.Count == 0) return new List<MvtPolygon>();
-        return UnionPolygons(polygons, notes).Select(ToMvtPolygon).ToList();
-    }
 
     private static List<Polygon> UnionPolygons(List<Polygon> polygons, List<string> notes)
     {
@@ -438,6 +453,249 @@ public static class OsmTileMapping
             .Select(r => Factory.CreateLinearRing(r.Select(p => new Coordinate(p.X, p.Y)).ToArray()))
             .ToArray();
         return Factory.CreatePolygon(shell, holes);
+    }
+
+    private static bool TagsEqual(Dictionary<string, string?> a, Dictionary<string, string?> b)
+    {
+        if (a.Count != b.Count) return false;
+        foreach (var (k, v) in a)
+            if (!b.TryGetValue(k, out var other) || other != v) return false;
+        return true;
+    }
+
+    private static bool PositiveAreaOverlap(Polygon a, Polygon b)
+    {
+        // Interior-interior intersection of dimension 2 means the copies share
+        // area, not just a boundary touch. Relate avoids building the
+        // intersection geometry; invalid rings get one zero-buffer repair.
+        try { return a.Relate(b).Matches("2********"); }
+        catch (TopologyException)
+        {
+            try { return a.Buffer(0).Relate(b.Buffer(0)).Matches("2********"); }
+            catch (TopologyException) { return false; }
+        }
+    }
+
+    private static bool PositiveLengthOverlap(
+        NetTopologySuite.Geometries.LineString a, NetTopologySuite.Geometries.LineString b)
+    {
+        // Dimension-1 interior intersection: the parts share a segment, not
+        // just a crossing point.
+        try { return a.Relate(b).Matches("1********"); }
+        catch (TopologyException) { return false; }
+    }
+
+    private static long CanonicalRingHash(List<Coordinate2D> points)
+    {
+        // Rotation- and orientation-invariant 64-bit hash over exact
+        // coordinates, so bit-identical rings compare equal regardless of
+        // start point or winding. Anchored at every occurrence of the
+        // lexicographically smallest point, which keeps it linear for the
+        // small rings tiles carry. Cross-tile copies are quantized
+        // differently and usually differ; they go through the geometric
+        // tests instead.
+        var n = points.Count;
+        if (n > 1 && points[0].Equals(points[n - 1])) n--;
+        if (n == 0) return 0;
+        var minX = double.MaxValue; var minY = double.MaxValue;
+        for (var i = 0; i < n; i++)
+            if (points[i].X < minX || (points[i].X == minX && points[i].Y < minY)) { minX = points[i].X; minY = points[i].Y; }
+        ulong best = ulong.MaxValue;
+        for (var start = 0; start < n; start++)
+        {
+            if (points[start].X != minX || points[start].Y != minY) continue;
+            for (var orientation = 0; orientation < 2; orientation++)
+            {
+                ulong hash = 1469598103934665603UL;
+                for (var k = 0; k < n; k++)
+                {
+                    var index = orientation == 0 ? (start + k) % n : (start - k + n * 2) % n;
+                    var p = points[index];
+                    hash = (hash ^ (ulong)p.X.GetHashCode()) * 1099511628211UL;
+                    hash = (hash ^ (ulong)p.Y.GetHashCode()) * 1099511628211UL;
+                }
+                hash = (hash ^ (ulong)n) * 1099511628211UL;
+                if (hash < best) best = hash;
+            }
+        }
+        return best == ulong.MaxValue ? 0 : (long)best;
+    }
+
+    private static List<(string Category, long Id, Dictionary<string, string?> Tags, List<MvtPolygon> Polygons)> DedupPolygonCandidates(
+        List<PolygonCandidate> candidates, List<string> notes)
+    {
+        var count = candidates.Count;
+        var nts = new Polygon?[count];
+        var hashes = new long[count];
+        var areas = new double[count];
+        var tree = new STRtree<int>();
+        for (var i = 0; i < count; i++)
+        {
+            hashes[i] = CanonicalRingHash(candidates[i].Polygon.Exterior);
+            try { nts[i] = ToNtsPolygon(candidates[i].Polygon); }
+            catch (ArgumentException) { } // Degenerate ring: emitted raw, never deduplicated.
+            if (nts[i] is not null)
+            {
+                areas[i] = nts[i]!.Area;
+                tree.Insert(nts[i]!.EnvelopeInternal, i);
+            }
+        }
+        tree.Build();
+        var parent = Enumerable.Range(0, count).ToArray();
+        int Find(int v) { while (parent[v] != v) { parent[v] = parent[parent[v]]; v = parent[v]; } return v; }
+        var mergedPairs = 0;
+        for (var i = 0; i < count; i++)
+        {
+            if (nts[i] is null) continue;
+            foreach (var j in tree.Query(nts[i]!.EnvelopeInternal))
+            {
+                if (j <= i || nts[j] is null) continue;
+                var a = candidates[i]; var b = candidates[j];
+                if (a.Category != b.Category) continue;
+                if (!TagsEqual(a.Tags, b.Tags)) continue;
+                if (Find(i) == Find(j)) continue;
+                var overlap = nts[i]!.EnvelopeInternal.Intersection(nts[j]!.EnvelopeInternal);
+                if (overlap is null || overlap.Area <= 0) continue;
+                if (hashes[i] == hashes[j])
+                {
+                    // Bit-identical rings are the same footprint by
+                    // construction; no topology call needed.
+                    parent[Find(i)] = Find(j);
+                    mergedPairs++;
+                    continue;
+                }
+                if (a.TileX == b.TileX && a.TileY == b.TileY)
+                {
+                    // The provider also delivers some footprints two or three
+                    // times within one tile. Only near-complete copies may
+                    // merge here; distinct neighbours that merely touch or
+                    // slightly overlap must stay separate. The shared area
+                    // cannot exceed the envelope overlap, so a small envelope
+                    // overlap rejects the pair without a topology call.
+                    var minArea = Math.Min(areas[i], areas[j]);
+                    if (minArea <= 0) continue;
+                    if (overlap.Area / minArea <= 0.5) continue;
+                    double shared;
+                    try { shared = nts[i]!.Intersection(nts[j]!).Area; }
+                    catch (TopologyException)
+                    {
+                        try { shared = nts[i]!.Buffer(0).Intersection(nts[j]!.Buffer(0)).Area; }
+                        catch (TopologyException) { continue; }
+                    }
+                    if (shared <= 0) continue;
+                    if (shared / minArea <= 0.5) continue;
+                }
+                else if (!PositiveAreaOverlap(nts[i]!, nts[j]!)) continue;
+                parent[Find(i)] = Find(j);
+                mergedPairs++;
+            }
+        }
+        if (mergedPairs > 0)
+            notes.Add($"Reunited {mergedPairs} duplicate footprint pair(s) the provider delivered more than once.");
+        var byRoot = new Dictionary<int, List<int>>();
+        for (var i = 0; i < count; i++)
+        {
+            var root = Find(i);
+            if (!byRoot.TryGetValue(root, out var members)) byRoot[root] = members = new List<int>();
+            members.Add(i);
+        }
+        var result = new List<(string Category, long Id, Dictionary<string, string?> Tags, List<MvtPolygon> Polygons)>();
+        foreach (var members in byRoot.Values)
+        {
+            var first = candidates[members[0]];
+            var id = members.Min(m => candidates[m].Id);
+            List<MvtPolygon> polygons;
+            if (members.Count == 1)
+            {
+                polygons = new List<MvtPolygon> { first.Polygon };
+            }
+            else
+            {
+                // Merged members always carry convertible geometry (degenerate
+                // candidates never enter the index), so the union is safe.
+                polygons = UnionPolygons(members.Select(m => nts[m]!).ToList(), notes).Select(ToMvtPolygon).ToList();
+            }
+            result.Add((first.Category, id, first.Tags, polygons));
+        }
+        return result;
+    }
+
+    private static List<(string Category, LineGroup Group)> MergeCrossTileLineGroups(
+        Dictionary<(string, long), LineGroup> groups, List<string> notes)
+    {
+        var keys = groups.Keys.Select(k => (Category: k.Item1, Id: k.Item2)).ToList();
+        var parts = new List<(int Group, int X, int Y, Envelope Env, List<Coordinate2D> Points)>();
+        for (var g = 0; g < keys.Count; g++)
+        {
+            var group = groups[keys[g]];
+            for (var p = 0; p < group.Parts.Count; p++)
+            {
+                var envelope = new Envelope();
+                foreach (var pt in group.Parts[p]) envelope.ExpandToInclude(pt.X, pt.Y);
+                parts.Add((g, group.PartTiles[p].X, group.PartTiles[p].Y, envelope, group.Parts[p]));
+            }
+        }
+        var parent = Enumerable.Range(0, keys.Count).ToArray();
+        int Find(int v) { while (parent[v] != v) { parent[v] = parent[parent[v]]; v = parent[v]; } return v; }
+        var mergedPairs = 0;
+        if (parts.Count > 1)
+        {
+            var tree = new STRtree<int>();
+            for (var i = 0; i < parts.Count; i++) tree.Insert(parts[i].Env, i);
+            tree.Build();
+            var ntsCache = new Dictionary<int, NetTopologySuite.Geometries.LineString>();
+            NetTopologySuite.Geometries.LineString Nts(int index)
+            {
+                if (!ntsCache.TryGetValue(index, out var line))
+                    ntsCache[index] = line = Factory.CreateLineString(
+                        parts[index].Points.Select(q => new Coordinate(q.X, q.Y)).ToArray());
+                return line;
+            }
+            for (var i = 0; i < parts.Count; i++)
+            foreach (var j in tree.Query(parts[i].Env))
+            {
+                if (j <= i) continue;
+                var a = parts[i]; var b = parts[j];
+                if (a.Group == b.Group || (a.X == b.X && a.Y == b.Y)) continue;
+                var keyA = keys[a.Group]; var keyB = keys[b.Group];
+                if (keyA.Category != keyB.Category) continue;
+                if (!TagsEqual(groups[keyA].Tags, groups[keyB].Tags)) continue;
+                if (Find(a.Group) == Find(b.Group)) continue;
+                var overlap = parts[i].Env.Intersection(parts[j].Env);
+                if (overlap is null || (overlap.Width <= 0 && overlap.Height <= 0)) continue;
+                if (!PositiveLengthOverlap(Nts(i), Nts(j))) continue;
+                parent[Find(a.Group)] = Find(b.Group);
+                mergedPairs++;
+            }
+        }
+        if (mergedPairs > 0)
+            notes.Add($"Reunited {mergedPairs} cross-tile line fragment pair(s) that arrived under different provider ids.");
+        var byRoot = new Dictionary<int, List<int>>();
+        for (var g = 0; g < keys.Count; g++)
+        {
+            var root = Find(g);
+            if (!byRoot.TryGetValue(root, out var members)) byRoot[root] = members = new List<int>();
+            members.Add(g);
+        }
+        var result = new List<(string Category, LineGroup Group)>();
+        foreach (var members in byRoot.Values)
+        {
+            var first = groups[keys[members[0]]];
+            var merged = new LineGroup
+            {
+                Id = members.Min(m => groups[keys[m]].Id),
+                AnyHit = members.Any(m => groups[keys[m]].AnyHit)
+            };
+            foreach (var (k, v) in first.Tags) merged.Tags[k] = v;
+            foreach (var m in members)
+            {
+                var g = groups[keys[m]];
+                merged.Parts.AddRange(g.Parts);
+                merged.PartTiles.AddRange(g.PartTiles);
+            }
+            result.Add((keys[members[0]].Category, merged));
+        }
+        return result;
     }
 
     private static Polygon BoxPolygon(BoundingBox2D box) => Factory.CreatePolygon(new[]

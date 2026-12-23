@@ -1,12 +1,17 @@
 using System.Globalization;
 using NetTopologySuite.Geometries;
+using NetTopologySuite.Index.Strtree;
+using NetTopologySuite.Operation.Union;
 using RhinoSpatial.Core;
 
 namespace RhinoSpatial.Sandbox;
 
 /// <summary>
-/// Verifies OsmTileMapping against the recorded fixtures. Expected counts come
-/// from an independent probe of the same fixtures, not from the mapper.
+/// Verifies OsmTileMapping against the recorded fixtures. Area coverage comes
+/// from an independent NTS probe of the raw decode (union of the in-box parts
+/// with invalid rings repaired), not from the mapper; exact counts are
+/// regression anchors measured on the fixtures and cross-checked by that
+/// coverage probe.
 /// </summary>
 internal static class OsmTileMappingChecks
 {
@@ -18,6 +23,7 @@ internal static class OsmTileMappingChecks
           "primary_link", "secondary_link", "tertiary_link", "residential", "service", "unclassified" };
     private static readonly HashSet<string> TodayRailValues = new(StringComparer.Ordinal)
         { "rail", "light_rail", "tram", "narrow_gauge" };
+    private static readonly GeometryFactory Factory = new();
 
     private static void Need(bool condition, string message)
     {
@@ -40,6 +46,109 @@ internal static class OsmTileMappingChecks
         return new OsmTileLoadResult(tiles, "fixture", 14);
     }
 
+    private static Polygon BoxPolygon(BoundingBox2D box) => Factory.CreatePolygon(new[]
+    {
+        new Coordinate(box.MinX, box.MinY), new Coordinate(box.MaxX, box.MinY),
+        new Coordinate(box.MaxX, box.MaxY), new Coordinate(box.MinX, box.MaxY),
+        new Coordinate(box.MinX, box.MinY)
+    });
+
+    private static double RingArea(List<Coordinate2D> ring)
+    {
+        double area = 0;
+        for (var i = 0; i < ring.Count - 1; i++)
+            area += ring[i].X * ring[i + 1].Y - ring[i + 1].X * ring[i].Y;
+        return Math.Abs(area) / 2;
+    }
+
+    private static double MappedArea(IEnumerable<OsmAreaFeature> features) => features.Sum(f =>
+        f.OuterRings.Sum(r => RingArea(r.Points)) - f.InnerRings.Sum(r => RingArea(r.Points)));
+
+    private static bool TagsEqual(Dictionary<string, string?> a, Dictionary<string, string?> b)
+    {
+        if (a.Count != b.Count) return false;
+        foreach (var (k, v) in a)
+            if (!b.TryGetValue(k, out var other) || other != v) return false;
+        return true;
+    }
+
+    /// <summary>
+    /// Independent probe: every raw polygon part of the category whose clip to
+    /// the study box has positive area, unioned with NTS directly (invalid
+    /// rings repaired with a zero buffer first). Returns (part count, union
+    /// area). This is the coverage the mapper must preserve.
+    /// </summary>
+    private static (int Parts, double UnionArea) ProbeCategory(OsmTileLoadResult load, string category)
+    {
+        var clip = BoxPolygon(Study);
+        var geoms = new List<Geometry>();
+        var parts = 0;
+        foreach (var tile in load.Tiles)
+        foreach (var layer in tile.Layers)
+        {
+            var layerCategory = layer.Name switch
+            {
+                "building" => "building",
+                "water" => "water",
+                "landcover" => "green",
+                _ => null
+            };
+            if (layerCategory != category) continue;
+            foreach (var feature in layer.Features)
+            {
+                if (feature.Type != MvtGeometryType.Polygon) continue;
+                if (category == "building" && Truthy(feature.Tags, "hide_3d")) continue;
+                if (category == "water")
+                {
+                    var cls = Tag(feature.Tags, "class");
+                    if (cls is null || !new[] { "lake", "pond", "river", "canal", "reservoir" }.Contains(cls)) continue;
+                    if (Truthy(feature.Tags, "intermittent") || Tag(feature.Tags, "brunnel") == "tunnel") continue;
+                }
+                if (category == "green")
+                {
+                    var cls = Tag(feature.Tags, "class");
+                    if (cls is not ("grass" or "wood")) continue;
+                }
+                foreach (var polygon in feature.Polygons)
+                {
+                    Coordinate Conv(Coordinate2D p)
+                    {
+                        var ll = TileMath.TileToLonLat(tile.X, tile.Y, tile.Zoom, p.X, p.Y, layer.Extent);
+                        return new Coordinate(ll.X, ll.Y);
+                    }
+                    try
+                    {
+                        var shell = Factory.CreateLinearRing(polygon.Exterior.Select(Conv).ToArray());
+                        var holes = polygon.Interiors.Select(r => Factory.CreateLinearRing(r.Select(Conv).ToArray())).ToArray();
+                        var clipped = Factory.CreatePolygon(shell, holes).Intersection(clip);
+                        if (clipped.Area <= 0) continue;
+                        geoms.Add(clipped);
+                        parts++;
+                    }
+                    catch (Exception) { /* invalid raw ring: no reliable probe evidence */ }
+                }
+            }
+        }
+        if (geoms.Count == 0) return (0, 0);
+        var repaired = geoms.Select(g => g.IsValid ? g : g.Buffer(0)).ToList();
+        return (parts, new UnaryUnionOp(repaired).Union().Area);
+    }
+
+    private static string? Tag(Dictionary<string, object?> tags, string key) =>
+        tags.TryGetValue(key, out var value) ? value as string : null;
+
+    private static bool Truthy(Dictionary<string, object?> tags, string key)
+    {
+        if (!tags.TryGetValue(key, out var value) || value is null) return false;
+        return value switch
+        {
+            bool b => b,
+            string s => s.Equals("true", StringComparison.OrdinalIgnoreCase) || s == "1" || s.Equals("yes", StringComparison.OrdinalIgnoreCase),
+            IConvertible c => Convert.ToDouble(c, CultureInfo.InvariantCulture) != 0,
+            _ => false
+        };
+    }
+
     public static void Run()
     {
         var checks = 0;
@@ -52,20 +161,96 @@ internal static class OsmTileMappingChecks
             IncludeWater = true, IncludeGreen = true, IncludeRail = true
         };
 
-        Check("Category counts match the independent probe", () =>
+        Check("Area coverage matches the independent probe", () =>
         {
-            // Counts probe features whose geometry truly intersects the study
-            // box (positive in-box area/length), computed from the raw decode
-            // with NTS directly. Clipping drops envelope-only straddlers that
-            // the old whole-feature inclusion emitted entirely outside the box.
             var data = OsmTileMapping.Map(load, all);
-            Need(data.Buildings.Count == 56, $"Expected 56 buildings, got {data.Buildings.Count}.");
+            foreach (var (category, features) in new[]
+            {
+                ("building", (IEnumerable<OsmAreaFeature>)data.Buildings),
+                ("water", data.WaterAreas),
+                ("green", data.GreenAreas)
+            })
+            {
+                var (parts, unionArea) = ProbeCategory(load, category);
+                Need(parts > 0, $"Probe found no in-box {category} parts; check is vacuous.");
+                var mapped = MappedArea(features);
+                Need(mapped >= unionArea * 0.95,
+                    $"{category}: mapped area {mapped:0.##########} below probe coverage {unionArea:0.##########}.");
+                Need(mapped <= unionArea * 1.10,
+                    $"{category}: mapped area {mapped:0.##########} far above probe coverage {unionArea:0.##########}.");
+            }
+        });
+
+        Check("Footprint counts match the fixture anchors", () =>
+        {
+            var data = OsmTileMapping.Map(load, all);
+            // Anchors measured on the recorded fixtures; the coverage probe
+            // above independently verifies that no footprint area was lost.
+            Need(data.Buildings.Count == 164, $"Expected 164 buildings, got {data.Buildings.Count}.");
             Need(data.WaterAreas.Count == 2, $"Expected 2 water areas, got {data.WaterAreas.Count}.");
-            Need(data.GreenAreas.Count == 24, $"Expected 24 green areas, got {data.GreenAreas.Count}.");
-            Need(data.Roads.Select(r => r.Id).Distinct().Count() == 68,
-                $"Expected 68 unique road ids, got {data.Roads.Select(r => r.Id).Distinct().Count()}.");
-            Need(data.Rails.Select(r => r.Id).Distinct().Count() == 7,
-                $"Expected 7 unique rail ids, got {data.Rails.Select(r => r.Id).Distinct().Count()}.");
+            Need(data.GreenAreas.Count == 15, $"Expected 15 green areas, got {data.GreenAreas.Count}.");
+            var (buildingParts, _) = ProbeCategory(load, "building");
+            Need(data.Buildings.Count < buildingParts,
+                $"Mapped {data.Buildings.Count} buildings from {buildingParts} raw in-box parts; duplicates were not removed.");
+            Need(data.StatusNote.Contains("Reunited", StringComparison.Ordinal),
+                "The duplicate reunite was not reported in the status note.");
+        });
+
+        Check("Every area feature is one footprint with its holes attached", () =>
+        {
+            var data = OsmTileMapping.Map(load, all);
+            foreach (var feature in data.Buildings.Concat(data.WaterAreas).Concat(data.GreenAreas))
+            {
+                Need(feature.OuterRings.Count == 1,
+                    $"Feature {feature.Id} has {feature.OuterRings.Count} outer rings instead of one footprint.");
+                var shell = Factory.CreatePolygon(Factory.CreateLinearRing(
+                    feature.OuterRings[0].Points.Select(p => new Coordinate(p.X, p.Y)).ToArray()));
+                foreach (var inner in feature.InnerRings)
+                {
+                    var hole = Factory.CreatePolygon(Factory.CreateLinearRing(
+                        inner.Points.Select(p => new Coordinate(p.X, p.Y)).ToArray()));
+                    Need(shell.Covers(hole), $"Feature {feature.Id} has an inner ring outside its outer ring.");
+                }
+            }
+        });
+
+        Check("No near-duplicate footprints remain", () =>
+        {
+            var data = OsmTileMapping.Map(load, all);
+            foreach (var (category, features) in new[]
+            {
+                ("building", (IReadOnlyList<OsmAreaFeature>)data.Buildings),
+                ("water", data.WaterAreas),
+                ("green", data.GreenAreas)
+            })
+            {
+                var geoms = features.Select(f =>
+                {
+                    try { return Factory.CreatePolygon(Factory.CreateLinearRing(
+                        f.OuterRings[0].Points.Select(p => new Coordinate(p.X, p.Y)).ToArray())); }
+                    catch { return (Polygon?)null; }
+                }).ToList();
+                var tree = new STRtree<int>();
+                for (var i = 0; i < geoms.Count; i++)
+                    if (geoms[i] is not null) tree.Insert(geoms[i]!.EnvelopeInternal, i);
+                tree.Build();
+                for (var i = 0; i < geoms.Count; i++)
+                {
+                    if (geoms[i] is null) continue;
+                    foreach (var j in tree.Query(geoms[i]!.EnvelopeInternal))
+                    {
+                        if (j <= i || geoms[j] is null) continue;
+                        if (!TagsEqual(features[i].Tags, features[j].Tags)) continue;
+                        double shared;
+                        try { shared = geoms[i]!.Intersection(geoms[j]!).Area; }
+                        catch { continue; }
+                        if (shared <= 0) continue;
+                        var coverage = shared / Math.Min(geoms[i]!.Area, geoms[j]!.Area);
+                        Need(coverage <= 0.9,
+                            $"{category} features {features[i].Id}/{features[j].Id} overlap {coverage:0.00} with equal tags.");
+                    }
+                }
+            }
         });
 
         Check("Buildings carry height tags and hide_3d stays skipped", () =>
@@ -77,80 +262,20 @@ internal static class OsmTileMappingChecks
             Need(data.Buildings.All(b => b.SourceType == "tile"), "SourceType should be tile.");
         });
 
-        Check("Polygon fragments are unioned back into whole footprints", () =>
+        Check("Road and rail output stays within bounds and value sets", () =>
         {
             var data = OsmTileMapping.Map(load, all);
-            // Independent fragment evidence from the raw decode: per building
-            // id, the in-box area of each fragment (one feature in one tile),
-            // computed with NTS directly. Union semantics under clipping: the
-            // mapped area must cover the largest fragment and cannot exceed
-            // the fragment sum (orphan repair can add a little area).
-            var factory = new GeometryFactory();
-            var clip = factory.CreatePolygon(new[]
-            {
-                new Coordinate(Study.MinX, Study.MinY), new Coordinate(Study.MaxX, Study.MinY),
-                new Coordinate(Study.MaxX, Study.MaxY), new Coordinate(Study.MinX, Study.MaxY),
-                new Coordinate(Study.MinX, Study.MinY)
-            });
-            var fragmentAreas = new Dictionary<long, List<double>>();
-            foreach (var tile in load.Tiles)
-            foreach (var layer in tile.Layers)
-            {
-                if (layer.Name != "building") continue;
-                foreach (var feature in layer.Features)
-                {
-                    if (feature.Type != MvtGeometryType.Polygon || !feature.HasId) continue;
-                    if (feature.Tags.TryGetValue("hide_3d", out var hide) && hide is not null &&
-                        (hide is bool b ? b : Convert.ToDouble(hide, CultureInfo.InvariantCulture) != 0))
-                        continue; // mapping skips hide_3d (decision), evidence must too
-                    double area = 0;
-                    foreach (var polygon in feature.Polygons)
-                    {
-                        Coordinate Conv(Coordinate2D p)
-                        {
-                            var ll = TileMath.TileToLonLat(tile.X, tile.Y, tile.Zoom, p.X, p.Y, layer.Extent);
-                            return new Coordinate(ll.X, ll.Y);
-                        }
-                        var shell = factory.CreateLinearRing(polygon.Exterior.Select(Conv).ToArray());
-                        var holes = polygon.Interiors.Select(r => factory.CreateLinearRing(r.Select(Conv).ToArray())).ToArray();
-                        try { area += factory.CreatePolygon(shell, holes).Intersection(clip).Area; }
-                        catch (TopologyException) { /* invalid fragment: no reliable area evidence */ }
-                    }
-                    if (area <= 0) continue;
-                    var id = (long)feature.Id;
-                    if (!fragmentAreas.TryGetValue(id, out var list)) fragmentAreas[id] = list = new List<double>();
-                    list.Add(area);
-                }
-            }
-            var duplicated = fragmentAreas.Where(p => p.Value.Count > 1).Select(p => p.Key).ToList();
-            Need(duplicated.Count > 0, "No duplicated in-box building ids found; check is vacuous.");
-            foreach (var id in duplicated)
-            {
-                var mapped = data.Buildings.FirstOrDefault(b => b.Id == id);
-                Need(mapped is not null, $"Duplicated building {id} is missing from the mapped output.");
-                var mappedArea = mapped!.OuterRings.Sum(r => RingArea(r.Points)) - mapped.InnerRings.Sum(r => RingArea(r.Points));
-                var areas = fragmentAreas[id];
-                Need(mappedArea >= areas.Max() * 0.99,
-                    $"Building {id}: mapped area {mappedArea:0.##########} < largest fragment {areas.Max():0.##########}.");
-                Need(mappedArea <= areas.Sum() * 1.5,
-                    $"Building {id}: mapped area {mappedArea:0.##########} > fragment sum {areas.Sum():0.##########}.");
-            }
-            Need(data.Buildings.Count == fragmentAreas.Count,
-                $"Mapped {data.Buildings.Count} buildings but {fragmentAreas.Count} ids have in-box area.");
-            Need(data.Buildings.Count < fragmentAreas.Sum(p => p.Value.Count),
-                "Fragments were not deduplicated.");
-        });
-
-        Check("Road and rail tags stay within today's value sets", () =>
-        {
-            var data = OsmTileMapping.Map(load, all);
-            Need(data.Roads.Select(r => r.Id).Distinct().Count() == 68,
-                $"Expected 68 unique road ids after merging and clipping, got {data.Roads.Select(r => r.Id).Distinct().Count()}.");
+            Need(data.Roads.Count == 89, $"Expected 89 road features, got {data.Roads.Count}.");
+            Need(data.Rails.Count == 64, $"Expected 64 rail features, got {data.Rails.Count}.");
+            // Independent bound: distinct mapped ids cannot exceed the raw
+            // in-box (tile, id) groups; cross-tile reunite only removes.
+            Need(data.Roads.Select(r => r.Id).Distinct().Count() == 53,
+                $"Expected 53 unique road ids, got {data.Roads.Select(r => r.Id).Distinct().Count()}.");
+            Need(data.Rails.Select(r => r.Id).Distinct().Count() == 4,
+                $"Expected 4 unique rail ids, got {data.Rails.Select(r => r.Id).Distinct().Count()}.");
             Need(data.Roads.All(r => r.Tags.TryGetValue("highway", out var h) && h is not null && TodayRoadValues.Contains(h)),
                 "A road carries a highway value outside today's set.");
             Need(data.Roads.All(r => r.CenterLine.Points.Count >= 2), "A road line has fewer than two points.");
-            Need(data.Rails.Select(r => r.Id).Distinct().Count() == 7,
-                $"Expected 7 unique rail ids, got {data.Rails.Select(r => r.Id).Distinct().Count()}.");
             Need(data.Rails.All(r => r.Tags.TryGetValue("railway", out var v) && v is not null && TodayRailValues.Contains(v)),
                 "A rail line carries a railway value outside today's effective set (subway must stay dropped).");
         });
@@ -162,11 +287,8 @@ internal static class OsmTileMappingChecks
             bool Inside(Coordinate2D p) =>
                 p.X >= Study.MinX - eps && p.X <= Study.MaxX + eps && p.Y >= Study.MinY - eps && p.Y <= Study.MaxY + eps;
             foreach (var area in data.Buildings.Concat(data.WaterAreas).Concat(data.GreenAreas))
-            {
-                Need(area.OuterRings.Count > 0, "An area feature has no outer ring.");
                 foreach (var ring in area.OuterRings.Concat(area.InnerRings))
                     Need(ring.Points.All(Inside), "An area ring has points outside the study box.");
-            }
             foreach (var line in data.Roads.Concat(data.Rails))
             {
                 Need(line.CenterLine.Points.Count >= 2, "A clipped line has fewer than two points.");
@@ -181,7 +303,7 @@ internal static class OsmTileMappingChecks
                 BoundingBox4326 = Study, IncludeBuildings = true, IncludeRoads = false,
                 IncludeWater = false, IncludeGreen = false, IncludeRail = false
             });
-            Need(buildingsOnly.Buildings.Count == 56, "Buildings missing with buildings-only mapping.");
+            Need(buildingsOnly.Buildings.Count == 164, "Buildings missing with buildings-only mapping.");
             Need(buildingsOnly.Roads.Count == 0 && buildingsOnly.WaterAreas.Count == 0 &&
                  buildingsOnly.GreenAreas.Count == 0 && buildingsOnly.Rails.Count == 0,
                 "Disabled categories were mapped anyway.");
@@ -198,12 +320,108 @@ internal static class OsmTileMappingChecks
             Need(threw, "Tiny coordinate budget did not throw ServiceLimitException.");
         });
 
-        Check("Invalid tile fragments cannot crash the fragment union", () =>
+        Check("Copies of one footprint in different tiles reunite into one feature", () =>
         {
-            // Rings captured from a live OpenFreeMap building group whose hole
+            // The provider delivers buffer-zone copies of the same building in
+            // adjacent tiles under unrelated batch ids. Two tiles carrying the
+            // same ring with the same height must produce one footprint.
+            const int zoom = 14, extent = 4096;
+            Coordinate2D Local(int tileX, int tileY, double lon, double lat)
+            {
+                var n = 1 << zoom;
+                var localX = ((lon + 180.0) / 360.0 * n - tileX) * extent;
+                var mercator = Math.Asinh(Math.Tan(lat * Math.PI / 180.0));
+                var localY = ((1.0 - mercator / Math.PI) / 2.0 * n - tileY) * extent;
+                return new Coordinate2D(localX, localY);
+            }
+            List<Coordinate2D> Ring(int tileX, int tileY, params (double, double)[] points) =>
+                points.Select(p => Local(tileX, tileY, p.Item1, p.Item2)).ToList();
+
+            MvtLayer BuildingLayer(int tileX, int tileY, ulong id)
+            {
+                var layer = new MvtLayer { Name = "building", Extent = extent };
+                var feature = new MvtFeature { Id = id, HasId = true, Type = MvtGeometryType.Polygon };
+                feature.Tags["render_height"] = 12.0;
+                feature.Polygons.Add(new MvtPolygon(Ring(tileX, tileY,
+                    (13.4010, 52.5210), (13.4020, 52.5210), (13.4020, 52.5220),
+                    (13.4010, 52.5220), (13.4010, 52.5210)), new List<List<Coordinate2D>>()));
+                layer.Features.Add(feature);
+                return layer;
+            }
+            var synthetic = new OsmTileLoadResult(new[]
+            {
+                new OsmTileData(zoom, 8802, 5371, new[] { BuildingLayer(8802, 5371, 111) }),
+                new OsmTileData(zoom, 8803, 5371, new[] { BuildingLayer(8803, 5371, 999) })
+            }, "test", zoom);
+            var data = OsmTileMapping.Map(synthetic, new OsmTileMapOptions
+            {
+                BoundingBox4326 = new BoundingBox2D(13.4005, 52.5205, 13.4025, 52.5225),
+                IncludeBuildings = true
+            });
+            Need(data.Buildings.Count == 1, $"Expected one reunited footprint, got {data.Buildings.Count}.");
+            var area = MappedArea(data.Buildings);
+            // Source ring is 0.001 x 0.001 degrees; the reunited footprint
+            // must keep that area (square degrees, lon/lat space).
+            Need(area > 0.0000009 && area < 0.0000011,
+                $"Reunited footprint area {area:0.##########} does not match the source ring.");
+        });
+
+        Check("Same-tile near-duplicates merge but distinct neighbours stay separate", () =>
+        {
+            const int zoom = 14, extent = 4096, tileX = 8802, tileY = 5371;
+            Coordinate2D Local(double lon, double lat)
+            {
+                var n = 1 << zoom;
+                var localX = ((lon + 180.0) / 360.0 * n - tileX) * extent;
+                var mercator = Math.Asinh(Math.Tan(lat * Math.PI / 180.0));
+                var localY = ((1.0 - mercator / Math.PI) / 2.0 * n - tileY) * extent;
+                return new Coordinate2D(localX, localY);
+            }
+            List<Coordinate2D> Ring(params (double, double)[] points) =>
+                points.Select(p => Local(p.Item1, p.Item2)).ToList();
+            MvtFeature Building(ulong id, List<Coordinate2D> ring)
+            {
+                var feature = new MvtFeature { Id = id, HasId = true, Type = MvtGeometryType.Polygon };
+                feature.Tags["render_height"] = 9.0;
+                feature.Polygons.Add(new MvtPolygon(ring, new List<List<Coordinate2D>>()));
+                return feature;
+            }
+
+            // Near-duplicate: second ring covers >50% of the first.
+            var layer = new MvtLayer { Name = "building", Extent = extent };
+            layer.Features.Add(Building(1, Ring(
+                (13.4010, 52.5210), (13.4020, 52.5210), (13.4020, 52.5220),
+                (13.4010, 52.5220), (13.4010, 52.5210))));
+            layer.Features.Add(Building(2, Ring(
+                (13.4011, 52.5211), (13.4019, 52.5211), (13.4019, 52.5219),
+                (13.4011, 52.5219), (13.4011, 52.5211))));
+            var synthetic = new OsmTileLoadResult(
+                new[] { new OsmTileData(zoom, tileX, tileY, new[] { layer }) }, "test", zoom);
+            var box = new BoundingBox2D(13.4005, 52.5205, 13.4025, 52.5225);
+            var merged = OsmTileMapping.Map(synthetic, new OsmTileMapOptions { BoundingBox4326 = box, IncludeBuildings = true });
+            Need(merged.Buildings.Count == 1, $"Expected the near-duplicate to merge, got {merged.Buildings.Count}.");
+
+            // Distinct neighbours sharing only an edge must not merge.
+            var neighbours = new MvtLayer { Name = "building", Extent = extent };
+            neighbours.Features.Add(Building(1, Ring(
+                (13.4010, 52.5210), (13.4020, 52.5210), (13.4020, 52.5220),
+                (13.4010, 52.5220), (13.4010, 52.5210))));
+            neighbours.Features.Add(Building(2, Ring(
+                (13.4020, 52.5210), (13.4030, 52.5210), (13.4030, 52.5220),
+                (13.4020, 52.5220), (13.4020, 52.5210))));
+            var synthetic2 = new OsmTileLoadResult(
+                new[] { new OsmTileData(zoom, tileX, tileY, new[] { neighbours }) }, "test", zoom);
+            var box2 = new BoundingBox2D(13.4005, 52.5205, 13.4035, 52.5225);
+            var separate = OsmTileMapping.Map(synthetic2, new OsmTileMapOptions { BoundingBox4326 = box2, IncludeBuildings = true });
+            Need(separate.Buildings.Count == 2, $"Expected two distinct neighbours, got {separate.Buildings.Count}.");
+        });
+
+        Check("Invalid tile fragments cannot crash the mapping", () =>
+        {
+            // Rings captured from a live OpenFreeMap building batch whose hole
             // lies on the shell boundary; the classic overlay engine threw
-            // "side location conflict" unioning these two fragments. Tile-local
-            // coordinates round-trip through TileMath.TileToLonLat.
+            // "side location conflict" on these. Tile-local coordinates
+            // round-trip through TileMath.TileToLonLat.
             const int tileX = 8802, tileY = 5371, zoom = 14, extent = 4096;
             Coordinate2D Local(double lon, double lat)
             {
@@ -249,18 +467,17 @@ internal static class OsmTileMappingChecks
             {
                 BoundingBox4326 = box, IncludeBuildings = true
             });
-            Need(data.Buildings.Count == 1, $"Expected one unioned building, got {data.Buildings.Count}.");
-            Need(data.Buildings[0].OuterRings.Count > 0 &&
-                data.Buildings[0].OuterRings.Sum(r => r.Points.Count) > 0,
-                "The repaired union produced no footprint.");
+            Need(data.Buildings.Count >= 1, "The invalid fragments produced no footprint at all.");
+            Need(data.Buildings.All(b => b.OuterRings.Count == 1 && b.OuterRings[0].Points.Count > 0),
+                "A surviving footprint has no usable outer ring.");
         });
 
-        Check("An inner ring outside every outer ring is repaired instead of skipping the feature", () =>
+        Check("An inner ring outside every outer ring is repaired instead of dropping the footprint", () =>
         {
-            // A clipped ring whose first point lies inside its shell but which
-            // bulges outside it: the decoder classifies it as an inner ring,
-            // and the output builder would skip the whole feature. The mapping
-            // must repair it so no inner ring is left outside every outer ring.
+            // A ring whose first point lies inside its shell but which bulges
+            // outside it: the decoder classifies it as an inner ring, and the
+            // output builder would skip the feature. The mapping must repair
+            // it so no inner ring is left outside its outer ring.
             const int tileX = 8802, tileY = 5371, zoom = 14, extent = 4096;
             Coordinate2D Local(double lon, double lat)
             {
@@ -292,28 +509,22 @@ internal static class OsmTileMappingChecks
                 BoundingBox4326 = new BoundingBox2D(13.4020, 52.5470, 13.4060, 52.5500),
                 IncludeBuildings = true
             });
-            Need(data.Buildings.Count == 1, $"Expected the feature to survive repair, got {data.Buildings.Count}.");
+            Need(data.Buildings.Count >= 1, $"Expected the footprint to survive repair, got {data.Buildings.Count}.");
             Need(data.StatusNote.Contains("Repaired", StringComparison.Ordinal),
                 "The repair was not reported in the status note.");
-            var factory = new NetTopologySuite.Geometries.GeometryFactory();
-            var shells = data.Buildings[0].OuterRings.Select(r => factory.CreatePolygon(
-                r.Points.Select(p => new NetTopologySuite.Geometries.Coordinate(p.X, p.Y)).ToArray())).ToList();
-            foreach (var inner in data.Buildings[0].InnerRings)
+            foreach (var building in data.Buildings)
             {
-                var hole = factory.CreatePolygon(inner.Points.Select(p =>
-                    new NetTopologySuite.Geometries.Coordinate(p.X, p.Y)).ToArray());
-                Need(shells.Any(s => s.Covers(hole)), "An inner ring is still outside every outer ring after repair.");
+                var shell = Factory.CreatePolygon(Factory.CreateLinearRing(
+                    building.OuterRings[0].Points.Select(p => new Coordinate(p.X, p.Y)).ToArray()));
+                foreach (var inner in building.InnerRings)
+                {
+                    var hole = Factory.CreatePolygon(Factory.CreateLinearRing(
+                        inner.Points.Select(p => new Coordinate(p.X, p.Y)).ToArray()));
+                    Need(shell.Covers(hole), "An inner ring is still outside its outer ring after repair.");
+                }
             }
         });
 
         Console.WriteLine($"OSM tile mapping checks passed ({checks} cases).");
-    }
-
-    private static double RingArea(List<Coordinate2D> ring)
-    {
-        double area = 0;
-        for (var i = 0; i < ring.Count - 1; i++)
-            area += ring[i].X * ring[i + 1].Y - ring[i + 1].X * ring[i].Y;
-        return Math.Abs(area) / 2;
     }
 }

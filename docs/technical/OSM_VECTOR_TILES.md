@@ -120,12 +120,31 @@ The mapping writes today's tag keys, so `ResolveBuildingHeight`,
 
 MVT geometries arrive as assembled polygon rings and linestrings in tile-local
 coordinates; standard slippy-map math converts them to WGS84, and the existing
-EPSG:4326 -> context transform pipeline applies unchanged. Features are not
-clipped to the study bbox, matching today. Features spanning tile boundaries
-appear in several tiles and are deduplicated by feature id; if a provider does
-not expose stable ids, fall back to a geometry hash (verify in the spike).
-Zoom is chosen from the bbox size with a tile-count budget (proposed: at most
-64 tiles per load); layer minzoom/maxzoom behavior is verified in the spike.
+EPSG:4326 -> context transform pipeline applies unchanged. Everything is
+clipped exactly to the study bbox (decision 7). Zoom is chosen from the bbox
+size with a tile-count budget (at most 64 tiles per load); layer
+minzoom/maxzoom behavior is verified in the spike.
+
+**Provider ids are batch labels, not feature identities** (measured during
+native testing, 2026-12-23). The provider merges thousands of distinct
+buildings with identical attributes into one tile feature — one recorded tile
+carries 35 building features holding 2,269 polygon parts, the largest feature
+alone 1,814 separate footprints. The same id also reappears in adjacent tiles
+for unrelated batches, and the provider sometimes delivers the same footprint
+two or three times, both across tiles and within one tile. Dedupe therefore
+runs geometrically on individual polygon parts (decision 8): every part is a
+footprint candidate, clipped to the study box first (box intersection
+distributes over the union of copies, so clipping first is exact), then
+reunited by STRtree + union-find when tags are identical and the copies
+overlap — across tiles on any positive area overlap (buffer-zone copies),
+within one tile only above half mutual coverage (near-complete copies; distinct
+neighbours that merely touch or slightly overlap stay separate), with a
+bit-identical ring hash as a cheap shortcut. Each resulting footprint is
+emitted as its own `OsmAreaFeature` with exactly one outer ring, so one
+invalid ring can only ever hide one building — the output builder skips a
+whole feature when one ring fails, and batch-sized features hid hundreds of
+buildings at once. Line parts keep their per-id grouping and LineMerger
+merging, with the same geometric reunite across tiles.
 
 ### MVT decoder
 
@@ -162,8 +181,11 @@ geometry decoding is estimated at 300-400 lines, no dependency needed).
   features (mostly 0, with elevated parts at 2-28 m). The 4 m default remains
   the fallback for 0/missing heights.
 - **Feature ids are present on 100% of features in every layer**, and 9,328
-  (layer, id) pairs appeared in more than one of the 4 tiles. Dedupe by
-  (layer, id) is required and sufficient.
+  (layer, id) pairs appeared in more than one of the 4 tiles. *Corrected
+  2026-12-23 after native testing:* ids identify attribute batches, not
+  real-world features (see Geometry and dedupe); dedupe by (layer, id) is
+  neither required nor sufficient, and the mapping reunites copies
+  geometrically instead.
 - **Building count:** 84 tile buildings in the box versus 103 from the
   partial Overpass load. Same order of magnitude; differences are explained
   by the Overpass load being incomplete, `hide_3d` part handling, and bbox
@@ -274,6 +296,28 @@ geometry decoding is estimated at 300-400 lines, no dependency needed).
    mapped-data cache across repeat solves (memory-warm loads are ~0 ms but
    mapping re-runs on every solve), an NTS upgrade to the newer overlay engine,
    and geometry-stage measurement inside Rhino.
+8. **Footprint granularity and geometric dedupe (completed — 2026-12-23,
+   native-testing round).** Pascal's native tests showed most buildings
+   missing, stacked duplicates and features cut at tile lines. Measurement
+   found the root cause: provider ids are batch labels (one tile feature can
+   hold 1,814 separate footprints), and the output builder skips a whole
+   feature when one ring fails, so one bad ring in a batch hid hundreds of
+   buildings. The mapping now treats every polygon part as an individual
+   footprint candidate, clips first, reunites copies geometrically (across
+   tiles on positive area overlap; within one tile above half mutual coverage;
+   identical tags; bit-identical ring hash shortcut) and emits one feature per
+   footprint. Measured on a 24-tile dense box: 28,273 individual buildings
+   emitted (previously 1,900 batch features that skipped whole batches),
+   cross-tile duplicate pairs 3,021 -> ~10 residual (nested same-height source
+   overlaps, not delivery copies), mapped area within 2% of the independent
+   NTS union probe, zero points outside the box. Warm mapping 1.5 s on the
+   24-tile box (36,872 candidates); small areas stay in the tens of
+   milliseconds. Known remaining edges: a handful of invalid raw rings still
+   produce one skipped building each (previously one skipped batch each), and
+   nested same-height source overlaps can still stack. The mapping suite was
+   rewritten around an independent area-coverage probe plus structural
+   invariants (one outer ring per feature, holes covered, no near-duplicate
+   footprints, clipping) — 13 cases.
 
 ## Component and UX suggestions
 
@@ -342,6 +386,16 @@ Decided with Pascal on 2026-12-23 after native testing:
    geometry never enters the box are dropped. Measured cost: ~50-100 ms on
    the 24-tile box (edge-crossing intersections only; features fully inside
    keep their rings untouched).
+
+8. **One feature per footprint, dedupe geometrically** (2026-12-23, after
+   native testing showed mass missing buildings). Provider ids are batch
+   labels, so the mapping splits batches into individual footprint candidates
+   and reunites copies by geometry and tags instead of by id: across tiles on
+   any positive area overlap, within one tile only above half mutual coverage
+   (protects distinct neighbours), bit-identical rings shortcut. Each footprint
+   becomes its own `OsmAreaFeature` (one outer ring plus its holes), because
+   the output builder skips a whole feature on one bad ring. `Status` counts
+   now name individual buildings, not provider batches.
 
 **Future option, not in the current scope:** a single "show hidden" toggle
 covering `hide_3d` building parts, subway rail and underground features,
