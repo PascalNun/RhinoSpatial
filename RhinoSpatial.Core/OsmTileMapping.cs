@@ -178,7 +178,7 @@ public static class OsmTileMapping
             List<MvtPolygon> repaired;
             try
             {
-                repaired = RepairOrphanInners(polygons, notes, out var wasRepaired);
+                repaired = RepairInnerRings(polygons, notes, out var wasRepaired);
                 if (wasRepaired) repairedFeatures++;
             }
             catch (ArgumentException)
@@ -204,7 +204,7 @@ public static class OsmTileMapping
         }
 
         if (repairedFeatures > 0)
-            notes.Add($"Repaired {repairedFeatures} feature(s) whose inner boundaries lay outside every outer boundary.");
+            notes.Add($"Repaired {repairedFeatures} feature(s) whose inner boundaries lay outside or touched their outer boundary.");
 
         foreach (var (category, group) in lineList)
         {
@@ -296,6 +296,10 @@ public static class OsmTileMapping
 
     private static readonly GeometryFactory Factory = new();
 
+    // Degrees, roughly a millimetre: breaks vertex contact between an inner
+    // ring and its shell without visibly changing the footprint.
+    private const double TouchEpsilon = 1e-8;
+
     private static List<Polygon> UnionPolygons(List<Polygon> polygons, List<string> notes)
     {
         // Only polygons whose envelopes interact can change one another in a
@@ -312,13 +316,18 @@ public static class OsmTileMapping
 
     /// <summary>
     /// Tile clipping can leave an inner ring outside every outer ring (the
-    /// decoder classifies rings by their first point). The output builder
-    /// skips such a feature whole, which can hide hundreds of building parts,
-    /// so failing features are rebuilt and re-unioned here: each inner ring
-    /// goes to its smallest covering shell, rings outside every shell become
-    /// standalone parts, and the set is unioned again.
+    /// decoder classifies rings by their first point), and provider data can
+    /// carry inner rings whose boundary touches the outer ring — degenerate
+    /// slivers or courtyards open to the outside. NTS accepts both, but the
+    /// output builder's planar Brep formation rejects them, skipping the
+    /// feature. Failing features are rebuilt here: each inner ring goes to its
+    /// smallest covering shell, rings outside every shell become standalone
+    /// parts, and rings touching their shell are shrunk by about a
+    /// millimetre: NTS accepts the shared vertices, but the output builder's
+    /// planar Brep formation rejects them. Degenerate slivers collapse and
+    /// are dropped; real courtyards keep their area.
     /// </summary>
-    private static List<MvtPolygon> RepairOrphanInners(List<MvtPolygon> polygons, List<string> notes, out bool wasRepaired)
+    private static List<MvtPolygon> RepairInnerRings(List<MvtPolygon> polygons, List<string> notes, out bool wasRepaired)
     {
         wasRepaired = false;
         if (polygons.All(p => p.Interiors.Count == 0)) return polygons;
@@ -326,6 +335,7 @@ public static class OsmTileMapping
             p.Exterior.Select(c => new Coordinate(c.X, c.Y)).ToArray())).ToList();
         var shellEnvelopes = shells.Select(s => s.EnvelopeInternal).ToList();
         var orphans = new List<Polygon>();
+        var touching = false;
         for (var p = 0; p < polygons.Count; p++)
         foreach (var ring in polygons[p].Interiors)
         {
@@ -333,18 +343,23 @@ public static class OsmTileMapping
             var envelope = hole.EnvelopeInternal;
             // Well-classified rings are covered by their own shell; only
             // misclassified ones need the full search.
-            if (EnvContains(shellEnvelopes[p], envelope) && shells[p].Covers(hole)) continue;
-            var covered = false;
-            for (var i = 0; i < shells.Count && !covered; i++)
+            if (EnvContains(shellEnvelopes[p], envelope) && shells[p].Covers(hole))
+            {
+                if (shells[p].ExteriorRing.Intersects(hole.ExteriorRing)) touching = true;
+                continue;
+            }
+            var coveredBy = -1;
+            for (var i = 0; i < shells.Count && coveredBy < 0; i++)
             {
                 if (i == p) continue;
                 var e = shellEnvelopes[i];
                 if (e.MinX > envelope.MinX || e.MaxX < envelope.MaxX || e.MinY > envelope.MinY || e.MaxY < envelope.MaxY) continue;
-                covered = shells[i].Covers(hole);
+                if (shells[i].Covers(hole)) coveredBy = i;
             }
-            if (!covered) orphans.Add(hole);
+            if (coveredBy < 0) orphans.Add(hole);
+            else if (shells[coveredBy].ExteriorRing.Intersects(hole.ExteriorRing)) touching = true;
         }
-        if (orphans.Count == 0) return polygons;
+        if (orphans.Count == 0 && !touching) return polygons;
         // Rebuild with full owner assignment (smallest covering shell).
         var owned = shells.Select(_ => new List<NetTopologySuite.Geometries.LinearRing>()).ToList();
         foreach (var polygon in polygons)
@@ -359,7 +374,20 @@ public static class OsmTileMapping
                 if (e.MinX > envelope.MinX || e.MaxX < envelope.MaxX || e.MinY > envelope.MinY || e.MaxY < envelope.MaxY) continue;
                 if (shells[i].Covers(hole) && (owner < 0 || shells[i].Area < shells[owner].Area)) owner = i;
             }
-            if (owner >= 0) owned[owner].Add((NetTopologySuite.Geometries.LinearRing)hole.ExteriorRing);
+            if (owner < 0) continue;
+            var holeRing = (NetTopologySuite.Geometries.LinearRing)hole.ExteriorRing;
+            if (shells[owner].ExteriorRing.Intersects(holeRing))
+            {
+                // NTS accepts inner rings touching the outer ring at a point
+                // or edge, but the output builder's planar Brep formation
+                // rejects the shared vertices. Shrinking by ~1 mm breaks the
+                // contact; degenerate slivers collapse and are dropped, real
+                // courtyards keep their area.
+                var shrunk = ExtractNtsPolygons(hole.Buffer(-TouchEpsilon)).OrderByDescending(p => p.Area).FirstOrDefault();
+                if (shrunk is null) continue;
+                holeRing = (NetTopologySuite.Geometries.LinearRing)shrunk.ExteriorRing;
+            }
+            owned[owner].Add(holeRing);
         }
         wasRepaired = true;
         var rebuilt = new List<Polygon>();

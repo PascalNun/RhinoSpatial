@@ -525,6 +525,76 @@ internal static class OsmTileMappingChecks
             }
         });
 
+        Check("Inner rings touching their shell are repaired instead of skipped", () =>
+        {
+            // Provider data carries inner rings that share vertices or edge
+            // segments with the outer ring (degenerate slivers, courtyards
+            // open to the outside). NTS accepts them, but the output builder's
+            // planar Brep formation rejects the shared vertices and skips the
+            // feature. The mapping must shrink such rings by ~1 mm so no
+            // emitted hole touches its shell, preserving the footprint area.
+            const int tileX = 8802, tileY = 5371, zoom = 14, extent = 4096;
+            Coordinate2D Local(double lon, double lat)
+            {
+                var n = 1 << zoom;
+                var localX = ((lon + 180.0) / 360.0 * n - tileX) * extent;
+                var mercator = Math.Asinh(Math.Tan(lat * Math.PI / 180.0));
+                var localY = ((1.0 - mercator / Math.PI) / 2.0 * n - tileY) * extent;
+                return new Coordinate2D(localX, localY);
+            }
+            List<Coordinate2D> Ring(params (double, double)[] points) =>
+                points.Select(p => Local(p.Item1, p.Item2)).ToList();
+
+            var layer = new MvtLayer { Name = "building", Extent = extent };
+            var feature = new MvtFeature { Id = 4242, HasId = true, Type = MvtGeometryType.Polygon };
+            feature.Tags["render_height"] = 10.0;
+            // Point touch: the hole shares the shell's corner vertex.
+            (double, double)[] shell1LL = { (13.4030, 52.5480), (13.4040, 52.5480), (13.4040, 52.5490), (13.4030, 52.5490), (13.4030, 52.5480) };
+            (double, double)[] hole1LL = { (13.4040, 52.5490), (13.4035, 52.5485), (13.4038, 52.5486), (13.4040, 52.5490) };
+            feature.Polygons.Add(new MvtPolygon(Ring(shell1LL), new List<List<Coordinate2D>> { Ring(hole1LL) }));
+            // Edge touch: the hole shares a segment with the shell's east edge.
+            (double, double)[] shell2LL = { (13.4050, 52.5480), (13.4060, 52.5480), (13.4060, 52.5490), (13.4050, 52.5490), (13.4050, 52.5480) };
+            (double, double)[] hole2LL = { (13.4058, 52.5482), (13.4060, 52.5482), (13.4060, 52.5484), (13.4058, 52.5484), (13.4058, 52.5482) };
+            feature.Polygons.Add(new MvtPolygon(Ring(shell2LL), new List<List<Coordinate2D>> { Ring(hole2LL) }));
+            layer.Features.Add(feature);
+            var synthetic = new OsmTileLoadResult(
+                new[] { new OsmTileData(zoom, tileX, tileY, new[] { layer }) }, "test", zoom);
+            var data = OsmTileMapping.Map(synthetic, new OsmTileMapOptions
+            {
+                BoundingBox4326 = new BoundingBox2D(13.4020, 52.5470, 13.4070, 52.5500),
+                IncludeBuildings = true
+            });
+            Need(data.Buildings.Count == 2, $"Expected both footprints to survive, got {data.Buildings.Count}.");
+            Need(data.StatusNote.Contains("Repaired", StringComparison.Ordinal),
+                "The touching-ring repair was not reported in the status note.");
+            var factory = new NetTopologySuite.Geometries.GeometryFactory();
+            foreach (var building in data.Buildings)
+            {
+                var shell = factory.CreatePolygon(factory.CreateLinearRing(
+                    building.OuterRings[0].Points.Select(p => new NetTopologySuite.Geometries.Coordinate(p.X, p.Y)).ToArray()));
+                foreach (var inner in building.InnerRings)
+                {
+                    var hole = factory.CreatePolygon(factory.CreateLinearRing(
+                        inner.Points.Select(p => new NetTopologySuite.Geometries.Coordinate(p.X, p.Y)).ToArray()));
+                    Need(shell.Covers(hole), "A repaired inner ring is outside its outer ring.");
+                    Need(!shell.ExteriorRing.Intersects(hole.ExteriorRing),
+                        "A repaired inner ring still touches its outer ring.");
+                }
+            }
+            // Area is preserved within the shrink epsilon (degree space).
+            double DegArea((double, double)[] pts)
+            {
+                double a = 0;
+                for (var i = 0; i < pts.Length - 1; i++)
+                    a += pts[i].Item1 * pts[i + 1].Item2 - pts[i + 1].Item1 * pts[i].Item2;
+                return Math.Abs(a) / 2;
+            }
+            var area = data.Buildings.Sum(b => RingArea(b.OuterRings[0].Points) - b.InnerRings.Sum(r => RingArea(r.Points)));
+            var expected = DegArea(shell1LL) - DegArea(hole1LL) + DegArea(shell2LL) - DegArea(hole2LL);
+            Need(Math.Abs(area - expected) / expected < 0.02,
+                $"Repaired footprint area {area:0.##########} deviates from expected {expected:0.##########}.");
+        });
+
         Console.WriteLine($"OSM tile mapping checks passed ({checks} cases).");
     }
 }

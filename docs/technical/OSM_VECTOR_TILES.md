@@ -319,6 +319,14 @@ geometry decoding is estimated at 300-400 lines, no dependency needed).
    invariants (one outer ring per feature, holes covered, no near-duplicate
    footprints, clipping) — 13 cases.
 
+   Follow-up from the same native round (Schweizer Platz, Frankfurt): the last
+   skipped buildings had inner rings touching their outer ring — degenerate
+   slivers and courtyards open to the outside, valid for NTS but rejected by
+   Rhino's planar Brep formation. The repair now also shrinks such rings by
+   about a millimetre (breaking the shared vertices, collapsing slivers,
+   preserving real courtyards); verified on the live tiles: 7 touching holes
+   -> 0, regression test proven failing pre-fix. Mapping suite now 14 cases.
+
 ## Component and UX suggestions
 
 These are independent of the source change and can be decided separately.
