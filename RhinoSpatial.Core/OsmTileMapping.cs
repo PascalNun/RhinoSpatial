@@ -21,8 +21,9 @@ public sealed record OsmTileMapOptions
 /// builder consumes. Tile features are clipped per tile, so fragments of one
 /// source feature arrive once per intersecting tile: polygon fragments are
 /// unioned back into full footprints, line fragments and parts are merged with
-/// LineMerger. Features are included whole when any fragment intersects the
-/// study box (no clipping). Category decisions
+/// LineMerger. A feature is included when any fragment intersects the study
+/// box and is then clipped to the box (decision: everything is cut to the
+/// selected area). Category decisions
 /// follow docs/technical/OSM_VECTOR_TILES.md.
 /// </summary>
 public static class OsmTileMapping
@@ -145,6 +146,8 @@ public static class OsmTileMapping
                 : UnionFragments(group.Fragments, notes);
             polygons = RepairOrphanInners(polygons, notes, out var wasRepaired);
             if (wasRepaired) repairedFeatures++;
+            polygons = ClipPolygonsToBox(polygons, options.BoundingBox4326, notes);
+            if (polygons.Count == 0) continue;
             // One feature per source id, with flat outer/inner ring lists;
             // the output builder assigns holes to the
             // smallest containing shell itself.
@@ -168,9 +171,10 @@ public static class OsmTileMapping
         {
             token.ThrowIfCancellationRequested();
             foreach (var points in MergeLines(group.Parts))
+            foreach (var clipped in ClipLineToBox(points, options.BoundingBox4326))
             {
-                coordinates += points.Count;
-                var line = new OsmLinearFeature(group.Id, new LineString(points), group.Tags) { SourceType = "tile" };
+                coordinates += clipped.Count;
+                var line = new OsmLinearFeature(group.Id, new LineString(clipped), group.Tags) { SourceType = "tile" };
                 if (key.Category == "road") roads.Add(line); else rails.Add(line);
                 features++;
             }
@@ -434,6 +438,79 @@ public static class OsmTileMapping
             .Select(r => Factory.CreateLinearRing(r.Select(p => new Coordinate(p.X, p.Y)).ToArray()))
             .ToArray();
         return Factory.CreatePolygon(shell, holes);
+    }
+
+    private static Polygon BoxPolygon(BoundingBox2D box) => Factory.CreatePolygon(new[]
+    {
+        new Coordinate(box.MinX, box.MinY), new Coordinate(box.MaxX, box.MinY),
+        new Coordinate(box.MaxX, box.MaxY), new Coordinate(box.MinX, box.MaxY),
+        new Coordinate(box.MinX, box.MinY)
+    });
+
+    private static Envelope RingEnvelope(List<Coordinate2D> points)
+    {
+        var envelope = new Envelope();
+        foreach (var p in points) envelope.ExpandToInclude(p.X, p.Y);
+        return envelope;
+    }
+
+    /// <summary>
+    /// Clips area features to the study box (decision: everything is cut to the
+    /// selected area). Features fully inside keep their rings untouched;
+    /// crossing features pay one overlay intersection, with the same repair
+    /// path as the fragment union for invalid input.
+    /// </summary>
+    private static List<MvtPolygon> ClipPolygonsToBox(List<MvtPolygon> polygons, BoundingBox2D box, List<string> notes)
+    {
+        var boxEnvelope = new Envelope(box.MinX, box.MaxX, box.MinY, box.MaxY);
+        Polygon? clip = null;
+        var result = new List<MvtPolygon>();
+        foreach (var polygon in polygons)
+        {
+            var envelope = RingEnvelope(polygon.Exterior);
+            if (EnvContains(boxEnvelope, envelope)) { result.Add(polygon); continue; }
+            if (!boxEnvelope.Intersects(envelope)) continue;
+            clip ??= BoxPolygon(box);
+            var nts = ToNtsPolygon(polygon);
+            Geometry clipped;
+            try { clipped = nts.Intersection(clip); }
+            catch (TopologyException)
+            {
+                var repaired = nts.IsValid ? nts : nts.Buffer(0);
+                try { clipped = repaired.Intersection(clip); }
+                catch (TopologyException)
+                {
+                    notes.Add("A feature could not be clipped to the study area and was left out.");
+                    continue;
+                }
+            }
+            foreach (var part in ExtractNtsPolygons(clipped)) result.Add(ToMvtPolygon(part));
+        }
+        return result;
+    }
+
+    private static IEnumerable<List<Coordinate2D>> ClipLineToBox(List<Coordinate2D> points, BoundingBox2D box)
+    {
+        var envelope = RingEnvelope(points);
+        var boxEnvelope = new Envelope(box.MinX, box.MaxX, box.MinY, box.MaxY);
+        if (EnvContains(boxEnvelope, envelope)) { yield return points; yield break; }
+        if (!boxEnvelope.Intersects(envelope)) yield break;
+        var line = Factory.CreateLineString(points.Select(p => new Coordinate(p.X, p.Y)).ToArray());
+        Geometry clipped;
+        try { clipped = line.Intersection(BoxPolygon(box)); }
+        catch (TopologyException) { yield break; }
+        foreach (var part in ExtractLines(clipped))
+            if (part.Count >= 2) yield return part;
+    }
+
+    private static IEnumerable<List<Coordinate2D>> ExtractLines(Geometry geometry)
+    {
+        if (geometry is NetTopologySuite.Geometries.LineString line)
+            yield return line.Coordinates.Select(c => new Coordinate2D(c.X, c.Y)).ToList();
+        else if (geometry is GeometryCollection collection)
+            for (var i = 0; i < collection.NumGeometries; i++)
+                foreach (var part in ExtractLines(collection.GetGeometryN(i)))
+                    yield return part;
     }
 
     private static IEnumerable<List<Coordinate2D>> MergeLines(List<List<Coordinate2D>> parts)

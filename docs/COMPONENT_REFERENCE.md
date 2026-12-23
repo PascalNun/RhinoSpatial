@@ -579,7 +579,7 @@ How the tile source maps to the curated categories:
 - Green includes all grass landcover subclasses plus woodland.
 - Rail comes from rail and transit line classes (rail, light rail, tram, narrow gauge); subway stays excluded, as before.
 
-Features are included whole when any part intersects the selected area (no clipping). Fragments of one feature across tile boundaries are unioned back into full footprints, and line fragments are merged. The loader picks zoom 13–14 within a budget of 64 tiles per load; larger areas hit a clear limit instead of a timeout. Network loading and geometry processing have separate two-minute budgets, and timeout messages name the stage that exceeded its limit.
+Everything is clipped exactly to the selected area: a feature that touches the boundary is cut there, and features whose geometry never enters the area are left out. Fragments of one feature across tile boundaries are unioned back together before clipping, and line fragments are merged. The loader picks zoom 13–14 within a budget of 64 tiles per load; larger areas hit a clear limit instead of a timeout. Network loading and geometry processing have separate two-minute budgets, and timeout messages name the stage that exceeded its limit.
 
 Roads and water are merged in groups that can affect one another. Road cleanup
 and smoothing still apply. Each water feature keeps its own holes, so a pond on

@@ -1,4 +1,5 @@
 using System.Globalization;
+using NetTopologySuite.Geometries;
 using RhinoSpatial.Core;
 
 namespace RhinoSpatial.Sandbox;
@@ -53,12 +54,16 @@ internal static class OsmTileMappingChecks
 
         Check("Category counts match the independent probe", () =>
         {
+            // Counts probe features whose geometry truly intersects the study
+            // box (positive in-box area/length), computed from the raw decode
+            // with NTS directly. Clipping drops envelope-only straddlers that
+            // the old whole-feature inclusion emitted entirely outside the box.
             var data = OsmTileMapping.Map(load, all);
-            Need(data.Buildings.Count == 62, $"Expected 62 buildings, got {data.Buildings.Count}.");
+            Need(data.Buildings.Count == 56, $"Expected 56 buildings, got {data.Buildings.Count}.");
             Need(data.WaterAreas.Count == 2, $"Expected 2 water areas, got {data.WaterAreas.Count}.");
             Need(data.GreenAreas.Count == 24, $"Expected 24 green areas, got {data.GreenAreas.Count}.");
-            Need(data.Roads.Select(r => r.Id).Distinct().Count() == 85,
-                $"Expected 85 unique road ids, got {data.Roads.Select(r => r.Id).Distinct().Count()}.");
+            Need(data.Roads.Select(r => r.Id).Distinct().Count() == 68,
+                $"Expected 68 unique road ids, got {data.Roads.Select(r => r.Id).Distinct().Count()}.");
             Need(data.Rails.Select(r => r.Id).Distinct().Count() == 7,
                 $"Expected 7 unique rail ids, got {data.Rails.Select(r => r.Id).Distinct().Count()}.");
         });
@@ -75,74 +80,97 @@ internal static class OsmTileMappingChecks
         Check("Polygon fragments are unioned back into whole footprints", () =>
         {
             var data = OsmTileMapping.Map(load, all);
-            // Independent fragment evidence from the raw decode: for building ids
-            // arriving in more than one tile and intersecting the box, the mapped
-            // feature must retain at least the largest fragment's point count.
-            var maxFragmentPoints = new Dictionary<long, int>();
-            var fragmentCounts = new Dictionary<long, int>();
+            // Independent fragment evidence from the raw decode: per building
+            // id, the in-box area of each fragment (one feature in one tile),
+            // computed with NTS directly. Union semantics under clipping: the
+            // mapped area must cover the largest fragment and cannot exceed
+            // the fragment sum (orphan repair can add a little area).
+            var factory = new GeometryFactory();
+            var clip = factory.CreatePolygon(new[]
+            {
+                new Coordinate(Study.MinX, Study.MinY), new Coordinate(Study.MaxX, Study.MinY),
+                new Coordinate(Study.MaxX, Study.MaxY), new Coordinate(Study.MinX, Study.MaxY),
+                new Coordinate(Study.MinX, Study.MinY)
+            });
+            var fragmentAreas = new Dictionary<long, List<double>>();
             foreach (var tile in load.Tiles)
             foreach (var layer in tile.Layers)
             {
                 if (layer.Name != "building") continue;
                 foreach (var feature in layer.Features)
                 {
+                    if (feature.Type != MvtGeometryType.Polygon || !feature.HasId) continue;
                     if (feature.Tags.TryGetValue("hide_3d", out var hide) && hide is not null &&
                         (hide is bool b ? b : Convert.ToDouble(hide, CultureInfo.InvariantCulture) != 0))
                         continue; // mapping skips hide_3d (decision), evidence must too
-                    var points = feature.Polygons.Sum(p => p.Exterior.Count + p.Interiors.Sum(r => r.Count));
-                    var envelope = feature.Polygons.SelectMany(p => p.Exterior)
-                        .Select(p => TileMath.TileToLonLat(tile.X, tile.Y, tile.Zoom, p.X, p.Y, layer.Extent))
-                        .ToList();
-                    if (envelope.Count == 0) continue;
-                    var minX = envelope.Min(p => p.X); var maxX = envelope.Max(p => p.X);
-                    var minY = envelope.Min(p => p.Y); var maxY = envelope.Max(p => p.Y);
-                    if (maxX < Study.MinX || minX > Study.MaxX || maxY < Study.MinY || minY > Study.MaxY) continue;
+                    double area = 0;
+                    foreach (var polygon in feature.Polygons)
+                    {
+                        Coordinate Conv(Coordinate2D p)
+                        {
+                            var ll = TileMath.TileToLonLat(tile.X, tile.Y, tile.Zoom, p.X, p.Y, layer.Extent);
+                            return new Coordinate(ll.X, ll.Y);
+                        }
+                        var shell = factory.CreateLinearRing(polygon.Exterior.Select(Conv).ToArray());
+                        var holes = polygon.Interiors.Select(r => factory.CreateLinearRing(r.Select(Conv).ToArray())).ToArray();
+                        try { area += factory.CreatePolygon(shell, holes).Intersection(clip).Area; }
+                        catch (TopologyException) { /* invalid fragment: no reliable area evidence */ }
+                    }
+                    if (area <= 0) continue;
                     var id = (long)feature.Id;
-                    fragmentCounts[id] = fragmentCounts.GetValueOrDefault(id) + 1;
-                    maxFragmentPoints[id] = Math.Max(maxFragmentPoints.GetValueOrDefault(id), points);
+                    if (!fragmentAreas.TryGetValue(id, out var list)) fragmentAreas[id] = list = new List<double>();
+                    list.Add(area);
                 }
             }
-            var duplicated = fragmentCounts.Where(p => p.Value > 1).Select(p => p.Key).ToList();
+            var duplicated = fragmentAreas.Where(p => p.Value.Count > 1).Select(p => p.Key).ToList();
             Need(duplicated.Count > 0, "No duplicated in-box building ids found; check is vacuous.");
             foreach (var id in duplicated)
             {
                 var mapped = data.Buildings.FirstOrDefault(b => b.Id == id);
                 Need(mapped is not null, $"Duplicated building {id} is missing from the mapped output.");
-                var mappedPoints = mapped!.OuterRings.Sum(r => r.Points.Count) + mapped.InnerRings.Sum(r => r.Points.Count);
-                Need(mappedPoints >= maxFragmentPoints[id],
-                    $"Building {id}: mapped {mappedPoints} points < largest fragment {maxFragmentPoints[id]}.");
+                var mappedArea = mapped!.OuterRings.Sum(r => RingArea(r.Points)) - mapped.InnerRings.Sum(r => RingArea(r.Points));
+                var areas = fragmentAreas[id];
+                Need(mappedArea >= areas.Max() * 0.99,
+                    $"Building {id}: mapped area {mappedArea:0.##########} < largest fragment {areas.Max():0.##########}.");
+                Need(mappedArea <= areas.Sum() * 1.5,
+                    $"Building {id}: mapped area {mappedArea:0.##########} > fragment sum {areas.Sum():0.##########}.");
             }
-            Need(data.Buildings.Count < 73, "Fragments were not deduplicated (73 non-hidden fragments hit the box).");
+            Need(data.Buildings.Count == fragmentAreas.Count,
+                $"Mapped {data.Buildings.Count} buildings but {fragmentAreas.Count} ids have in-box area.");
+            Need(data.Buildings.Count < fragmentAreas.Sum(p => p.Value.Count),
+                "Fragments were not deduplicated.");
         });
 
         Check("Road and rail tags stay within today's value sets", () =>
         {
             var data = OsmTileMapping.Map(load, all);
-            Need(data.Roads.Count >= 85, $"Expected at least 85 road lines after merging, got {data.Roads.Count}.");
+            Need(data.Roads.Select(r => r.Id).Distinct().Count() == 68,
+                $"Expected 68 unique road ids after merging and clipping, got {data.Roads.Select(r => r.Id).Distinct().Count()}.");
             Need(data.Roads.All(r => r.Tags.TryGetValue("highway", out var h) && h is not null && TodayRoadValues.Contains(h)),
                 "A road carries a highway value outside today's set.");
             Need(data.Roads.All(r => r.CenterLine.Points.Count >= 2), "A road line has fewer than two points.");
-            Need(data.Rails.Count >= 7, $"Expected at least 7 rail lines, got {data.Rails.Count}.");
+            Need(data.Rails.Select(r => r.Id).Distinct().Count() == 7,
+                $"Expected 7 unique rail ids, got {data.Rails.Select(r => r.Id).Distinct().Count()}.");
             Need(data.Rails.All(r => r.Tags.TryGetValue("railway", out var v) && v is not null && TodayRailValues.Contains(v)),
                 "A rail line carries a railway value outside today's effective set (subway must stay dropped).");
         });
 
-        Check("Every emitted feature intersects the study box (no clipping)", () =>
+        Check("Every emitted feature is clipped to the study box", () =>
         {
             var data = OsmTileMapping.Map(load, all);
+            const double eps = 1e-9;
+            bool Inside(Coordinate2D p) =>
+                p.X >= Study.MinX - eps && p.X <= Study.MaxX + eps && p.Y >= Study.MinY - eps && p.Y <= Study.MaxY + eps;
             foreach (var area in data.Buildings.Concat(data.WaterAreas).Concat(data.GreenAreas))
             {
-                // Whole-feature inclusion: some rings may lie outside the box,
-                // but the feature envelope must intersect it.
-                var points = area.OuterRings.Concat(area.InnerRings).SelectMany(r => r.Points).ToList();
-                Need(EnvelopeIntersects(points), "An area's feature envelope lies fully outside the study box.");
+                Need(area.OuterRings.Count > 0, "An area feature has no outer ring.");
+                foreach (var ring in area.OuterRings.Concat(area.InnerRings))
+                    Need(ring.Points.All(Inside), "An area ring has points outside the study box.");
             }
-            // Lines are emitted per merged part; whole-feature inclusion means
-            // some parts may lie outside the box. Check at feature (id) level.
-            foreach (var group in data.Roads.Concat(data.Rails).GroupBy(l => l.Id))
+            foreach (var line in data.Roads.Concat(data.Rails))
             {
-                var points = group.SelectMany(l => l.CenterLine.Points).ToList();
-                Need(EnvelopeIntersects(points), $"Line feature {group.Key} lies fully outside the study box.");
+                Need(line.CenterLine.Points.Count >= 2, "A clipped line has fewer than two points.");
+                Need(line.CenterLine.Points.All(Inside), $"Line feature {line.Id} has points outside the study box.");
             }
         });
 
@@ -153,7 +181,7 @@ internal static class OsmTileMappingChecks
                 BoundingBox4326 = Study, IncludeBuildings = true, IncludeRoads = false,
                 IncludeWater = false, IncludeGreen = false, IncludeRail = false
             });
-            Need(buildingsOnly.Buildings.Count == 62, "Buildings missing with buildings-only mapping.");
+            Need(buildingsOnly.Buildings.Count == 56, "Buildings missing with buildings-only mapping.");
             Need(buildingsOnly.Roads.Count == 0 && buildingsOnly.WaterAreas.Count == 0 &&
                  buildingsOnly.GreenAreas.Count == 0 && buildingsOnly.Rails.Count == 0,
                 "Disabled categories were mapped anyway.");
@@ -281,10 +309,11 @@ internal static class OsmTileMappingChecks
         Console.WriteLine($"OSM tile mapping checks passed ({checks} cases).");
     }
 
-    private static bool EnvelopeIntersects(List<Coordinate2D> points)
+    private static double RingArea(List<Coordinate2D> ring)
     {
-        var minX = points.Min(p => p.X); var maxX = points.Max(p => p.X);
-        var minY = points.Min(p => p.Y); var maxY = points.Max(p => p.Y);
-        return maxX >= Study.MinX && minX <= Study.MaxX && maxY >= Study.MinY && minY <= Study.MaxY;
+        double area = 0;
+        for (var i = 0; i < ring.Count - 1; i++)
+            area += ring[i].X * ring[i + 1].Y - ring[i + 1].X * ring[i].Y;
+        return Math.Abs(area) / 2;
     }
 }

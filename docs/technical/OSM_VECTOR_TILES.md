@@ -56,8 +56,7 @@ Road width resolution today: `width` tag (minimum 4 m) -> `lanes` x 3.25 m
 secondary 12, tertiary 10, links 10/9/8/7/6, residential 7, service 5,
 unclassified 6.5, other 8 m). Length tags accept feet notation.
 
-Further current behavior to preserve: features are not clipped to the study
-bounding box (Overpass returns whole ways that intersect it); a feature can
+Further current behavior to preserve: a feature can
 appear in several categories; way and relation IDs are distinct; roads and
 water reuse completed plan surfaces per component; `Status` reports per-category
 counts, data versus geometry times, reused or unavailable categories, and
@@ -331,6 +330,18 @@ Resolved by the spike: height parity (confirmed) and the decoder question
    note in the docs; empty input uses the built-in provider.
 6. **Freshness: TileJSON re-fetched at most every 6-12 hours**; `Status`
    shows the data build date.
+
+Decided with Pascal on 2026-12-23 after native testing:
+
+7. **Everything is clipped to the selected area.** The tile path initially
+   kept whole-feature inclusion (parity with Overpass, which returns whole
+   ways that intersect the box), but native testing showed it overloads
+   studies: crossing roads and rail lines brought their entire length, and
+   envelope-only straddlers were emitted entirely outside the box. All
+   categories are now clipped exactly to the study box; features whose
+   geometry never enters the box are dropped. Measured cost: ~50-100 ms on
+   the 24-tile box (edge-crossing intersections only; features fully inside
+   keep their rings untouched).
 
 **Future option, not in the current scope:** a single "show hidden" toggle
 covering `hide_3d` building parts, subway rail and underground features,
