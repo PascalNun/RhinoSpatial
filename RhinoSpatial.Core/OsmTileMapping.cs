@@ -111,8 +111,8 @@ public static class OsmTileMapping
                 if (highway is not null && options.IncludeRoads)
                 {
                     // Below-grade roads stay out of the above-ground context,
-                    // like rail tunnels; bridge decks keep their layer tag as
-                    // an elevation offset for the output builder.
+                    // like rail tunnels. Roads otherwise share one plane;
+                    // OSM bridges carry no absolute height to elevate them by.
                     var layerValue = Number(feature.Tags, "layer");
                     if (Tag(feature.Tags, "brunnel") == "tunnel" || layerValue < 0)
                     {
@@ -120,7 +120,6 @@ public static class OsmTileMapping
                         continue;
                     }
                     var tags = new Dictionary<string, string?>(StringComparer.Ordinal) { ["highway"] = highway };
-                    if (layerValue > 0) tags["layer"] = layerValue.ToString(CultureInfo.InvariantCulture);
                     AddLine(lineGroups, ("road", id), id, tags, tile, layer, feature, options.BoundingBox4326, token);
                 }
                 else
@@ -226,11 +225,7 @@ public static class OsmTileMapping
             foreach (var clipped in ClipLineToBox(points, options.BoundingBox4326))
             {
                 coordinates += clipped.Count;
-                var line = new OsmLinearFeature(group.Id, new LineString(clipped), group.Tags)
-                {
-                    SourceType = "tile",
-                    ElevationOffset = LayerOffsetMeters(group.Tags)
-                };
+                var line = new OsmLinearFeature(group.Id, new LineString(clipped), group.Tags) { SourceType = "tile" };
                 if (category == "road") roads.Add(line); else rails.Add(line);
                 features++;
             }
@@ -865,18 +860,5 @@ public static class OsmTileMapping
         if (!tags.TryGetValue(key, out var value) || value is null) return 0;
         try { return Convert.ToDouble(value, CultureInfo.InvariantCulture); }
         catch (Exception ex) when (ex is FormatException or InvalidCastException) { return 0; }
-    }
-
-    // OSM layer is a relative stacking order, not an absolute height; one
-    // level is conventionally about 5 m. Bridge decks use it as an offset
-    // above the shared plan elevation.
-    private const double MetersPerLayer = 5.0;
-
-    private static double LayerOffsetMeters(IReadOnlyDictionary<string, string?> tags)
-    {
-        if (!tags.TryGetValue("layer", out var value) || value is null) return 0;
-        return double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var layer) && layer > 0
-            ? layer * MetersPerLayer
-            : 0;
     }
 }

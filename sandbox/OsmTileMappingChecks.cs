@@ -339,25 +339,15 @@ internal static class OsmTileMappingChecks
                 $"The status note does not report the probed {belowGrade} below-grade road(s): {data.StatusNote}");
             Need(data.Roads.Select(r => r.Id).Distinct().Count() <= groups - belowGradeGroups,
                 "Distinct mapped road ids exceed the raw in-box groups minus the below-grade groups.");
-            foreach (var road in data.Roads)
-            {
-                if (!road.Tags.TryGetValue("layer", out var layerText) || layerText is null)
-                {
-                    Need(road.ElevationOffset == 0, $"Road {road.Id} has an offset without a layer tag.");
-                    continue;
-                }
-                Need(double.TryParse(layerText, NumberStyles.Float, CultureInfo.InvariantCulture, out var layer) && layer > 0,
-                    $"Road {road.Id} carries a non-positive layer tag.");
-                Need(road.ElevationOffset == layer * 5.0,
-                    $"Road {road.Id} offset {road.ElevationOffset} does not match layer {layer} x 5 m.");
-            }
+            Need(data.Roads.All(r => !r.Tags.ContainsKey("layer")),
+                "A road carries a layer tag; roads share one plane and keep no layer tags.");
         });
 
-        Check("Road tunnels and negative layers are skipped; bridge decks keep their layer offset", () =>
+        Check("Road tunnels and negative layers are skipped; positive layers stay at grade", () =>
         {
             // Below-grade roads (tunnel tag or negative layer) stay out of the
-            // above-ground context; a positive layer rides along as an
-            // elevation offset for the output builder (5 m per layer).
+            // above-ground context. A positive layer (bridge) changes nothing:
+            // roads share one plane because OSM carries no absolute bridge height.
             const int tileX = 8802, tileY = 5371, zoom = 14, extent = 4096;
             Coordinate2D Local(double lon, double lat)
             {
@@ -397,15 +387,8 @@ internal static class OsmTileMappingChecks
             Need(data.Roads.Count == 3, $"Expected 3 roads (plain, bridge, layer 2), got {data.Roads.Count}.");
             Need(data.Roads.Select(r => r.Id).OrderBy(id => id).SequenceEqual(new long[] { 1, 4, 5 }),
                 "The surviving road ids are not the plain, bridge and layer-2 roads.");
-            var plain = data.Roads.Single(r => r.Id == 1);
-            Need(!plain.Tags.ContainsKey("layer") && plain.ElevationOffset == 0,
-                "The at-grade road gained a layer tag or offset.");
-            var bridge = data.Roads.Single(r => r.Id == 4);
-            Need(bridge.Tags.TryGetValue("layer", out var bridgeLayer) && bridgeLayer == "1",
-                "The bridge deck lost its layer tag.");
-            Need(bridge.ElevationOffset == 5.0, $"Layer 1 should offset 5 m, got {bridge.ElevationOffset}.");
-            var stacked = data.Roads.Single(r => r.Id == 5);
-            Need(stacked.ElevationOffset == 10.0, $"Layer 2 should offset 10 m, got {stacked.ElevationOffset}.");
+            Need(data.Roads.All(r => !r.Tags.ContainsKey("layer")),
+                "A road kept a layer tag; positive layers must stay at grade like any other road.");
             Need(data.StatusNote.Contains("Excluded 2 road feature(s) below grade", StringComparison.Ordinal),
                 $"The note should count only the two in-box exclusions: {data.StatusNote}");
         });

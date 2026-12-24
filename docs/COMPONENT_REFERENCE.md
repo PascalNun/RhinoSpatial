@@ -574,7 +574,7 @@ Read `Status` before using the result. It leads with the per-category counts, th
 How the tile source maps to the curated categories:
 
 - Buildings come from the tile building layer with their rendered height; missing heights keep the 4 m default and elevated parts use the rendered minimum height. Features marked as hidden in 3D (duplicate outlines, underground parts) are skipped.
-- Roads come from the transportation classes motorway through service, with ramps as link roads. Tiles carry no lane counts, so widths use the per-class defaults. Roads below grade (tunnel tag or negative layer) are excluded, like rail tunnels; bridge decks are raised by their layer (5 m per level) above the shared road plane, and `Status` counts the excluded below-grade roads.
+- Roads come from the transportation classes motorway through service, with ramps as link roads. Tiles carry no lane counts, so widths use the per-class defaults. Roads below grade (tunnel tag or negative layer) are excluded, like rail tunnels, and `Status` counts the excluded below-grade roads. All roads share one plane; OSM bridges carry no absolute height.
 - Water comes from water polygons (lake, pond, river, canal, reservoir); intermittent and tunnel water and swimming pools are excluded.
 - Green includes all grass landcover subclasses plus woodland.
 - Rail comes from rail and transit line classes (rail, light rail, tram, narrow gauge); subway stays excluded, as before.

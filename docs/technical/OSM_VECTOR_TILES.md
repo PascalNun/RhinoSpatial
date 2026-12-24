@@ -108,7 +108,7 @@ the docs and `Status`.
 | Category | OpenMapTiles layer (verified) | Attribute mapping to today's tag keys | Decisions (2026-12-20) |
 | --- | --- | --- | --- |
 | Buildings | `building` (z13-z14) | `render_height` -> `height` (0 or missing keeps the 4 m default); `render_min_height` -> `min_height`; feature id present on all features | `hide_3d=true` features skipped for now; a future toggle may include them |
-| Roads | `transportation` lines, class in motorway/trunk/primary/secondary/tertiary/minor/service, `ramp=1` -> `_link` variants | class -> `highway` tag so today's width defaults apply; no `lanes` attribute exists, so widths use today's class defaults (also today's behavior for ways without the tag); positive `layer` -> bridge-deck elevation offset | `brunnel=tunnel` or negative `layer` excluded (below grade, decision 9); bridge decks elevated by `layer` x 5 m |
+| Roads | `transportation` lines, class in motorway/trunk/primary/secondary/tertiary/minor/service, `ramp=1` -> `_link` variants | class -> `highway` tag so today's width defaults apply; no `lanes` attribute exists, so widths use today's class defaults (also today's behavior for ways without the tag) | `brunnel=tunnel` or negative `layer` excluded (below grade, decision 9); positive layers stay at grade (decision 11) |
 | Water | `water` polygons, class in lake/pond/river/canal/reservoir | class -> `natural`/`water` keys; `intermittent=1` -> exclusion; `brunnel=tunnel` -> exclusion; `id` attribute present | `swimming_pool` class excluded (not in today's filter) |
 | Green | `landcover` class=grass (all subclasses) or class=wood | class/subclass -> `landuse`/`leisure`/`natural` keys | all grass subclasses included (deliberately broader than today's filter: scrub/garden/flowerbed now count as green) |
 | Rail | `transportation` class=rail, subclass in rail/light_rail/tram/narrow_gauge | subclass -> `railway` tag; `brunnel=tunnel` -> exclusion | subway dropped for now (parity with today's effective output); a future toggle may include it |
@@ -448,17 +448,14 @@ Decided with Pascal on 2026-12-23 after native testing:
    the output builder skips a whole feature on one bad ring. `Status` counts
    now name individual buildings, not provider batches.
 
-9. **Below-grade roads are excluded; bridge decks are elevated** (2026-12-23,
+9. **Below-grade roads are excluded** (2026-12-23,
    decided with Pascal after native testing showed no bridges). The
    transportation layer carries `brunnel` and `layer`, unlike the building
    layer which drops them (measured on the Frankfurter box: 242 tunnel and
    39 bridge line features, layer values -4 to -1 and 1). Road features with
-   `brunnel=tunnel` or a negative `layer` are skipped like rail tunnels; a
-   positive `layer` rides along as an elevation offset of 5 m per level (OSM
-   layer is a relative stacking order, not an absolute height). The output
-   builder forms separate road plans per offset so decks never merge with
-   at-grade roads; the plan cache still translates every surface by the same
-   base delta on reuse. `Status` counts the excluded in-box roads.
+   `brunnel=tunnel` or a negative `layer` are skipped like rail tunnels, and
+   `Status` counts the excluded in-box roads. *A bridge elevation via
+   layer x 5 m was part of this decision and was reverted by decision 11.*
 
 10. **Attribute enrichment is optional and additive** (2026-12-23, decided with
     Pascal). Tiles remain the geometry base; one Overpass POST query per load
@@ -468,6 +465,15 @@ Decided with Pascal on 2026-12-23 after native testing:
     failover and a disk cache; failure degrades to tile-only data with a
     `Status` remark. Pascal chose "always try" over a small-area restriction
     despite the measured 46-52 s large-area cost.
+
+11. **Roads stay on one shared plane; bridges are not elevated** (2026-12-24,
+    Pascal after native testing). The layer x 5 m lift from decision 9 produced
+    a road split that reads as invented geometry: OSM maps a bridge span as its
+    own way segment and carries no absolute deck height (layer is relative
+    stacking), so the lifted ribbon floats without ramps. All roads share the
+    shared plan elevation again. Real bridge deck polygons (`class=bridge`
+    areas in the transportation layer, 12 in the Frankfurter probe box) remain
+    a future option if bridges should be visible as mapped geometry.
 
 **Future option, not in the current scope:** a single "show hidden" toggle
 covering `hide_3d` building parts, subway rail and underground features,
