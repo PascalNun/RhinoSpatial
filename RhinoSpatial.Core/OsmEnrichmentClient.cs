@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -23,6 +24,11 @@ public sealed class OsmEnrichmentClient
         OsmBuildingEnrichment.DefaultEndpoint,
         "https://overpass.kumi.systems/api/interpreter"
     };
+
+    // A failed query is remembered briefly so repeat solves of the same area do
+    // not re-pay the failure cost against an already-contended public server.
+    private static readonly TimeSpan FailureCacheLifetime = TimeSpan.FromMinutes(2);
+    private readonly ConcurrentDictionary<string, (DateTimeOffset Utc, Exception Error)> _failures = new(StringComparer.Ordinal);
 
     private readonly HttpClient _http;
     private readonly ServiceRequestPolicy _policy;
@@ -61,6 +67,8 @@ public sealed class OsmEnrichmentClient
         var cacheKey = "enrich|" + query;
         if (_disk.TryRead(cacheKey, OsmBuildingEnrichment.MaxResponseBytes, out var cached))
             return new Result(OsmBuildingEnrichment.ParseResponse(Encoding.UTF8.GetString(cached)), 0, 0);
+        if (_failures.TryGetValue(cacheKey, out var failure) && DateTimeOffset.UtcNow - failure.Utc < FailureCacheLifetime)
+            throw failure.Error;
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(_requestTimeout);
@@ -77,10 +85,15 @@ public sealed class OsmEnrichmentClient
                 return new Result(ways, 1, bytes.Length);
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
-            { throw new TimeoutException("The OSM attribute enrichment exceeded its time limit."); }
+            {
+                var timeout = new TimeoutException("The OSM attribute enrichment exceeded its time limit.");
+                _failures[cacheKey] = (DateTimeOffset.UtcNow, timeout);
+                throw timeout;
+            }
             catch (Exception ex) when (IsRetryable(ex))
             { lastError = ex; }
         }
+        if (lastError is not null) _failures[cacheKey] = (DateTimeOffset.UtcNow, lastError);
         throw lastError ?? new InvalidOperationException("The OSM attribute enrichment failed.");
     }
 

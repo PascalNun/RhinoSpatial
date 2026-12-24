@@ -171,7 +171,12 @@ query text. Any failure keeps the tile-only data and adds a `Status` remark, so
 the fast path never depends on it. Measured cost: 0.3 s for a small selection
 (895 ways with geometry), 46-52 s for a large one (5,213 ways) — large
 selections usually exhaust the budget and fall back. Sandbox suite:
-`osm-enrichment-check` (14 cases).
+`osm-enrichment-check` (15 cases). Failures are reported with their reason
+(HTTP status, timeout, unreachable host), enrichment time appears separately
+in `Status`, building skip messages include the footprint location (provider
+ids are batch labels shared by many footprints), and a failed query is
+remembered for two minutes so repeat solves fail fast instead of re-waiting
+against an already-contended public server.
 
 ### MVT decoder
 

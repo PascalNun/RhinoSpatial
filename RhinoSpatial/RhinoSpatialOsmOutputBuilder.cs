@@ -57,7 +57,13 @@ namespace RhinoSpatial
                     foreach (var solid in output) tree.Append(new GH_Brep(solid), branch);
                 }
                 catch (Exception ex) when (ex is InvalidDataException or ArgumentException or InvalidOperationException)
-                { report?.Invoke($"building {building.SourceType}/{building.Id}: {ex.Message}"); }
+                {
+                    // Provider ids are batch labels shared by many footprints, so the
+                    // location identifies the actual footprint behind a skip message.
+                    var point = building.OuterRings[0].Points[0];
+                    var location = string.Create(CultureInfo.InvariantCulture, $"{point.X:0.#####},{point.Y:0.#####}");
+                    report?.Invoke($"building {building.SourceType}/{building.Id} at {location}: {ex.Message}");
+                }
             }
             return tree;
         }

@@ -293,6 +293,25 @@ internal static class OsmEnrichmentChecks
             finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
         });
 
+        await CheckAsync("Client remembers a recent failure without re-requesting", async () =>
+        {
+            var directory = Path.Combine(Path.GetTempPath(), "rhino-enrichment-check-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var handler = new Handler { Status = HttpStatusCode.InternalServerError };
+                var client = new OsmEnrichmentClient(http: new HttpClient(handler), cacheDirectory: directory);
+                var box = new BoundingBox2D(8.676, 50.099, 8.685, 50.105);
+                try { await client.LoadWaysAsync(box); throw new Exception("Expected the first call to fail."); }
+                catch (HttpRequestException) { }
+                var callsAfterFirst = handler.Calls;
+                try { await client.LoadWaysAsync(box); throw new Exception("Expected the cached failure."); }
+                catch (HttpRequestException) { }
+                Need(handler.Calls == callsAfterFirst,
+                    $"A recent failure was not remembered: {handler.Calls} calls after the repeat.");
+            }
+            finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+        });
+
         await CheckAsync("Client surfaces server errors honestly", async () =>
         {
             var directory = Path.Combine(Path.GetTempPath(), "rhino-enrichment-check-" + Guid.NewGuid().ToString("N"));

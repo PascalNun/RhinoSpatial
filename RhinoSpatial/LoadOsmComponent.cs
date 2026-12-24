@@ -264,10 +264,13 @@ namespace RhinoSpatial
                 IncludeRail = requestData.IncludeRail
             }, null, token);
 
+            long enrichmentMilliseconds = 0;
             if (requestData.IncludeBuildings && dataSet.Buildings.Count > 0)
             {
                 progress("OSM: attribute enrichment");
+                var enrichmentTimer = System.Diagnostics.Stopwatch.StartNew();
                 dataSet = Enrich(dataSet, queryBoundingBox, token);
+                enrichmentMilliseconds = enrichmentTimer.ElapsedMilliseconds;
             }
 
             var dataMilliseconds = timer.ElapsedMilliseconds;
@@ -275,7 +278,7 @@ namespace RhinoSpatial
             // The tile client enforces its own network deadline; geometry gets a
             // separate budget so a slow union cannot masquerade as a network timeout.
             return SourceSolveDeadline.Run(token,
-                ct => SolveGeometry(requestData, dataSet, load, dataMilliseconds, timer, ct, progress),
+                ct => SolveGeometry(requestData, dataSet, load, dataMilliseconds, enrichmentMilliseconds, timer, ct, progress),
                 "OSM geometry processing");
         }
 
@@ -301,8 +304,15 @@ namespace RhinoSpatial
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
-                var reason = ex is TimeoutException ? "timed out"
-                    : ex is ServiceLimitException ? "exceeded its size limit" : "failed";
+                var reason = ex switch
+                {
+                    TimeoutException => "timed out",
+                    ServiceLimitException => "exceeded its size limit",
+                    System.Net.Http.HttpRequestException http when http.StatusCode is { } code => $"returned HTTP {(int)code}",
+                    System.Net.Http.HttpRequestException => "could not reach the server",
+                    System.IO.InvalidDataException => "returned unusable data",
+                    _ => "failed"
+                };
                 var note = $"OSM attribute enrichment {reason}; using tile data only.";
                 return dataSet with
                 {
@@ -312,7 +322,7 @@ namespace RhinoSpatial
         }
 
         private SolveResults SolveGeometry(RequestData requestData, OsmDataSet dataSet, OsmTileLoadResult load,
-            long dataMilliseconds, System.Diagnostics.Stopwatch timer, CancellationToken token, Action<string> progress)
+            long dataMilliseconds, long enrichmentMilliseconds, System.Diagnostics.Stopwatch timer, CancellationToken token, Action<string> progress)
         {
             var geometryFailures = 0;
             var geometryNotes = new System.Collections.Generic.List<string>();
@@ -349,7 +359,9 @@ namespace RhinoSpatial
 
             var metrics = dataSet.Metrics;
             var sourceNote = $"Source: {HostOf(load.TemplateUrl)}, z{load.Zoom}, {load.Tiles.Count} tile(s)";
-            var timingNote = $" Data: {dataMilliseconds} ms; geometry: {timer.ElapsedMilliseconds} ms; {totalFeatureCount} source features.";
+            var timingNote = $" Data: {dataMilliseconds} ms;" +
+                (enrichmentMilliseconds > 0 ? $" Enrichment: {enrichmentMilliseconds} ms;" : "") +
+                $" geometry: {timer.ElapsedMilliseconds} ms; {totalFeatureCount} source features.";
             var topologyNote = $" Topology groups: {topology.Statistics.Groups}; operations: {topology.Statistics.UnionOperations + topology.Statistics.BufferOperations + topology.Statistics.DifferenceOperations}; peak input: {topology.Statistics.PeakOperationInputCoordinates} points; topology: {topology.Statistics.TopologyMilliseconds:0} ms.";
             if (topology.Statistics.RoadBlocks > 0) topologyNote += $" Processed {topology.Statistics.RoadBlocks} enclosed road blocks separately.";
             if (topology.Statistics.ReusedLayers > 0) topologyNote += $" Reused {topology.Statistics.ReusedLayers} plan layer(s) at the current elevation.";
