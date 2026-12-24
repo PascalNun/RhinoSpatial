@@ -55,6 +55,7 @@ internal static class OsmEnrichmentChecks
         internal string ResponseJson = SampleResponse;
         internal bool Hang;
         internal string? FailHost;
+        internal int FailAfterCalls = -1;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
@@ -62,6 +63,8 @@ internal static class OsmEnrichmentChecks
             LastBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(token);
             if (FailHost is not null && request.RequestUri!.Host.Contains(FailHost, StringComparison.Ordinal))
                 return new HttpResponseMessage(HttpStatusCode.BadGateway) { Content = new StringContent("busy") };
+            if (FailAfterCalls >= 0 && Calls > FailAfterCalls)
+                return new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("busy") };
             if (Hang) await Task.Delay(10000, token);
             return new HttpResponseMessage(Status)
             {
@@ -188,7 +191,8 @@ internal static class OsmEnrichmentChecks
                 new OsmEnrichmentMatch(15, 1.0, Tags(("min_height", "3"))),
                 new OsmEnrichmentMatch(16, 1.0, Tags(("level", "-2;-1")))
             };
-            var result = OsmBuildingEnrichment.Apply(data, matches, out var filtered, out var overridden);
+            var result = OsmBuildingEnrichment.Apply(data, matches, out var filtered, out var overridden, out var roofRaised);
+            Need(roofRaised == 0, $"No roof levels in this fixture, expected 0 raises, got {roofRaised}.");
             Need(filtered == 3, $"Expected 3 underground filters (including the level list), got {filtered}.");
             Need(overridden == 2, $"Expected 2 height overrides, got {overridden}.");
             Need(result.Buildings.Count == 3, $"Expected 3 surviving buildings, got {result.Buildings.Count}.");
@@ -216,7 +220,8 @@ internal static class OsmEnrichmentChecks
                 new OsmEnrichmentMatch(11, 1.0, new Dictionary<string, string?>(StringComparer.Ordinal) { ["height"] = "tall" }),
                 new OsmEnrichmentMatch(12, 1.0, new Dictionary<string, string?>(StringComparer.Ordinal) { ["height"] = "12;15" })
             };
-            var result = OsmBuildingEnrichment.Apply(data, matches, out var filtered, out var overridden);
+            var result = OsmBuildingEnrichment.Apply(data, matches, out var filtered, out var overridden, out var roofRaised);
+            Need(roofRaised == 0, $"Unparseable fixtures raised roofs: {roofRaised}.");
             Need(filtered == 0 && overridden == 0, "Unparseable or listed heights caused a change.");
             Need(result.Buildings[0].Tags["height"] == "5" && result.Buildings[1].Tags["height"] == "5",
                 "An unparseable or listed height overrode the tile value.");
@@ -230,13 +235,13 @@ internal static class OsmEnrichmentChecks
                 new List<OsmAreaFeature>(), new List<OsmLinearFeature>());
             try
             {
-                OsmBuildingEnrichment.Apply(data, new List<OsmEnrichmentMatch?>(), out _, out _);
+                OsmBuildingEnrichment.Apply(data, new List<OsmEnrichmentMatch?>(), out _, out _, out _);
                 throw new Exception("Mismatched match count was accepted.");
             }
             catch (ArgumentException) { }
             var empty = new OsmDataSet(new List<OsmAreaFeature>(), new List<OsmLinearFeature>(), new List<OsmAreaFeature>(),
                 new List<OsmAreaFeature>(), new List<OsmLinearFeature>());
-            var result = OsmBuildingEnrichment.Apply(empty, new List<OsmEnrichmentMatch?>(), out var filtered, out var overridden);
+            var result = OsmBuildingEnrichment.Apply(empty, new List<OsmEnrichmentMatch?>(), out var filtered, out var overridden, out _);
             Need(filtered == 0 && overridden == 0 && result.Buildings.Count == 0, "Empty dataset changed.");
         });
 
@@ -323,6 +328,106 @@ internal static class OsmEnrichmentChecks
                 {
                     await client.LoadWaysAsync(new BoundingBox2D(8.676, 50.099, 8.685, 50.105));
                     throw new Exception("A server error was accepted.");
+                }
+                catch (HttpRequestException) { }
+            }
+            finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+        });
+
+        Check("Apply raises buildings by their mapped roof levels", () =>
+        {
+            var noHeightTags = new Dictionary<string, string?>(StringComparer.Ordinal);
+            var buildings = new List<OsmAreaFeature>
+            {
+                Footprint(1, 0, 0, 1, 1),   // levels 4 + roof 1 -> 5 + 3 = 8
+                Footprint(2, 2, 0, 3, 1),   // levels 4 + roof 2 -> 5 + 6 = 11
+                Footprint(3, 4, 0, 5, 1),   // roof without building levels -> no raise
+                Footprint(4, 6, 0, 7, 1),   // explicit height wins over roof
+                Footprint(5, 8, 0, 9, 1),   // roof level list -> ignored
+                new OsmAreaFeature(6, new List<LinearRing> { new(Ring(10, 0, 11, 1)) }, new List<LinearRing>(), noHeightTags)
+            };
+            var data = new OsmDataSet(buildings, new List<OsmLinearFeature>(), new List<OsmAreaFeature>(),
+                new List<OsmAreaFeature>(), new List<OsmLinearFeature>());
+            Dictionary<string, string?> Tags(params (string Key, string Value)[] pairs)
+            {
+                var d = new Dictionary<string, string?>(StringComparer.Ordinal);
+                foreach (var (k, v) in pairs) d[k] = v;
+                return d;
+            }
+            var matches = new List<OsmEnrichmentMatch?>
+            {
+                new OsmEnrichmentMatch(11, 1.0, Tags(("building:levels", "4"), ("roof:levels", "1"))),
+                new OsmEnrichmentMatch(12, 1.0, Tags(("building:levels", "4"), ("roof:levels", "2"))),
+                new OsmEnrichmentMatch(13, 1.0, Tags(("roof:levels", "1"))),
+                new OsmEnrichmentMatch(14, 1.0, Tags(("building:levels", "4"), ("roof:levels", "1"), ("height", "20"))),
+                new OsmEnrichmentMatch(15, 1.0, Tags(("building:levels", "4"), ("roof:levels", "1;2"))),
+                new OsmEnrichmentMatch(16, 1.0, Tags(("building:levels", "4"), ("roof:levels", "1")))
+            };
+            var result = OsmBuildingEnrichment.Apply(data, matches, out var filtered, out var overridden, out var roofRaised);
+            Need(filtered == 0, $"No underground ways here, got {filtered} filters.");
+            Need(roofRaised == 2, $"Expected 2 roof raises (levels+roof only), got {roofRaised}.");
+            Need(overridden == 1, $"Expected 1 explicit height override, got {overridden}.");
+            Need(result.Buildings[0].Tags["height"] == "8", $"Roof 1 should raise 5 to 8, got {result.Buildings[0].Tags["height"]}.");
+            Need(result.Buildings[1].Tags["height"] == "11", $"Roof 2 should raise 5 to 11, got {result.Buildings[1].Tags["height"]}.");
+            Need(result.Buildings[2].Tags["height"] == "5", "Roof without building levels must not raise.");
+            Need(result.Buildings[3].Tags["height"] == "20", "Explicit height must win over the roof raise.");
+            Need(result.Buildings[4].Tags["height"] == "5", "A roof level list must be ignored.");
+            Need(result.Buildings[5].Tags.ContainsKey("height") == false, "A feature without tile height must not gain one.");
+            Need(result.StatusNote.Contains("raised 2 building(s) by their mapped roof levels", StringComparison.Ordinal),
+                $"Roof raise missing from the note: {result.StatusNote}");
+        });
+
+        Check("CellGrid keeps small areas single and tiles large areas exactly", () =>
+        {
+            var small = new BoundingBox2D(8.676, 50.099, 8.685, 50.105);
+            var smallCells = OsmEnrichmentClient.CellGrid(small);
+            Need(smallCells.Count == 1 && smallCells[0] == small, "A small area must stay one cell.");
+
+            var medium = new BoundingBox2D(8.65, 50.08, 8.72, 50.12);
+            var cells = OsmEnrichmentClient.CellGrid(medium);
+            Need(cells.Count > 1 && cells.Count <= 64, $"Medium area should split into 2-64 cells, got {cells.Count}.");
+            Need(cells[0].MinX == medium.MinX && cells[0].MinY == medium.MinY, "Grid must start at the box corner.");
+            Need(cells[^1].MaxX == medium.MaxX && cells[^1].MaxY == medium.MaxY, "Grid must end at the box corner.");
+            var covered = cells.Sum(c => (c.MaxX - c.MinX) * (c.MaxY - c.MinY));
+            var area = (medium.MaxX - medium.MinX) * (medium.MaxY - medium.MinY);
+            Need(Math.Abs(covered - area) < 1e-12, "Cells must tile the box exactly without gaps or overlap.");
+
+            var huge = new BoundingBox2D(0, 40, 20, 60);
+            var hugeCells = OsmEnrichmentClient.CellGrid(huge);
+            Need(hugeCells.Count == 1 && hugeCells[0] == huge, "An area beyond the cell cap must fall back to one query.");
+        });
+
+        await CheckAsync("Client queries large areas in cells and dedupes border ways", async () =>
+        {
+            var directory = Path.Combine(Path.GetTempPath(), "rhino-enrichment-check-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var box = new BoundingBox2D(8.65, 50.08, 8.72, 50.12);
+                var cells = OsmEnrichmentClient.CellGrid(box);
+                Need(cells.Count > 1, "Test box must split into cells.");
+                var handler = new Handler(); // same way id 11 in every cell response
+                var client = new OsmEnrichmentClient(http: new HttpClient(handler), cacheDirectory: directory);
+                var result = await client.LoadWaysAsync(box);
+                Need(handler.Calls == cells.Count, $"Expected {cells.Count} cell requests, got {handler.Calls}.");
+                Need(result.HttpRequests == cells.Count, "Request count should sum the cells.");
+                Need(result.Ways.Count == 1 && result.Ways[0].Id == 11,
+                    $"Border-crossing ways must dedupe by id, got {result.Ways.Count} ways.");
+            }
+            finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+        });
+
+        await CheckAsync("Client fails the whole load when one cell fails", async () =>
+        {
+            var directory = Path.Combine(Path.GetTempPath(), "rhino-enrichment-check-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var box = new BoundingBox2D(8.65, 50.08, 8.72, 50.12);
+                var handler = new Handler { FailAfterCalls = 2 }; // third request onward fails, both endpoints
+                var client = new OsmEnrichmentClient(http: new HttpClient(handler), cacheDirectory: directory);
+                try
+                {
+                    await client.LoadWaysAsync(box);
+                    throw new Exception("A failing cell must fail the whole load.");
                 }
                 catch (HttpRequestException) { }
             }

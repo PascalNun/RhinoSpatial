@@ -130,17 +130,20 @@ public static class OsmBuildingEnrichment
 
     /// <summary>
     /// Applies the matched attributes: footprints whose best-matched way lies
-    /// below grade (negative layer or level) are filtered out, and explicit
-    /// height/min_height tags override the tile-rendered values. Returns the
-    /// dataset with the status note extended; unmatched footprints stay untouched.
+    /// below grade (negative layer or level) are filtered out, explicit
+    /// height/min_height tags override the tile-rendered values, and mapped roof
+    /// levels raise the height on top of the tile value (the provider ignores
+    /// roof:levels, measured 2026-12-24). Returns the dataset with the status
+    /// note extended; unmatched footprints stay untouched.
     /// </summary>
     public static OsmDataSet Apply(OsmDataSet data, IReadOnlyList<OsmEnrichmentMatch?> matches,
-        out int filteredUnderground, out int overriddenHeights)
+        out int filteredUnderground, out int overriddenHeights, out int roofRaised)
     {
         ArgumentNullException.ThrowIfNull(data);
         ArgumentNullException.ThrowIfNull(matches);
         filteredUnderground = 0;
         overriddenHeights = 0;
+        roofRaised = 0;
         if (data.Buildings.Count == 0) return data;
         if (matches.Count != data.Buildings.Count)
             throw new ArgumentException("One match entry per building is required.", nameof(matches));
@@ -161,17 +164,46 @@ public static class OsmBuildingEnrichment
             var minHeights = TagNumbers(match.Tags, "min_height");
             var height = heights.Length == 1 ? heights[0] : 0;
             var minHeight = minHeights.Length == 1 ? minHeights[0] : 0;
-            if (height <= 0 && minHeight <= 0) { buildings.Add(feature); continue; }
+            // Roof floors add height on top of the tile-rendered value: 3 m per
+            // roof level, the common convention. Explicit height wins (it usually
+            // already includes the roof); roofs need mapped building levels, and
+            // the feature needs a tile height to raise.
+            var levels = TagNumbers(match.Tags, "building:levels");
+            var roofLevels = TagNumbers(match.Tags, "roof:levels");
+            var roofRaise = height <= 0 && levels.Length == 1 && levels[0] > 0
+                && roofLevels.Length == 1 && roofLevels[0] > 0 ? roofLevels[0] * 3.0 : 0;
+
             var tags = new Dictionary<string, string?>(feature.Tags, StringComparer.Ordinal);
-            if (height > 0) tags["height"] = height.ToString(CultureInfo.InvariantCulture);
-            if (minHeight > 0) tags["min_height"] = minHeight.ToString(CultureInfo.InvariantCulture);
-            overriddenHeights++;
-            buildings.Add(feature with { Tags = tags });
+            var changed = false;
+            if (height > 0)
+            {
+                tags["height"] = height.ToString(CultureInfo.InvariantCulture);
+                overriddenHeights++;
+                changed = true;
+            }
+            if (minHeight > 0)
+            {
+                tags["min_height"] = minHeight.ToString(CultureInfo.InvariantCulture);
+                if (height <= 0) overriddenHeights++;
+                changed = true;
+            }
+            if (roofRaise > 0)
+            {
+                var baseHeight = TagNumbers(feature.Tags, "height");
+                if (baseHeight.Length == 1 && baseHeight[0] > 0)
+                {
+                    tags["height"] = (baseHeight[0] + roofRaise).ToString(CultureInfo.InvariantCulture);
+                    roofRaised++;
+                    changed = true;
+                }
+            }
+            buildings.Add(changed ? feature with { Tags = tags } : feature);
         }
 
         var notes = new List<string>();
         if (filteredUnderground > 0) notes.Add($"filtered {filteredUnderground} underground building(s)");
         if (overriddenHeights > 0) notes.Add($"overrode {overriddenHeights} height value(s) from explicit OSM tags");
+        if (roofRaised > 0) notes.Add($"raised {roofRaised} building(s) by their mapped roof levels");
         var enrichmentNote = notes.Count == 0 ? "" : $"OSM attribute enrichment: {string.Join(", ", notes)}.";
         var statusNote = string.IsNullOrWhiteSpace(enrichmentNote) ? data.StatusNote
             : string.IsNullOrWhiteSpace(data.StatusNote) ? enrichmentNote

@@ -299,7 +299,7 @@ namespace RhinoSpatial
                         ResponseBytes = dataSet.Metrics.ResponseBytes + enrichment.ResponseBytes
                     }
                 };
-                return OsmBuildingEnrichment.Apply(dataSet, matches, out _, out _);
+                return OsmBuildingEnrichment.Apply(dataSet, matches, out _, out _, out _);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)

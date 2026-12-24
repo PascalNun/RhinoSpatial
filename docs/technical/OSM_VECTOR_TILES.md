@@ -171,12 +171,33 @@ query text. Any failure keeps the tile-only data and adds a `Status` remark, so
 the fast path never depends on it. Measured cost: 0.3 s for a small selection
 (895 ways with geometry), 46-52 s for a large one (5,213 ways) — large
 selections usually exhaust the budget and fall back. Sandbox suite:
-`osm-enrichment-check` (15 cases). Failures are reported with their reason
+`osm-enrichment-check` (19 cases). Failures are reported with their reason
 (HTTP status, timeout, unreachable host), enrichment time appears separately
 in `Status`, building skip messages include the footprint location (provider
 ids are batch labels shared by many footprints), and a failed query is
 remembered for two minutes so repeat solves fail fast instead of re-waiting
 against an already-contended public server.
+
+Large areas are split into cells of at most ~800 m latitude (longitude widened
+by 1/cos(latitude)), queried with bounded parallelism (3 — the public instances
+rate-limit higher concurrency with HTTP 429) and a scaled total budget (20 s up
+to 4 cells, +5 s per additional cell, capped at 60 s). Each cell is disk-cached
+under its own query key, ways crossing cell borders dedupe by id, and any cell
+failure fails the whole load, so partial enrichment never filters
+inconsistently. Succeeded cells stay cached, so repeated attempts make progress
+cell by cell. Measured 2026-12-24: a tag-narrowed query (only ways carrying
+layer/level/height tags) returned 4x fewer ways but the same ~47 s latency on
+the large box, and even the small box took 37 s under server load vs 0.3 s when
+idle — the public server's condition, not the query shape, dominates latency.
+Cell-splitting addresses the size-dependent scan cost when the server has
+capacity; it cannot fix contention. A live run of the 4-tile box (9 cells)
+failed after 42 s with HTTP 504 while the server was overloaded.
+
+Where a matched way maps both `building:levels` and `roof:levels` and carries
+no explicit height, the building height gains 3 m per roof level on top of the
+tile-rendered value (decision 12). Verified live on the Frankfurter probe box:
+244 buildings raised (8->11 m, 11->14 m, ...), the same 3 underground
+footprints filtered as before.
 
 ### MVT decoder
 
@@ -474,6 +495,13 @@ Decided with Pascal on 2026-12-23 after native testing:
     shared plan elevation again. Real bridge deck polygons (`class=bridge`
     areas in the transportation layer, 12 in the Frankfurter probe box) remain
     a future option if bridges should be visible as mapped geometry.
+
+12. **Mapped roof levels raise building heights** (2026-12-24, Pascal
+    requested). Where a matched way maps `building:levels` and `roof:levels`
+    and no explicit height exists, the height gains 3 m per roof level on top
+    of the tile-rendered value — the provider ignores `roof:levels` (measured:
+    levels=4 with roof=0/1/2/4 all render at 15 m). Explicit height tags win;
+    roofs without mapped building levels and level lists are ignored.
 
 **Future option, not in the current scope:** a single "show hidden" toggle
 covering `hide_3d` building parts, subway rail and underground features,

@@ -30,6 +30,17 @@ public sealed class OsmEnrichmentClient
     private static readonly TimeSpan FailureCacheLifetime = TimeSpan.FromMinutes(2);
     private readonly ConcurrentDictionary<string, (DateTimeOffset Utc, Exception Error)> _failures = new(StringComparer.Ordinal);
 
+    // Large areas are queried in cells: the public instances scan the bbox
+    // spatially, so one large query scales badly while small cells stay fast
+    // when the server has capacity (measured 2026-12-24: 46-52 s for a 4-tile
+    // box vs 0.3 s for a small box at the same moment). Cells are cached
+    // individually, so repeat loads stay instant. Parallelism stays low because
+    // the public instances rate-limit aggressive concurrency (HTTP 429).
+    private const int MaxParallelCells = 3;
+    private const int MaxCells = 64;
+    private const double MaxCellLatDegrees = 0.0075; // ~800 m
+    private static readonly TimeSpan MaxTotalBudget = TimeSpan.FromSeconds(60);
+
     private readonly HttpClient _http;
     private readonly ServiceRequestPolicy _policy;
     private readonly TimeSpan _requestTimeout;
@@ -63,28 +74,63 @@ public sealed class OsmEnrichmentClient
     public async Task<Result> LoadWaysAsync(BoundingBox2D box, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(box);
-        var query = OsmBuildingEnrichment.BuildQuery(box);
+        var cells = CellGrid(box);
+        if (cells.Count == 1)
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(_requestTimeout);
+            return await LoadCellAsync(OsmBuildingEnrichment.BuildQuery(box), token, deadline.Token).ConfigureAwait(false);
+        }
+
+        using var totalDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        totalDeadline.CancelAfter(BudgetFor(cells.Count));
+        using var gate = new SemaphoreSlim(MaxParallelCells, MaxParallelCells);
+        var results = await Task.WhenAll(cells.Select(cell => LoadCellGuarded(cell, token, totalDeadline.Token, gate)))
+            .ConfigureAwait(false);
+        totalDeadline.Token.ThrowIfCancellationRequested();
+
+        // Ways crossing cell borders arrive once per cell; ids are stable, so
+        // the union dedupes exactly. Order by id keeps the result deterministic.
+        var ways = new Dictionary<long, OsmEnrichmentWay>();
+        foreach (var result in results)
+        foreach (var way in result.Ways)
+            ways.TryAdd(way.Id, way);
+        return new Result(ways.Values.OrderBy(way => way.Id).ToList(),
+            results.Sum(result => result.HttpRequests), results.Sum(result => result.ResponseBytes));
+    }
+
+    private async Task<Result> LoadCellGuarded(BoundingBox2D cell, CancellationToken userToken,
+        CancellationToken effectiveToken, SemaphoreSlim gate)
+    {
+        await gate.WaitAsync(effectiveToken).ConfigureAwait(false);
+        try
+        {
+            return await LoadCellAsync(OsmBuildingEnrichment.BuildQuery(cell), userToken, effectiveToken).ConfigureAwait(false);
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<Result> LoadCellAsync(string query, CancellationToken userToken, CancellationToken effectiveToken)
+    {
         var cacheKey = "enrich|" + query;
         if (_disk.TryRead(cacheKey, OsmBuildingEnrichment.MaxResponseBytes, out var cached))
             return new Result(OsmBuildingEnrichment.ParseResponse(Encoding.UTF8.GetString(cached)), 0, 0);
         if (_failures.TryGetValue(cacheKey, out var failure) && DateTimeOffset.UtcNow - failure.Utc < FailureCacheLifetime)
             throw failure.Error;
 
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(_requestTimeout);
         Exception? lastError = null;
         foreach (var endpoint in Endpoints)
         {
-            token.ThrowIfCancellationRequested();
+            userToken.ThrowIfCancellationRequested();
             try
             {
-                var bytes = await SendOnce(endpoint, query, deadline.Token).ConfigureAwait(false);
-                deadline.Token.ThrowIfCancellationRequested();
+                var bytes = await SendOnce(endpoint, query, effectiveToken).ConfigureAwait(false);
+                effectiveToken.ThrowIfCancellationRequested();
                 var ways = OsmBuildingEnrichment.ParseResponse(Encoding.UTF8.GetString(bytes));
                 _disk.Store(cacheKey, bytes);
                 return new Result(ways, 1, bytes.Length);
             }
-            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
+            catch (OperationCanceledException) when (effectiveToken.IsCancellationRequested && !userToken.IsCancellationRequested)
             {
                 var timeout = new TimeoutException("The OSM attribute enrichment exceeded its time limit.");
                 _failures[cacheKey] = (DateTimeOffset.UtcNow, timeout);
@@ -96,6 +142,35 @@ public sealed class OsmEnrichmentClient
         if (lastError is not null) _failures[cacheKey] = (DateTimeOffset.UtcNow, lastError);
         throw lastError ?? new InvalidOperationException("The OSM attribute enrichment failed.");
     }
+
+    // Cells of at most ~800 m latitude; the longitude span is widened by
+    // 1/cos(latitude) so cells stay roughly square on the ground. Areas needing
+    // more than MaxCells cells fall back to one query (which will usually
+    // exceed its budget and degrade honestly).
+    public static List<BoundingBox2D> CellGrid(BoundingBox2D box)
+    {
+        var midLat = (box.MinY + box.MaxY) / 2.0;
+        var maxCellLonDegrees = MaxCellLatDegrees / Math.Max(0.2, Math.Cos(midLat * Math.PI / 180.0));
+        var rows = Math.Max(1, (int)Math.Ceiling((box.MaxY - box.MinY) / MaxCellLatDegrees));
+        var cols = Math.Max(1, (int)Math.Ceiling((box.MaxX - box.MinX) / maxCellLonDegrees));
+        if ((long)rows * cols > MaxCells)
+            return new List<BoundingBox2D> { box };
+        var cells = new List<BoundingBox2D>(rows * cols);
+        var cellLat = (box.MaxY - box.MinY) / rows;
+        var cellLon = (box.MaxX - box.MinX) / cols;
+        for (var row = 0; row < rows; row++)
+        for (var col = 0; col < cols; col++)
+            cells.Add(new BoundingBox2D(
+                box.MinX + col * cellLon, box.MinY + row * cellLat,
+                box.MinX + (col + 1) * cellLon, box.MinY + (row + 1) * cellLat));
+        return cells;
+    }
+
+    // Small areas keep the single-query budget; larger grids get more time,
+    // capped, because their first load may legitimately need several rounds.
+    private TimeSpan BudgetFor(int cells) => cells <= 4
+        ? _requestTimeout
+        : TimeSpan.FromTicks(Math.Min(MaxTotalBudget.Ticks, _requestTimeout.Ticks + (cells - 4) * TimeSpan.FromSeconds(5).Ticks));
 
     private async Task<byte[]> SendOnce(string endpoint, string query, CancellationToken token)
     {
