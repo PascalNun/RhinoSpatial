@@ -158,6 +158,7 @@ cache and waiting stages.
 | --- | --- |
 | Requests and caching | Cancel a load mid-fetch; verify disk and memory cache reuse across solves and restarts, and TileJSON refresh after 12 h |
 | Category mapping | Compare mapped counts and tags with the recorded fixture expectations (sandbox `osm-tile-mapping-check`); spot-check a large lake and a woodland for complete holes |
+| Attribute enrichment | Verify natively that underground footprints disappear and explicit heights override (sandbox `osm-enrichment-check`); confirm the `Status` remark and tile-only fallback when Overpass is busy or unreachable |
 | Road and water geometry | Compare grouped output with the same global operations for touching, overlapping and nearby regions, holes and separate water inside an island |
 | Dense areas | Record cold/repeated bytes, tile counts, source features, parsing, conversion and topology work; stop cleanly on budgets |
 | Native Rhino | Check normal Grasshopper solutions, changing terrain/units, warnings, cancellation and saved definitions on both platforms |
@@ -165,7 +166,9 @@ cache and waiting stages.
 The [reproduction guide](../../examples/RELIABILITY_WORKFLOWS.md#osm-requests-and-geometry-processing)
 separates deterministic checks from earlier native results and remaining live
 acceptance. Timing should be recorded rather than used as a fragile pass/fail
-threshold. Public Overpass availability remains external to these changes.
+threshold. The optional attribute enrichment depends on public Overpass
+availability; by design its failure degrades to tile-only data with a `Status`
+remark.
 
 Future geometry reuse should be justified by measurements and include terrain
 revision, context, model units, tolerance and conversion settings in its identity.

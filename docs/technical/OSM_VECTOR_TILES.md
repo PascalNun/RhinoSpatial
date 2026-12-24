@@ -146,6 +146,33 @@ whole feature when one ring fails, and batch-sized features hid hundreds of
 buildings at once. Line parts keep their per-id grouping and LineMerger
 merging, with the same geometric reunite across tiles.
 
+### Attribute enrichment (hybrid, decided 2026-12-23)
+
+Tiles stay the fast geometry base; an optional query adds the attributes the
+tile schema drops. After mapping, one Overpass POST query
+(`way["building"]` + `way["building:part"]`, `out tags geom`) fetches full-tag
+ways for the study box; they are matched to the deduped footprints
+geometrically (intersection over the smaller area above 0.5, best coverage
+wins, ties prefer the smaller way then the lower id) because tile feature ids
+are provider batch labels, not OSM ids. Measured on the Frankfurter probe box:
+893 of 895 ways matched a footprint (892 above 0.9 coverage), 846 of 847
+footprints matched a way, and the underground station concourse matched its
+footprint at 0.99.
+
+Applied attributes (decision 10): footprints whose best-matched way lies below
+grade (any negative layer or level number, including semicolon lists like
+`level="-2;-1"`) are filtered out — underground structures no longer appear as
+overground buildings; single-value explicit `height`/`min_height` tags override
+the tile-rendered values. Height lists and unparseable values are ignored.
+
+The query runs with a 20 s budget, fails over to a mirror instance on capacity
+errors (the public instances return 502/503 when busy), and is disk-cached by
+query text. Any failure keeps the tile-only data and adds a `Status` remark, so
+the fast path never depends on it. Measured cost: 0.3 s for a small selection
+(895 ways with geometry), 46-52 s for a large one (5,213 ways) — large
+selections usually exhaust the budget and fall back. Sandbox suite:
+`osm-enrichment-check` (14 cases).
+
 ### MVT decoder
 
 MVT is protobuf-based (Tile layers = field 3; Layer name = 1, features = 2,
@@ -326,6 +353,17 @@ geometry decoding is estimated at 300-400 lines, no dependency needed).
    about a millimetre (breaking the shared vertices, collapsing slivers,
    preserving real courtyards); verified on the live tiles: 7 touching holes
    -> 0, regression test proven failing pre-fix. Mapping suite now 14 cases.
+9. **Attribute enrichment (completed — 2026-12-23, on Pascal's go).** See
+   "Attribute enrichment" above and decision 10. New Core pieces:
+   `OsmBuildingEnrichment` (query text, response parsing, geometric matching,
+   attribute application — pure functions), `OsmEnrichmentClient` (POST,
+   20 s budget, mirror failover, disk cache), and the shared `TileDiskCache`
+   extracted from the tile client. The component runs the enrichment after
+   mapping when buildings are enabled; any failure keeps the tile-only data
+   with a remark. Verified live on the Frankfurter probe box: the underground
+   concourse footprint (best match way 392721567, coverage 0.99) and two further
+   below-grade footprints are filtered; 846 of 847 footprints matched.
+   Sandbox suite `osm-enrichment-check`, 14 cases.
 
 ## Component and UX suggestions
 
@@ -416,6 +454,15 @@ Decided with Pascal on 2026-12-23 after native testing:
    builder forms separate road plans per offset so decks never merge with
    at-grade roads; the plan cache still translates every surface by the same
    base delta on reuse. `Status` counts the excluded in-box roads.
+
+10. **Attribute enrichment is optional and additive** (2026-12-23, decided with
+    Pascal). Tiles remain the geometry base; one Overpass POST query per load
+    adds full-tag ways, matched geometrically to the footprints. Applied:
+    underground filtering (negative layer/level) and explicit height overrides.
+    The query runs whenever buildings are enabled, with a 20 s budget, mirror
+    failover and a disk cache; failure degrades to tile-only data with a
+    `Status` remark. Pascal chose "always try" over a small-area restriction
+    despite the measured 46-52 s large-area cost.
 
 **Future option, not in the current scope:** a single "show hidden" toggle
 covering `hide_3d` building parts, subway rail and underground features,

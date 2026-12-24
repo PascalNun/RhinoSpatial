@@ -13,6 +13,7 @@ namespace RhinoSpatial
     {
         // The default client constructor shares the static tile caches across components.
         private readonly OsmTileClient _tileClient = new();
+        private readonly OsmEnrichmentClient _enrichmentClient = new();
         private readonly OsmPlanCache _roadPlan = new();
         private readonly OsmPlanCache _waterPlan = new();
         private int _progressVersion;
@@ -263,6 +264,12 @@ namespace RhinoSpatial
                 IncludeRail = requestData.IncludeRail
             }, null, token);
 
+            if (requestData.IncludeBuildings && dataSet.Buildings.Count > 0)
+            {
+                progress("OSM: attribute enrichment");
+                dataSet = Enrich(dataSet, queryBoundingBox, token);
+            }
+
             var dataMilliseconds = timer.ElapsedMilliseconds;
             timer.Restart();
             // The tile client enforces its own network deadline; geometry gets a
@@ -270,6 +277,38 @@ namespace RhinoSpatial
             return SourceSolveDeadline.Run(token,
                 ct => SolveGeometry(requestData, dataSet, load, dataMilliseconds, timer, ct, progress),
                 "OSM geometry processing");
+        }
+
+        // Optional attribute enrichment: full-tag OSM ways matched geometrically
+        // to the tile footprints. Any failure keeps the tile-only data with a
+        // remark; user cancellation still propagates.
+        private OsmDataSet Enrich(OsmDataSet dataSet, BoundingBox2D queryBoundingBox, CancellationToken token)
+        {
+            try
+            {
+                var enrichment = _enrichmentClient.LoadWaysAsync(queryBoundingBox, token).GetAwaiter().GetResult();
+                var matches = OsmBuildingEnrichment.MatchFootprints(dataSet.Buildings, enrichment.Ways, token);
+                dataSet = dataSet with
+                {
+                    Metrics = dataSet.Metrics with
+                    {
+                        HttpRequestsStarted = dataSet.Metrics.HttpRequestsStarted + enrichment.HttpRequests,
+                        ResponseBytes = dataSet.Metrics.ResponseBytes + enrichment.ResponseBytes
+                    }
+                };
+                return OsmBuildingEnrichment.Apply(dataSet, matches, out _, out _);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                var reason = ex is TimeoutException ? "timed out"
+                    : ex is ServiceLimitException ? "exceeded its size limit" : "failed";
+                var note = $"OSM attribute enrichment {reason}; using tile data only.";
+                return dataSet with
+                {
+                    StatusNote = string.IsNullOrWhiteSpace(dataSet.StatusNote) ? note : $"{dataSet.StatusNote} {note}"
+                };
+            }
         }
 
         private SolveResults SolveGeometry(RequestData requestData, OsmDataSet dataSet, OsmTileLoadResult load,

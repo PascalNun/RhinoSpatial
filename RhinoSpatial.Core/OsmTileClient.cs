@@ -1,8 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 namespace RhinoSpatial.Core;
@@ -40,7 +38,6 @@ public sealed class OsmTileClient
     private static readonly TimeSpan TileJsonLifetime = TimeSpan.FromHours(12);
     private const int MaxTileJsonBytes = 1024 * 1024;
     private const int MaxParallelFetches = 6;
-    private const int MaxDiskFiles = 4096;
 
     private static readonly HttpClient SharedHttp = CreateHttpClient();
     private static readonly TileMemoryCache SharedMemory = new();
@@ -247,56 +244,6 @@ public sealed class OsmTileClient
                     _bytes += bytes;
                 }
             }
-        }
-    }
-
-    private sealed class TileDiskCache
-    {
-        private readonly string _directory;
-        internal TileDiskCache(string directory) => _directory = directory;
-
-        private string PathFor(string url) => Path.Combine(_directory,
-            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url))) + ".pbf");
-
-        internal bool TryRead(string url, int maxBytes, out byte[] bytes)
-        {
-            bytes = null!;
-            try
-            {
-                var path = PathFor(url);
-                if (!File.Exists(path)) return false;
-                var length = new FileInfo(path).Length;
-                if (length <= 0 || length > maxBytes) return false;
-                bytes = File.ReadAllBytes(path);
-                return true;
-            }
-            catch (IOException) { return false; }
-        }
-
-        internal void Store(string url, byte[] bytes)
-        {
-            try
-            {
-                Directory.CreateDirectory(_directory);
-                var path = PathFor(url);
-                var temporary = path + "." + Guid.NewGuid().ToString("N") + ".partial";
-                try
-                {
-                    File.WriteAllBytes(temporary, bytes);
-                    File.Move(temporary, path, true);
-                }
-                finally { if (File.Exists(temporary)) File.Delete(temporary); }
-                Trim();
-            }
-            catch (IOException) { /* A full or read-only cache directory must not fail the load. */ }
-        }
-
-        private void Trim()
-        {
-            var files = new DirectoryInfo(_directory).GetFiles("*.pbf");
-            if (files.Length <= MaxDiskFiles) return;
-            foreach (var file in files.OrderBy(f => f.LastWriteTimeUtc).Take(files.Length - MaxDiskFiles))
-                try { file.Delete(); } catch (IOException) { }
         }
     }
 }

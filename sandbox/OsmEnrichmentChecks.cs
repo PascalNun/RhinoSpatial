@@ -1,0 +1,315 @@
+using System.Net;
+using System.Text;
+using RhinoSpatial.Core;
+
+namespace RhinoSpatial.Sandbox;
+
+/// <summary>
+/// Offline checks for the OSM attribute enrichment: query text, response
+/// parsing, geometric matching, attribute application, and the client's POST,
+/// cache and timeout behavior against a fake HTTP handler. No public service
+/// is contacted.
+/// </summary>
+internal static class OsmEnrichmentChecks
+{
+    private static void Need(bool condition, string message)
+    {
+        if (!condition) throw new Exception(message);
+    }
+
+    private static List<Coordinate2D> Ring(double minX, double minY, double maxX, double maxY) => new()
+    {
+        new Coordinate2D(minX, minY), new Coordinate2D(maxX, minY),
+        new Coordinate2D(maxX, maxY), new Coordinate2D(minX, maxY),
+        new Coordinate2D(minX, minY)
+    };
+
+    private static OsmAreaFeature Footprint(long id, double minX, double minY, double maxX, double maxY) =>
+        new(id, new List<LinearRing> { new(Ring(minX, minY, maxX, maxY)) }, new List<LinearRing>(),
+            new Dictionary<string, string?>(StringComparer.Ordinal) { ["height"] = "5" }) { SourceType = "tile" };
+
+    private static OsmEnrichmentWay Way(long id, double minX, double minY, double maxX, double maxY,
+        params (string Key, string Value)[] tags)
+    {
+        var tagDict = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var (key, value) in tags) tagDict[key] = value;
+        return new OsmEnrichmentWay(id, Ring(minX, minY, maxX, maxY), tagDict);
+    }
+
+    private const string SampleResponse = """
+        {"elements":[
+          {"type":"way","id":11,"tags":{"building":"yes","height":"12"},"geometry":[
+            {"lat":50.0,"lon":8.0},{"lat":50.0,"lon":8.001},{"lat":50.001,"lon":8.001},
+            {"lat":50.001,"lon":8.0},{"lat":50.0,"lon":8.0}]},
+          {"type":"node","id":12,"lat":50.0,"lon":8.0},
+          {"type":"way","id":13,"tags":{"building":"yes"}},
+          {"type":"way","id":14,"geometry":[{"lat":50.0,"lon":8.0},{"lat":50.0,"lon":8.001},{"lat":50.001,"lon":8.001}]}
+        ]}
+        """;
+
+    private sealed class Handler : HttpMessageHandler
+    {
+        internal int Calls;
+        internal string? LastBody;
+        internal HttpStatusCode Status = HttpStatusCode.OK;
+        internal string ResponseJson = SampleResponse;
+        internal bool Hang;
+        internal string? FailHost;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Calls++;
+            LastBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(token);
+            if (FailHost is not null && request.RequestUri!.Host.Contains(FailHost, StringComparison.Ordinal))
+                return new HttpResponseMessage(HttpStatusCode.BadGateway) { Content = new StringContent("busy") };
+            if (Hang) await Task.Delay(10000, token);
+            return new HttpResponseMessage(Status)
+            {
+                Content = new StringContent(ResponseJson, Encoding.UTF8, "application/json")
+            };
+        }
+    }
+
+    public static async Task RunAsync()
+    {
+        var checks = 0;
+        void Check(string name, Action run) { run(); checks++; Console.WriteLine("PASS " + name); }
+        async Task CheckAsync(string name, Func<Task> run) { await run(); checks++; Console.WriteLine("PASS " + name); }
+
+        Check("Query targets building and building:part ways in Overpass bbox order", () =>
+        {
+            var query = OsmBuildingEnrichment.BuildQuery(new BoundingBox2D(8.676, 50.099, 8.685, 50.105));
+            Need(query.Contains("way[\"building\"](50.099,8.676,50.105,8.685)", StringComparison.Ordinal),
+                $"Building selector or bbox order wrong: {query}");
+            Need(query.Contains("way[\"building:part\"](50.099,8.676,50.105,8.685)", StringComparison.Ordinal),
+                $"building:part selector missing: {query}");
+            Need(query.Contains("out tags geom", StringComparison.Ordinal), $"Geometry output missing: {query}");
+        });
+
+        Check("Response parsing keeps ways with tags and geometry only", () =>
+        {
+            var ways = OsmBuildingEnrichment.ParseResponse(SampleResponse);
+            Need(ways.Count == 1, $"Expected 1 usable way, got {ways.Count}.");
+            Need(ways[0].Id == 11 && ways[0].Geometry.Count == 5, "Way id or geometry wrong.");
+            Need(ways[0].Tags.TryGetValue("height", out var h) && h == "12", "Tags not parsed.");
+            try
+            {
+                OsmBuildingEnrichment.ParseResponse("{\"nope\":true}");
+                throw new Exception("Malformed response was accepted.");
+            }
+            catch (InvalidDataException) { }
+        });
+
+        Check("Matching pairs a footprint with the exact way", () =>
+        {
+            var footprints = new[] { Footprint(1, 0, 0, 1, 1) };
+            var ways = new[] { Way(42, 0, 0, 1, 1, ("building", "yes")) };
+            var matches = OsmBuildingEnrichment.MatchFootprints(footprints, ways);
+            Need(matches.Count == 1 && matches[0] is not null, "Exact way did not match.");
+            Need(matches[0]!.WayId == 42 && Math.Abs(matches[0]!.Coverage - 1.0) < 1e-9,
+                $"Unexpected match: {matches[0]}");
+        });
+
+        Check("Matching rejects overlaps at or below half coverage", () =>
+        {
+            var footprints = new[] { Footprint(1, 0, 0, 1, 1) };
+            var ways = new[] { Way(42, 0.6, 0, 1.6, 1, ("building", "yes")) };
+            var matches = OsmBuildingEnrichment.MatchFootprints(footprints, ways);
+            Need(matches[0] is null, $"A 0.4-coverage way matched: {matches[0]}");
+        });
+
+        Check("Matching prefers the best coverage", () =>
+        {
+            var footprints = new[] { Footprint(1, 0, 0, 1, 1) };
+            var ways = new[]
+            {
+                Way(1, 0.2, 0, 1.2, 1, ("building", "yes")), // coverage 0.8
+                Way(2, 0, 0, 1, 1, ("building", "yes"))     // coverage 1.0
+            };
+            var matches = OsmBuildingEnrichment.MatchFootprints(footprints, ways);
+            Need(matches[0] is not null && matches[0]!.WayId == 2, $"Best coverage did not win: {matches[0]}");
+        });
+
+        Check("Matching ties prefer the more specific way, then the lower id", () =>
+        {
+            var footprints = new[] { Footprint(1, 0, 0, 1, 1) };
+            // Both cover the footprint fully (coverage 1.0); the exact way is smaller.
+            var ways = new[]
+            {
+                Way(1, 0, 0, 2, 2, ("building", "yes")),
+                Way(2, 0, 0, 1, 1, ("building", "yes"))
+            };
+            var matches = OsmBuildingEnrichment.MatchFootprints(footprints, ways);
+            Need(matches[0] is not null && matches[0]!.WayId == 2, $"Smaller way did not win the tie: {matches[0]}");
+            var duplicates = new[]
+            {
+                Way(7, 0, 0, 1, 1, ("building", "yes")),
+                Way(3, 0, 0, 1, 1, ("building", "yes"))
+            };
+            matches = OsmBuildingEnrichment.MatchFootprints(footprints, duplicates);
+            Need(matches[0] is not null && matches[0]!.WayId == 3, $"Lower id did not win the tie: {matches[0]}");
+        });
+
+        Check("Degenerate way rings are skipped without crashing the match", () =>
+        {
+            var footprints = new[] { Footprint(1, 0, 0, 1, 1) };
+            var degenerate = new OsmEnrichmentWay(9,
+                new List<Coordinate2D> { new(0, 0), new(0, 0), new(0, 0), new(0, 0) },
+                new Dictionary<string, string?>(StringComparer.Ordinal));
+            var matches = OsmBuildingEnrichment.MatchFootprints(footprints, new[] { degenerate });
+            Need(matches[0] is null, "A degenerate way produced a match.");
+        });
+
+        Check("Apply filters underground footprints and overrides explicit heights", () =>
+        {
+            var buildings = new List<OsmAreaFeature>
+            {
+                Footprint(1, 0, 0, 1, 1),
+                Footprint(2, 2, 0, 3, 1),
+                Footprint(3, 4, 0, 5, 1),
+                Footprint(4, 6, 0, 7, 1),
+                Footprint(5, 8, 0, 9, 1),
+                Footprint(6, 10, 0, 11, 1)
+            };
+            var data = new OsmDataSet(buildings, new List<OsmLinearFeature>(), new List<OsmAreaFeature>(),
+                new List<OsmAreaFeature>(), new List<OsmLinearFeature>()) { StatusNote = "Existing note." };
+            Dictionary<string, string?> Tags(params (string Key, string Value)[] pairs)
+            {
+                var d = new Dictionary<string, string?>(StringComparer.Ordinal);
+                foreach (var (k, v) in pairs) d[k] = v;
+                return d;
+            }
+            var matches = new List<OsmEnrichmentMatch?>
+            {
+                new OsmEnrichmentMatch(11, 1.0, Tags(("layer", "-1"))),
+                new OsmEnrichmentMatch(12, 1.0, Tags(("level", "-2"))),
+                new OsmEnrichmentMatch(13, 1.0, Tags(("height", "12"))),
+                null,
+                new OsmEnrichmentMatch(15, 1.0, Tags(("min_height", "3"))),
+                new OsmEnrichmentMatch(16, 1.0, Tags(("level", "-2;-1")))
+            };
+            var result = OsmBuildingEnrichment.Apply(data, matches, out var filtered, out var overridden);
+            Need(filtered == 3, $"Expected 3 underground filters (including the level list), got {filtered}.");
+            Need(overridden == 2, $"Expected 2 height overrides, got {overridden}.");
+            Need(result.Buildings.Count == 3, $"Expected 3 surviving buildings, got {result.Buildings.Count}.");
+            Need(result.Buildings.Select(b => b.Id).SequenceEqual(new long[] { 3, 4, 5 }), "Wrong buildings survived.");
+            var overridden1 = result.Buildings[0];
+            Need(overridden1.Tags.TryGetValue("height", out var h) && h == "12", "Explicit height did not override.");
+            Need(overridden1.SourceType == "tile", "SourceType was lost in the override.");
+            var overridden2 = result.Buildings[2];
+            Need(overridden2.Tags.TryGetValue("min_height", out var mh) && mh == "3", "min_height did not override.");
+            Need(result.Buildings[1].Tags.TryGetValue("height", out var untouched) && untouched == "5",
+                "An unmatched building was modified.");
+            Need(result.StatusNote.Contains("Existing note.", StringComparison.Ordinal) &&
+                 result.StatusNote.Contains("filtered 3 underground building(s)", StringComparison.Ordinal) &&
+                 result.StatusNote.Contains("overrode 2 height value(s)", StringComparison.Ordinal),
+                $"Status note wrong: {result.StatusNote}");
+        });
+
+        Check("Apply ignores unparseable heights and leaves the note alone", () =>
+        {
+            var buildings = new List<OsmAreaFeature> { Footprint(1, 0, 0, 1, 1), Footprint(2, 2, 0, 3, 1) };
+            var data = new OsmDataSet(buildings, new List<OsmLinearFeature>(), new List<OsmAreaFeature>(),
+                new List<OsmAreaFeature>(), new List<OsmLinearFeature>());
+            var matches = new List<OsmEnrichmentMatch?>
+            {
+                new OsmEnrichmentMatch(11, 1.0, new Dictionary<string, string?>(StringComparer.Ordinal) { ["height"] = "tall" }),
+                new OsmEnrichmentMatch(12, 1.0, new Dictionary<string, string?>(StringComparer.Ordinal) { ["height"] = "12;15" })
+            };
+            var result = OsmBuildingEnrichment.Apply(data, matches, out var filtered, out var overridden);
+            Need(filtered == 0 && overridden == 0, "Unparseable or listed heights caused a change.");
+            Need(result.Buildings[0].Tags["height"] == "5" && result.Buildings[1].Tags["height"] == "5",
+                "An unparseable or listed height overrode the tile value.");
+            Need(result.StatusNote == data.StatusNote, "A note appeared without changes.");
+        });
+
+        Check("Apply validates its inputs", () =>
+        {
+            var buildings = new List<OsmAreaFeature> { Footprint(1, 0, 0, 1, 1) };
+            var data = new OsmDataSet(buildings, new List<OsmLinearFeature>(), new List<OsmAreaFeature>(),
+                new List<OsmAreaFeature>(), new List<OsmLinearFeature>());
+            try
+            {
+                OsmBuildingEnrichment.Apply(data, new List<OsmEnrichmentMatch?>(), out _, out _);
+                throw new Exception("Mismatched match count was accepted.");
+            }
+            catch (ArgumentException) { }
+            var empty = new OsmDataSet(new List<OsmAreaFeature>(), new List<OsmLinearFeature>(), new List<OsmAreaFeature>(),
+                new List<OsmAreaFeature>(), new List<OsmLinearFeature>());
+            var result = OsmBuildingEnrichment.Apply(empty, new List<OsmEnrichmentMatch?>(), out var filtered, out var overridden);
+            Need(filtered == 0 && overridden == 0 && result.Buildings.Count == 0, "Empty dataset changed.");
+        });
+
+        await CheckAsync("Client posts the query and serves repeat loads from disk", async () =>
+        {
+            var directory = Path.Combine(Path.GetTempPath(), "rhino-enrichment-check-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var handler = new Handler();
+                var client = new OsmEnrichmentClient(http: new HttpClient(handler), cacheDirectory: directory);
+                var box = new BoundingBox2D(8.676, 50.099, 8.685, 50.105);
+                var first = await client.LoadWaysAsync(box);
+                Need(handler.Calls == 1 && first.HttpRequests == 1, "First load did not hit the handler once.");
+                Need(first.Ways.Count == 1 && first.Ways[0].Id == 11, "Response was not parsed.");
+                Need(handler.LastBody is not null &&
+                     Uri.UnescapeDataString(handler.LastBody).Contains("way[\"building\"]", StringComparison.Ordinal),
+                    $"POST body did not carry the query: {handler.LastBody}");
+                var second = await client.LoadWaysAsync(box);
+                Need(handler.Calls == 1 && second.HttpRequests == 0, "Repeat load did not come from the disk cache.");
+                Need(second.Ways.Count == 1, "Cached response was not parsed.");
+            }
+            finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+        });
+
+        await CheckAsync("Client honors its request budget with a TimeoutException", async () =>
+        {
+            var directory = Path.Combine(Path.GetTempPath(), "rhino-enrichment-check-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var handler = new Handler { Hang = true };
+                var client = new OsmEnrichmentClient(http: new HttpClient(handler), cacheDirectory: directory,
+                    requestTimeout: TimeSpan.FromMilliseconds(100));
+                try
+                {
+                    await client.LoadWaysAsync(new BoundingBox2D(8.676, 50.099, 8.685, 50.105));
+                    throw new Exception("A hanging server did not time out.");
+                }
+                catch (TimeoutException) { }
+            }
+            finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+        });
+
+        await CheckAsync("Client fails over to the mirror after a capacity error", async () =>
+        {
+            var directory = Path.Combine(Path.GetTempPath(), "rhino-enrichment-check-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var handler = new Handler { FailHost = "overpass-api.de" };
+                var client = new OsmEnrichmentClient(http: new HttpClient(handler), cacheDirectory: directory);
+                var result = await client.LoadWaysAsync(new BoundingBox2D(8.676, 50.099, 8.685, 50.105));
+                Need(handler.Calls == 2, $"Expected 2 endpoint attempts, got {handler.Calls}.");
+                Need(result.Ways.Count == 1 && result.Ways[0].Id == 11, "Failover response was not parsed.");
+            }
+            finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+        });
+
+        await CheckAsync("Client surfaces server errors honestly", async () =>
+        {
+            var directory = Path.Combine(Path.GetTempPath(), "rhino-enrichment-check-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var handler = new Handler { Status = HttpStatusCode.InternalServerError };
+                var client = new OsmEnrichmentClient(http: new HttpClient(handler), cacheDirectory: directory);
+                try
+                {
+                    await client.LoadWaysAsync(new BoundingBox2D(8.676, 50.099, 8.685, 50.105));
+                    throw new Exception("A server error was accepted.");
+                }
+                catch (HttpRequestException) { }
+            }
+            finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+        });
+
+        Console.WriteLine($"OSM enrichment checks passed ({checks} cases).");
+    }
+}
