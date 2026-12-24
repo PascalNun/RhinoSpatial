@@ -60,8 +60,13 @@ namespace RhinoSpatial
                 {
                     // Provider ids are batch labels shared by many footprints, so the
                     // location identifies the actual footprint behind a skip message.
-                    var point = building.OuterRings[0].Points[0];
-                    var location = string.Create(CultureInfo.InvariantCulture, $"{point.X:0.#####},{point.Y:0.#####}");
+                    // Degenerate rings can have no points; the report must never throw.
+                    var location = "unknown location";
+                    if (building.OuterRings.Count > 0 && building.OuterRings[0].Points.Count > 0)
+                    {
+                        var point = building.OuterRings[0].Points[0];
+                        location = string.Create(CultureInfo.InvariantCulture, $"{point.X:0.#####},{point.Y:0.#####}");
+                    }
                     report?.Invoke($"building {building.SourceType}/{building.Id} at {location}: {ex.Message}");
                 }
             }

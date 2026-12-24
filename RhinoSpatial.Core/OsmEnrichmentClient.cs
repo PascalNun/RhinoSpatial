@@ -85,8 +85,18 @@ public sealed class OsmEnrichmentClient
         using var totalDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         totalDeadline.CancelAfter(BudgetFor(cells.Count));
         using var gate = new SemaphoreSlim(MaxParallelCells, MaxParallelCells);
-        var results = await Task.WhenAll(cells.Select(cell => LoadCellGuarded(cell, token, totalDeadline.Token, gate)))
-            .ConfigureAwait(false);
+        Result[] results;
+        try
+        {
+            results = await Task.WhenAll(cells.Select(cell => LoadCellGuarded(cell, token, totalDeadline.Token, gate)))
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (totalDeadline.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            // Cells still waiting on the gate when the budget expires must
+            // surface as a timeout, not as a user cancellation.
+            throw new TimeoutException("The OSM attribute enrichment exceeded its time limit.");
+        }
         totalDeadline.Token.ThrowIfCancellationRequested();
 
         // Ways crossing cell borders arrive once per cell; ids are stable, so

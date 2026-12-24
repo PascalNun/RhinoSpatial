@@ -484,7 +484,13 @@ public static class OsmTileMapping
 
     private static IEnumerable<Polygon> ExtractNtsPolygons(Geometry geometry)
     {
-        if (geometry is Polygon polygon) yield return polygon;
+        if (geometry is Polygon polygon)
+        {
+            // Clipping can yield empty polygons (a feature that only touches
+            // the box boundary); they carry no footprint and would reach the
+            // output builder as empty rings.
+            if (!polygon.IsEmpty) yield return polygon;
+        }
         else if (geometry is GeometryCollection collection)
             for (var i = 0; i < collection.NumGeometries; i++)
                 foreach (var p in ExtractNtsPolygons(collection.GetGeometryN(i)))
@@ -783,7 +789,15 @@ public static class OsmTileMapping
             if (EnvContains(boxEnvelope, envelope)) { result.Add(polygon); continue; }
             if (!boxEnvelope.Intersects(envelope)) continue;
             clip ??= BoxPolygon(box);
-            var nts = ToNtsPolygon(polygon);
+            Polygon nts;
+            try { nts = ToNtsPolygon(polygon); }
+            catch (ArgumentException)
+            {
+                // Degenerate rings (fewer than three points) cannot form a
+                // polygon; leave them out honestly instead of crashing.
+                notes.Add("A feature could not be clipped to the study area and was left out.");
+                continue;
+            }
             Geometry clipped;
             try { clipped = nts.Intersection(clip); }
             catch (TopologyException)

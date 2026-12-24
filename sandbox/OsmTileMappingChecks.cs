@@ -235,13 +235,21 @@ internal static class OsmTileMappingChecks
             // Anchors measured on the recorded fixtures; the coverage probe
             // above independently verifies that no footprint area was lost.
             Need(data.Buildings.Count == 164, $"Expected 164 buildings, got {data.Buildings.Count}.");
-            Need(data.WaterAreas.Count == 2, $"Expected 2 water areas, got {data.WaterAreas.Count}.");
+            // One water body lies inside the box; a second river polygon only
+            // touches the box boundary, so clipping yields an empty ring that
+            // is left out instead of becoming a feature without geometry.
+            Need(data.WaterAreas.Count == 1, $"Expected 1 water area, got {data.WaterAreas.Count}.");
             Need(data.GreenAreas.Count == 15, $"Expected 15 green areas, got {data.GreenAreas.Count}.");
             var (buildingParts, _) = ProbeCategory(load, "building");
             Need(data.Buildings.Count < buildingParts,
                 $"Mapped {data.Buildings.Count} buildings from {buildingParts} raw in-box parts; duplicates were not removed.");
             Need(data.StatusNote.Contains("Reunited", StringComparison.Ordinal),
                 "The duplicate reunite was not reported in the status note.");
+            // The output builder reads the first point of the first outer ring;
+            // no emitted feature may carry an empty ring.
+            foreach (var feature in data.Buildings.Concat(data.WaterAreas).Concat(data.GreenAreas))
+                Need(feature.OuterRings.Count > 0 && feature.OuterRings.All(r => r.Points.Count >= 3),
+                    $"Feature {feature.Id} carries an empty outer ring.");
         });
 
         Check("Every area feature is one footprint with its holes attached", () =>
@@ -706,6 +714,38 @@ internal static class OsmTileMappingChecks
             var expected = DegArea(shell1LL) - DegArea(hole1LL) + DegArea(shell2LL) - DegArea(hole2LL);
             Need(Math.Abs(area - expected) / expected < 0.02,
                 $"Repaired footprint area {area:0.##########} deviates from expected {expected:0.##########}.");
+        });
+
+        Check("Degenerate rings are left out with a note instead of crashing the mapping", () =>
+        {
+            // A two-point exterior crossing the study box cannot form a ring;
+            // clipping must report it and continue instead of throwing.
+            const int tileX = 8802, tileY = 5371, zoom = 14, extent = 4096;
+            Coordinate2D Local(double lon, double lat)
+            {
+                var n = 1 << zoom;
+                var localX = ((lon + 180.0) / 360.0 * n - tileX) * extent;
+                var mercator = Math.Asinh(Math.Tan(lat * Math.PI / 180.0));
+                var localY = ((1.0 - mercator / Math.PI) / 2.0 * n - tileY) * extent;
+                return new Coordinate2D(localX, localY);
+            }
+            var layer = new MvtLayer { Name = "building", Extent = extent };
+            var feature = new MvtFeature { Id = 777, HasId = true, Type = MvtGeometryType.Polygon };
+            feature.Tags["render_height"] = 10.0;
+            feature.Polygons.Add(new MvtPolygon(
+                new List<Coordinate2D> { Local(13.4010, 52.5480), Local(13.4070, 52.5480) },
+                new List<List<Coordinate2D>>()));
+            layer.Features.Add(feature);
+            var synthetic = new OsmTileLoadResult(
+                new[] { new OsmTileData(zoom, tileX, tileY, new[] { layer }) }, "test", zoom);
+            var data = OsmTileMapping.Map(synthetic, new OsmTileMapOptions
+            {
+                BoundingBox4326 = new BoundingBox2D(13.4020, 52.5470, 13.4060, 52.5500),
+                IncludeBuildings = true
+            });
+            Need(data.Buildings.Count == 0, $"Degenerate ring produced {data.Buildings.Count} buildings.");
+            Need(data.StatusNote.Contains("could not be clipped", StringComparison.Ordinal),
+                $"The degenerate ring was not reported: {data.StatusNote}");
         });
 
         Console.WriteLine($"OSM tile mapping checks passed ({checks} cases).");
