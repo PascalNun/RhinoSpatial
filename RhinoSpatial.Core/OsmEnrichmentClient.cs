@@ -11,7 +11,8 @@ namespace RhinoSpatial.Core;
 /// mirror endpoint on capacity errors (the public instances report 502/503 when
 /// busy). Any failure is honest: callers treat an exception as "enrichment
 /// unavailable" and keep the tile-only data, so the fast tile path never
-/// depends on this query.
+/// depends on this query. LoadWaysWithFallbackAsync additionally offers a
+/// bounded, explicitly reported cached fallback after a timeout.
 /// </summary>
 public sealed class OsmEnrichmentClient
 {
@@ -41,10 +42,16 @@ public sealed class OsmEnrichmentClient
     private const double MaxCellLatDegrees = 0.0075; // ~800 m
     private static readonly TimeSpan MaxTotalBudget = TimeSpan.FromSeconds(60);
 
+    // A timeout can still use earlier responses without another network wait.
+    // Bound the offline scan because the cache is shared by all studied areas.
+    private const int MaxCachedFallbackFiles = 16;
+    private const long MaxCachedFallbackBytes = 16 * 1024 * 1024;
+
     private readonly HttpClient _http;
     private readonly ServiceRequestPolicy _policy;
     private readonly TimeSpan _requestTimeout;
     private readonly TileDiskCache _disk;
+    private readonly string _cacheDirectory;
 
     public OsmEnrichmentClient(HttpClient? http = null, ServiceRequestPolicy? policy = null,
         string? cacheDirectory = null, TimeSpan? requestTimeout = null)
@@ -54,10 +61,12 @@ public sealed class OsmEnrichmentClient
         _policy.Validate();
         _requestTimeout = requestTimeout ?? OsmBuildingEnrichment.DefaultTimeout;
         if (_requestTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(requestTimeout));
-        _disk = new TileDiskCache(cacheDirectory ?? DefaultCacheDirectory(), ".json");
+        _cacheDirectory = cacheDirectory ?? DefaultCacheDirectory();
+        _disk = new TileDiskCache(_cacheDirectory, ".json");
     }
 
-    public sealed record Result(IReadOnlyList<OsmEnrichmentWay> Ways, int HttpRequests, long ResponseBytes);
+    public sealed record Result(IReadOnlyList<OsmEnrichmentWay> Ways, int HttpRequests, long ResponseBytes,
+        bool UsedCachedFallback = false, int CachedFiles = 0);
 
     private static string DefaultCacheDirectory() => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -107,6 +116,88 @@ public sealed class OsmEnrichmentClient
             ways.TryAdd(way.Id, way);
         return new Result(ways.Values.OrderBy(way => way.Id).ToList(),
             results.Sum(result => result.HttpRequests), results.Sum(result => result.ResponseBytes));
+    }
+
+    /// <summary>
+    /// Loads ways normally, but after a timeout makes one bounded offline pass
+    /// over recent cached responses. The fallback makes no network request;
+    /// callers must still match ways to footprints and report partial coverage.
+    /// </summary>
+    public async Task<Result> LoadWaysWithFallbackAsync(BoundingBox2D box, CancellationToken token = default)
+    {
+        try
+        {
+            return await LoadWaysAsync(box, token).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            var cached = ReadCachedWays(box, token);
+            if (cached.Ways.Count == 0) throw;
+            return new Result(cached.Ways, 0, 0, true, cached.FilesRead);
+        }
+    }
+
+    private sealed record CachedWays(IReadOnlyList<OsmEnrichmentWay> Ways, int FilesRead);
+
+    private CachedWays ReadCachedWays(BoundingBox2D box, CancellationToken token)
+    {
+        var ways = new Dictionary<long, OsmEnrichmentWay>();
+        var filesRead = 0;
+        long bytesRead = 0;
+        List<FileInfo> files;
+        try
+        {
+            // Newest responses win when the same way occurs in several cells.
+            files = Directory.EnumerateFiles(_cacheDirectory, "*.json")
+                .Select(path => new FileInfo(path))
+                .OrderByDescending(file => file.LastWriteTimeUtc)
+                .Take(MaxCachedFallbackFiles)
+                .ToList();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new CachedWays(Array.Empty<OsmEnrichmentWay>(), 0);
+        }
+
+        foreach (var file in files)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                if (file.Length <= 0 || file.Length > MaxCachedFallbackBytes ||
+                    bytesRead + file.Length > MaxCachedFallbackBytes) continue;
+                var bytes = File.ReadAllBytes(file.FullName);
+                bytesRead += bytes.Length;
+                var parsed = OsmBuildingEnrichment.ParseResponse(Encoding.UTF8.GetString(bytes));
+                filesRead++;
+                foreach (var way in parsed)
+                    if (Intersects(box, way.Geometry)) ways.TryAdd(way.Id, way);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+                InvalidDataException or System.Text.Json.JsonException)
+            {
+                // A damaged or concurrently replaced entry must not hide the
+                // original timeout or prevent older entries being used.
+            }
+        }
+        return new CachedWays(ways.Values.OrderBy(way => way.Id).ToList(), filesRead);
+    }
+
+    private static bool Intersects(BoundingBox2D box, IReadOnlyList<Coordinate2D> points)
+    {
+        if (points.Count == 0) return false;
+        var minX = points[0].X;
+        var maxX = points[0].X;
+        var minY = points[0].Y;
+        var maxY = points[0].Y;
+        foreach (var point in points)
+        {
+            minX = Math.Min(minX, point.X);
+            maxX = Math.Max(maxX, point.X);
+            minY = Math.Min(minY, point.Y);
+            maxY = Math.Max(maxY, point.Y);
+        }
+        return maxX >= box.MinX && minX <= box.MaxX && maxY >= box.MinY && minY <= box.MaxY;
     }
 
     private async Task<Result> LoadCellGuarded(BoundingBox2D cell, CancellationToken userToken,

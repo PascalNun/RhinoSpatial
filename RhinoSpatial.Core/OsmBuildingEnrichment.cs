@@ -26,7 +26,6 @@ public static class OsmBuildingEnrichment
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(20);
 
     internal const int MaxResponseBytes = 32 * 1024 * 1024;
-    private const double MinCoverage = 0.5;
 
     /// <summary>
     /// Overpass QL for the building ways of the box, with full tags and
@@ -76,13 +75,16 @@ public static class OsmBuildingEnrichment
 
     /// <summary>
     /// One match entry per footprint (null when no way covers it). A way matches
-    /// when their intersection covers more than half of the smaller of the two;
-    /// the best coverage wins, ties prefer the more specific (smaller) way, then
-    /// the lower way id, so the result is deterministic.
+    /// when their intersection covers more than the requested fraction of the
+    /// smaller of the two; the best coverage wins, ties prefer the more specific
+    /// (smaller) way, then the lower way id, so the result is deterministic.
+    /// Cached fallback uses a higher fraction to avoid weak geometric guesses.
     /// </summary>
     public static List<OsmEnrichmentMatch?> MatchFootprints(IReadOnlyList<OsmAreaFeature> footprints,
-        IReadOnlyList<OsmEnrichmentWay> ways, CancellationToken token = default)
+        IReadOnlyList<OsmEnrichmentWay> ways, CancellationToken token = default, double minCoverage = 0.5)
     {
+        if (double.IsNaN(minCoverage) || minCoverage < 0 || minCoverage > 1)
+            throw new ArgumentOutOfRangeException(nameof(minCoverage));
         var matches = new List<OsmEnrichmentMatch?>(footprints.Count);
         if (footprints.Count == 0) return matches;
         var factory = new GeometryFactory();
@@ -114,7 +116,7 @@ public static class OsmBuildingEnrichment
                     catch (Exception) { continue; }
                     if (intersection <= 0) continue;
                     var coverage = intersection / Math.Min(polygon.Area, wayArea);
-                    if (coverage <= MinCoverage) continue;
+                    if (coverage <= minCoverage) continue;
                     if (best is null || coverage > best.Coverage ||
                         (coverage == best.Coverage && (wayArea < bestArea || (wayArea == bestArea && way.Id < best.WayId))))
                     {
@@ -137,7 +139,7 @@ public static class OsmBuildingEnrichment
     /// note extended; unmatched footprints stay untouched.
     /// </summary>
     public static OsmDataSet Apply(OsmDataSet data, IReadOnlyList<OsmEnrichmentMatch?> matches,
-        out int filteredUnderground, out int overriddenHeights, out int roofRaised)
+        out int filteredUnderground, out int overriddenHeights, out int roofRaised, string? enrichmentLabel = null)
     {
         ArgumentNullException.ThrowIfNull(data);
         ArgumentNullException.ThrowIfNull(matches);
@@ -204,7 +206,8 @@ public static class OsmBuildingEnrichment
         if (filteredUnderground > 0) notes.Add($"filtered {filteredUnderground} underground building(s)");
         if (overriddenHeights > 0) notes.Add($"overrode {overriddenHeights} height value(s) from explicit OSM tags");
         if (roofRaised > 0) notes.Add($"raised {roofRaised} building(s) by their mapped roof levels");
-        var enrichmentNote = notes.Count == 0 ? "" : $"OSM attribute enrichment: {string.Join(", ", notes)}.";
+        var label = string.IsNullOrWhiteSpace(enrichmentLabel) ? "OSM attribute enrichment" : enrichmentLabel;
+        var enrichmentNote = notes.Count == 0 ? "" : $"{label}: {string.Join(", ", notes)}.";
         var statusNote = string.IsNullOrWhiteSpace(enrichmentNote) ? data.StatusNote
             : string.IsNullOrWhiteSpace(data.StatusNote) ? enrichmentNote
             : $"{data.StatusNote} {enrichmentNote}";

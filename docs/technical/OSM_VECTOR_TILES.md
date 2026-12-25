@@ -167,11 +167,16 @@ the tile-rendered values. Height lists and unparseable values are ignored.
 
 The query runs with a 20 s budget, fails over to a mirror instance on capacity
 errors (the public instances return 502/503 when busy), and is disk-cached by
-query text. Any failure keeps the tile-only data and adds a `Status` remark, so
-the fast path never depends on it. Measured cost: 0.3 s for a small selection
-(895 ways with geometry), 46-52 s for a large one (5,213 ways) — large
-selections usually exhaust the budget and fall back. Sandbox suite:
-`osm-enrichment-check` (19 cases). Failures are reported with their reason
+query text. A timeout makes one offline pass over at most 16 recently written
+response files and 16 MiB in total, newest first. Ways are limited to envelopes
+intersecting the study box and deduped by id; cached matching requires coverage
+above 0.9, while live matching keeps the 0.5 threshold. `Status` names the
+timeout, cached response count and matched/total buildings, and unmatched
+footprints stay tile-only. If no cached ways match, or the failure is not a
+timeout, the original tile-only fallback and reason remain. Measured cost: 0.3 s
+for a small selection (895 ways with geometry), 46-52 s for a large one (5,213
+ways) — large selections usually exhaust the budget and fall back. Sandbox suite:
+`osm-enrichment-check` (21 cases). Failures are reported with their reason
 (HTTP status, timeout, unreachable host), enrichment time appears separately
 in `Status`, building skip messages include the footprint location (provider
 ids are batch labels shared by many footprints), and a failed query is
@@ -183,12 +188,14 @@ by 1/cos(latitude)), queried with bounded parallelism (3 — the public instance
 rate-limit higher concurrency with HTTP 429) and a scaled total budget (20 s up
 to 4 cells, +5 s per additional cell, capped at 60 s). Each cell is disk-cached
 under its own query key, ways crossing cell borders dedupe by id, and any cell
-failure fails the whole load, so partial enrichment never filters
-inconsistently. Succeeded cells stay cached, so repeated attempts make progress
-cell by cell. Measured 2026-12-24: a tag-narrowed query (only ways carrying
-layer/level/height tags) returned 4x fewer ways but the same ~47 s latency on
-the large box, and even the small box took 37 s under server load vs 0.3 s when
-idle — the public server's condition, not the query shape, dominates latency.
+failure fails the live query. Succeeded cells stay cached, so repeated attempts
+make progress cell by cell. On a timeout, the bounded cached fallback may cover
+only part of the selection; it reports that coverage explicitly rather than
+presenting cached data as a complete live result. Measured 2026-12-24: a
+tag-narrowed query (only ways carrying layer/level/height tags) returned 4x
+fewer ways but the same ~47 s latency on the large box, and even the small box
+took 37 s under server load vs 0.3 s when idle — the public server's condition,
+not the query shape, dominates latency.
 Cell-splitting addresses the size-dependent scan cost when the server has
 capacity; it cannot fix contention. A live run of the 4-tile box (9 cells)
 failed after 42 s with HTTP 504 while the server was overloaded.
@@ -385,8 +392,8 @@ geometry decoding is estimated at 300-400 lines, no dependency needed).
    attribute application — pure functions), `OsmEnrichmentClient` (POST,
    20 s budget, mirror failover, disk cache), and the shared `TileDiskCache`
    extracted from the tile client. The component runs the enrichment after
-   mapping when buildings are enabled; any failure keeps the tile-only data
-   with a remark. Verified live on the Frankfurter probe box: the underground
+   mapping when buildings are enabled; at this stage, any failure kept the
+   tile-only data with a remark. Verified live on the Frankfurter probe box: the underground
    concourse footprint (best match way 392721567, coverage 0.99) and two further
    below-grade footprints are filtered; 846 of 847 footprints matched.
    Sandbox suite `osm-enrichment-check`, 14 cases.
@@ -483,8 +490,9 @@ Decided with Pascal on 2026-12-23 after native testing:
     adds full-tag ways, matched geometrically to the footprints. Applied:
     underground filtering (negative layer/level) and explicit height overrides.
     The query runs whenever buildings are enabled, with a 20 s budget, mirror
-    failover and a disk cache; failure degrades to tile-only data with a
-    `Status` remark. Pascal chose "always try" over a small-area restriction
+    failover and a disk cache; at this stage, failure degraded to tile-only data
+    with a `Status` remark. Decision 13 adds the bounded timeout cache fallback.
+    Pascal chose "always try" over a small-area restriction
     despite the measured 46-52 s large-area cost.
 
 11. **Roads stay on one shared plane; bridges are not elevated** (2026-12-24,
@@ -502,6 +510,13 @@ Decided with Pascal on 2026-12-23 after native testing:
     of the tile-rendered value — the provider ignores `roof:levels` (measured:
     levels=4 with roof=0/1/2/4 all render at 15 m). Explicit height tags win;
     roofs without mapped building levels and level lists are ignored.
+
+13. **Timeouts may use cached enrichment** (2026-12-24, Pascal chose). A
+    timeout makes one bounded offline pass over recent responses instead of
+    immediately discarding all attributes. Only geometrically matching ways
+    above 0.9 coverage are used; `Status` names the cached source and partial
+    coverage, and unmatched footprints remain tile-only. Other failures keep
+    the original tile-only fallback.
 
 **Future option, not in the current scope:** a single "show hidden" toggle
 covering `hide_3d` building parts, subway rail and underground features,

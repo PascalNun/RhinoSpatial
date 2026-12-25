@@ -47,6 +47,17 @@ internal static class OsmEnrichmentChecks
         ]}
         """;
 
+    private const string UndergroundResponse = """
+        {"elements":[
+          {"type":"way","id":42,"tags":{"building:part":"yes","layer":"-1"},"geometry":[
+            {"lat":50.099,"lon":8.676},{"lat":50.099,"lon":8.677},{"lat":50.100,"lon":8.677},
+            {"lat":50.100,"lon":8.676},{"lat":50.099,"lon":8.676}]},
+          {"type":"way","id":43,"tags":{"building":"yes"},"geometry":[
+            {"lat":51.0,"lon":9.0},{"lat":51.0,"lon":9.001},{"lat":51.001,"lon":9.001},
+            {"lat":51.001,"lon":9.0},{"lat":51.0,"lon":9.0}]}
+        ]}
+        """;
+
     private sealed class Handler : HttpMessageHandler
     {
         internal int Calls;
@@ -119,6 +130,14 @@ internal static class OsmEnrichmentChecks
             var ways = new[] { Way(42, 0.6, 0, 1.6, 1, ("building", "yes")) };
             var matches = OsmBuildingEnrichment.MatchFootprints(footprints, ways);
             Need(matches[0] is null, $"A 0.4-coverage way matched: {matches[0]}");
+        });
+
+        Check("Matching accepts a stricter coverage threshold for cached fallback", () =>
+        {
+            var footprints = new[] { Footprint(1, 0, 0, 1, 1) };
+            var ways = new[] { Way(42, 0.2, 0, 1.2, 1, ("building", "yes")) }; // 0.8 coverage
+            var matches = OsmBuildingEnrichment.MatchFootprints(footprints, ways, default, 0.9);
+            Need(matches[0] is null, $"A 0.8-coverage way passed the cached threshold: {matches[0]}");
         });
 
         Check("Matching prefers the best coverage", () =>
@@ -266,7 +285,7 @@ internal static class OsmEnrichmentChecks
             finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
         });
 
-        await CheckAsync("Client honors its request budget with a TimeoutException", async () =>
+        await CheckAsync("Client honors its request budget with a TimeoutException when no cache exists", async () =>
         {
             var directory = Path.Combine(Path.GetTempPath(), "rhino-enrichment-check-" + Guid.NewGuid().ToString("N"));
             try
@@ -276,10 +295,40 @@ internal static class OsmEnrichmentChecks
                     requestTimeout: TimeSpan.FromMilliseconds(100));
                 try
                 {
-                    await client.LoadWaysAsync(new BoundingBox2D(8.676, 50.099, 8.685, 50.105));
+                    await client.LoadWaysWithFallbackAsync(new BoundingBox2D(8.676, 50.099, 8.685, 50.105));
                     throw new Exception("A hanging server did not time out.");
                 }
                 catch (TimeoutException) { }
+            }
+            finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+        });
+
+        await CheckAsync("Client reuses cached ways after a timeout and filters their footprints", async () =>
+        {
+            var directory = Path.Combine(Path.GetTempPath(), "rhino-enrichment-check-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(directory);
+                File.WriteAllText(Path.Combine(directory, "seed.json"), UndergroundResponse);
+                var handler = new Handler { Hang = true };
+                var client = new OsmEnrichmentClient(http: new HttpClient(handler), cacheDirectory: directory,
+                    requestTimeout: TimeSpan.FromMilliseconds(100));
+                var result = await client.LoadWaysWithFallbackAsync(new BoundingBox2D(8.676, 50.099, 8.685, 50.105));
+                Need(result.UsedCachedFallback && result.CachedFiles == 1,
+                    $"The timeout did not use the cached response: {result}");
+                Need(result.HttpRequests == 0 && result.Ways.Count == 1 && result.Ways[0].Id == 42,
+                    "The fallback made a request or retained an out-of-box way.");
+                var data = new OsmDataSet(
+                    new List<OsmAreaFeature> { Footprint(1, 8.676, 50.099, 8.677, 50.100) },
+                    new List<OsmLinearFeature>(), new List<OsmAreaFeature>(),
+                    new List<OsmAreaFeature>(), new List<OsmLinearFeature>());
+                var matches = OsmBuildingEnrichment.MatchFootprints(data.Buildings, result.Ways, default, 0.9);
+                var applied = OsmBuildingEnrichment.Apply(data, matches, out var filtered, out _, out _,
+                    "Cached OSM attribute enrichment");
+                Need(filtered == 1 && applied.Buildings.Count == 0,
+                    $"The cached underground way did not filter its footprint: {filtered}");
+                Need(applied.StatusNote.Contains("Cached OSM attribute enrichment: filtered 1 underground building(s)", StringComparison.Ordinal),
+                    $"The cached source was not named in the note: {applied.StatusNote}");
             }
             finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
         });

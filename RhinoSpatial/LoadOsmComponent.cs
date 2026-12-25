@@ -1,6 +1,7 @@
 using System.Threading;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Data;
@@ -16,6 +17,7 @@ namespace RhinoSpatial
         private readonly OsmEnrichmentClient _enrichmentClient = new();
         private readonly OsmPlanCache _roadPlan = new();
         private readonly OsmPlanCache _waterPlan = new();
+        private const double CachedMatchCoverage = 0.9;
         private int _progressVersion;
 
         public class SolveResults
@@ -283,14 +285,28 @@ namespace RhinoSpatial
         }
 
         // Optional attribute enrichment: full-tag OSM ways matched geometrically
-        // to the tile footprints. Any failure keeps the tile-only data with a
-        // remark; user cancellation still propagates.
+        // to the tile footprints. A timeout can use bounded cached responses;
+        // other failures keep the tile-only data with a remark. User cancellation
+        // still propagates.
         private OsmDataSet Enrich(OsmDataSet dataSet, BoundingBox2D queryBoundingBox, CancellationToken token)
         {
             try
             {
-                var enrichment = _enrichmentClient.LoadWaysAsync(queryBoundingBox, token).GetAwaiter().GetResult();
-                var matches = OsmBuildingEnrichment.MatchFootprints(dataSet.Buildings, enrichment.Ways, token);
+                var enrichment = _enrichmentClient.LoadWaysWithFallbackAsync(queryBoundingBox, token).GetAwaiter().GetResult();
+                var matches = enrichment.UsedCachedFallback
+                    ? OsmBuildingEnrichment.MatchFootprints(dataSet.Buildings, enrichment.Ways, token, CachedMatchCoverage)
+                    : OsmBuildingEnrichment.MatchFootprints(dataSet.Buildings, enrichment.Ways, token);
+                if (enrichment.UsedCachedFallback)
+                {
+                    var matched = matches.Count(match => match is not null);
+                    if (matched == 0)
+                        return AppendStatusNote(dataSet,
+                            "OSM attribute enrichment timed out; no cached enrichment matched the current footprints; using tile data only.");
+                    var total = dataSet.Buildings.Count;
+                    var note = $"OSM attribute enrichment timed out; used cached enrichment from {enrichment.CachedFiles} response(s) for {matched}/{total} building(s)";
+                    if (matched < total) note += "; unmatched buildings use tile data only";
+                    dataSet = AppendStatusNote(dataSet, note + ".");
+                }
                 dataSet = dataSet with
                 {
                     Metrics = dataSet.Metrics with
@@ -299,7 +315,8 @@ namespace RhinoSpatial
                         ResponseBytes = dataSet.Metrics.ResponseBytes + enrichment.ResponseBytes
                     }
                 };
-                return OsmBuildingEnrichment.Apply(dataSet, matches, out _, out _, out _);
+                return OsmBuildingEnrichment.Apply(dataSet, matches, out _, out _, out _,
+                    enrichment.UsedCachedFallback ? "Cached OSM attribute enrichment" : null);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
@@ -313,13 +330,15 @@ namespace RhinoSpatial
                     System.IO.InvalidDataException => "returned unusable data",
                     _ => "failed"
                 };
-                var note = $"OSM attribute enrichment {reason}; using tile data only.";
-                return dataSet with
-                {
-                    StatusNote = string.IsNullOrWhiteSpace(dataSet.StatusNote) ? note : $"{dataSet.StatusNote} {note}"
-                };
+                return AppendStatusNote(dataSet, $"OSM attribute enrichment {reason}; using tile data only.");
             }
         }
+
+        private static OsmDataSet AppendStatusNote(OsmDataSet dataSet, string note) =>
+            dataSet with
+            {
+                StatusNote = string.IsNullOrWhiteSpace(dataSet.StatusNote) ? note : $"{dataSet.StatusNote} {note}"
+            };
 
         private SolveResults SolveGeometry(RequestData requestData, OsmDataSet dataSet, OsmTileLoadResult load,
             long dataMilliseconds, long enrichmentMilliseconds, System.Diagnostics.Stopwatch timer, CancellationToken token, Action<string> progress)
