@@ -1,3 +1,6 @@
+using NetTopologySuite.Geometries;
+using NetTopologySuite.Index.Strtree;
+
 namespace RhinoSpatial.Core;
 
 public enum MvtGeometryType
@@ -38,11 +41,13 @@ public sealed class MvtLayer
 /// </summary>
 public static class MvtDecoder
 {
-    // Ring classification compares every ring pair, so the ring count is
-    // bounded to keep malformed input from causing quadratic ray casts.
-    // Recorded tiles reach 718 rings in one building multipolygon.
-    private const int MaximumRingsPerFeature = 4096;
+    // Provider batches can contain thousands of disjoint footprints. The
+    // spatial index keeps ordinary classification near-linear; the comparison
+    // budget still bounds pathological nesting and malformed input.
+    private const int MaximumRingsPerFeature = 65536;
     private const int MaximumPointsPerFeature = 1000000;
+    private const int MaximumRingComparisons = 1000000;
+    private const int ExhaustiveRingClassificationLimit = 32;
 
     /// <summary>
     /// Decodes all layers, or only the layers named in layerFilter. Skipped
@@ -240,43 +245,79 @@ public static class MvtDecoder
     /// Groups rings into polygons by nesting depth: a ring contained in an even
     /// number of other rings is an exterior, otherwise an interior of its
     /// smallest containing exterior. Containment uses an envelope precheck plus
-    /// ray casting, so no winding-order assumption is needed.
+    /// ray casting, so no winding-order assumption is needed. The STRtree only
+    /// supplies envelope candidates; the original predicate remains decisive.
     /// </summary>
     private static List<MvtPolygon> ClassifyRings(List<List<Coordinate2D>> rings)
     {
         var count = rings.Count;
         var envelopes = rings.Select(EnvelopeOf).ToArray();
-        var contains = new bool[count, count]; // contains[i, j]: ring i contains ring j
-        for (var i = 0; i < count; i++)
-            for (var j = 0; j < count; j++)
-            {
-                if (i == j) continue;
-                contains[i, j] = Contains(envelopes[i], envelopes[j]) && PointInRing(rings[j][0], rings[i]);
-            }
-        var depth = new int[count];
-        for (var j = 0; j < count; j++)
+        var containers = new List<int>[count];
+        var useIndex = count > ExhaustiveRingClassificationLimit;
+        var tree = useIndex ? new STRtree<int>() : null;
+        var indexEnvelopes = useIndex ? new Envelope[count] : null;
+        if (tree is not null && indexEnvelopes is not null)
+        {
             for (var i = 0; i < count; i++)
-                if (contains[i, j]) depth[j]++;
+            {
+                var envelope = envelopes[i];
+                var indexEnvelope = new Envelope(envelope.MinX, envelope.MaxX, envelope.MinY, envelope.MaxY);
+                indexEnvelopes[i] = indexEnvelope;
+                tree.Insert(indexEnvelope, i);
+            }
+            tree.Build();
+        }
+
+        long comparisons = 0;
+        for (var j = 0; j < count; j++)
+        {
+            var found = new List<int>();
+            if (tree is not null && indexEnvelopes is not null)
+            {
+                foreach (var i in tree.Query(indexEnvelopes[j]))
+                {
+                    if (i == j) continue;
+                    if (++comparisons > MaximumRingComparisons)
+                        throw new InvalidDataException("An MVT feature exceeds the ring classification budget.");
+                    if (Contains(envelopes[i], envelopes[j]) && PointInRing(rings[j][0], rings[i])) found.Add(i);
+                }
+            }
+            else
+            {
+                // Tiny inputs retain the exhaustive path, including degenerate
+                // envelopes whose intersection semantics are easy to get wrong.
+                for (var i = 0; i < count; i++)
+                {
+                    if (i == j) continue;
+                    if (++comparisons > MaximumRingComparisons)
+                        throw new InvalidDataException("An MVT feature exceeds the ring classification budget.");
+                    if (Contains(envelopes[i], envelopes[j]) && PointInRing(rings[j][0], rings[i])) found.Add(i);
+                }
+            }
+            found.Sort();
+            containers[j] = found;
+        }
+
+        var depth = containers.Select(found => found.Count).ToArray();
+        var interiors = Enumerable.Range(0, count).Select(_ => new List<List<Coordinate2D>>()).ToArray();
+        for (var j = 0; j < count; j++)
+        {
+            var parentDepth = depth[j] - 1;
+            if (parentDepth < 0 || parentDepth % 2 != 0) continue;
+            // The immediate container is the smallest ring containing j;
+            // sorted candidates make equal-area ties choose the lower index.
+            var owner = -1;
+            foreach (var k in containers[j])
+            {
+                if (depth[k] != parentDepth) continue;
+                if (owner < 0 || Area(envelopes[k]) < Area(envelopes[owner])) owner = k;
+            }
+            if (owner >= 0) interiors[owner].Add(rings[j]);
+        }
+
         var polygons = new List<MvtPolygon>();
         for (var i = 0; i < count; i++)
-        {
-            if (depth[i] % 2 != 0) continue;
-            var interiors = new List<List<Coordinate2D>>();
-            for (var j = 0; j < count; j++)
-            {
-                if (depth[j] != depth[i] + 1 || !contains[i, j]) continue;
-                // The immediate container is the smallest ring containing j;
-                // same-depth rings are disjoint in well-formed input.
-                var owner = -1;
-                for (var k = 0; k < count; k++)
-                {
-                    if (depth[k] != depth[i] || !contains[k, j]) continue;
-                    if (owner < 0 || Area(envelopes[k]) < Area(envelopes[owner])) owner = k;
-                }
-                if (owner == i) interiors.Add(rings[j]);
-            }
-            polygons.Add(new MvtPolygon(rings[i], interiors));
-        }
+            if (depth[i] % 2 == 0) polygons.Add(new MvtPolygon(rings[i], interiors[i]));
         return polygons;
     }
 

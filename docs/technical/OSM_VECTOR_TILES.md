@@ -213,10 +213,19 @@ keys = 3, values = 4, extent = 5, version = 15; Feature id = 1, tags = 2,
 type = 3, geometry = 4; Value string = 1, float = 2, double = 3, int = 4,
 uint = 5, sint = 6, bool = 7). The spike proved a small purpose-built decoder
 is sufficient: ~150 lines for inspection, an estimated 300-400 lines with
-full geometry command decoding. **Resolved: purpose-built, no dependency**,
-fixture-tested in the sandbox pattern. Repository policy prefers this over
-adding `Mapbox.VectorTile`, which would also require a
+full geometry command decoding. **Resolved: purpose-built, no additional
+decoder dependency**, fixture-tested in the sandbox pattern. Repository policy
+prefers this over adding `Mapbox.VectorTile`, which would also require a
 `THIRD-PARTY-NOTICES.md` update.
+
+Polygon features may contain up to 65,536 rings and 1,000,000 points. Features
+above 32 rings use the project's existing NetTopologySuite STRtree to supply
+envelope candidates; the decoder still applies the same envelope-containment
+and ray-casting predicate to each candidate, preserving nesting depth and
+smallest-container ownership without an all-pairs scan. Smaller features use
+the exhaustive predicate directly. At most 1,000,000 candidate comparisons are
+allowed per feature, so pathological nesting fails explicitly instead of
+growing without bound. A failed tile is not cached as complete.
 
 ## Spike results
 

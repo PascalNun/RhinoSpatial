@@ -170,7 +170,117 @@ internal static class OsmTileChecks
             Need(threw, "A malformed tile should throw InvalidDataException.");
         });
 
+        Check("A provider batch above the old ring limit retains every footprint", () =>
+        {
+            var rings = Enumerable.Range(0, 4097).Select(i =>
+            {
+                var x = (i % 64) * 32;
+                var y = (i / 64) * 32;
+                return new List<Coordinate2D> { new(x, y), new(x + 8, y), new(x + 8, y + 8), new(x, y + 8) };
+            }).ToArray();
+            var feature = MvtDecoder.Decode(PolygonTile(rings)).Single().Features.Single();
+            Need(feature.Polygons.Count == rings.Length, $"Expected {rings.Length} footprints, got {feature.Polygons.Count}.");
+            for (var i = 0; i < rings.Length; i++)
+            {
+                Need(feature.Polygons[i].Interiors.Count == 0, "Disjoint footprints gained an interior.");
+                Need(feature.Polygons[i].Exterior.SequenceEqual(rings[i].Append(rings[i][0])), $"Footprint {i} changed during decoding.");
+            }
+        });
+
+        Check("Indexed ring classification preserves nested exteriors and interiors", () =>
+        {
+            var rings = Enumerable.Range(0, 65).Select(i =>
+            {
+                var half = 1000 - i * 10;
+                return new List<Coordinate2D>
+                {
+                    new(2048 - half, 2048 - half), new(2048 + half, 2048 - half),
+                    new(2048 + half, 2048 + half), new(2048 - half, 2048 + half)
+                };
+            }).ToArray();
+            var feature = MvtDecoder.Decode(PolygonTile(rings)).Single().Features.Single();
+            Need(feature.Polygons.Count == 33, $"Expected 33 nested exteriors, got {feature.Polygons.Count}.");
+            for (var i = 0; i < feature.Polygons.Count; i++)
+            {
+                var polygon = feature.Polygons[i];
+                Need(polygon.Exterior.SequenceEqual(rings[i * 2].Append(rings[i * 2][0])), $"Nested exterior {i} changed.");
+                var expectedInteriors = i * 2 + 1 < rings.Length ? 1 : 0;
+                Need(polygon.Interiors.Count == expectedInteriors, $"Nested exterior {i} has the wrong interior count.");
+                if (expectedInteriors == 1)
+                    Need(polygon.Interiors[0].SequenceEqual(rings[i * 2 + 1].Append(rings[i * 2 + 1][0])), $"Nested interior {i} changed.");
+            }
+        });
+
+        Check("Pathological ring nesting hits the comparison budget honestly", () =>
+        {
+            var rings = Enumerable.Range(0, 1001).Select(i =>
+            {
+                var half = 5000 - i * 2;
+                return new List<Coordinate2D>
+                {
+                    new(10000 - half, 10000 - half), new(10000 + half, 10000 - half),
+                    new(10000 + half, 10000 + half), new(10000 - half, 10000 + half)
+                };
+            }).ToArray();
+            var threw = false;
+            try { MvtDecoder.Decode(PolygonTile(rings)); }
+            catch (InvalidDataException ex) { threw = ex.Message.Contains("ring classification budget", StringComparison.Ordinal); }
+            Need(threw, "Pathological nesting should hit the explicit ring comparison budget.");
+        });
+
         Console.WriteLine($"OSM tile checks passed ({checks} cases).");
+    }
+
+    private static byte[] PolygonTile(IReadOnlyList<List<Coordinate2D>> rings)
+    {
+        var geometry = new MemoryStream();
+        long x = 0, y = 0;
+        foreach (var ring in rings)
+        {
+            WriteVarint(geometry, 9); // MoveTo, one point.
+            WritePoint(geometry, ring[0], ref x, ref y);
+            WriteVarint(geometry, 26); // LineTo, three points.
+            for (var i = 1; i < ring.Count; i++) WritePoint(geometry, ring[i], ref x, ref y);
+            WriteVarint(geometry, 15); // ClosePath, one command.
+        }
+        var feature = new MemoryStream();
+        WriteVarint(feature, 8); WriteVarint(feature, 1); // id = 1.
+        WriteVarint(feature, 24); WriteVarint(feature, 3); // polygon type.
+        WriteBytes(feature, 4, geometry.ToArray());
+        var layer = new MemoryStream();
+        WriteBytes(layer, 1, System.Text.Encoding.UTF8.GetBytes("building"));
+        WriteBytes(layer, 2, feature.ToArray());
+        WriteVarint(layer, 40); WriteVarint(layer, 4096); // extent.
+        var tile = new MemoryStream();
+        WriteBytes(tile, 3, layer.ToArray());
+        return tile.ToArray();
+    }
+
+    private static void WritePoint(Stream stream, Coordinate2D point, ref long x, ref long y)
+    {
+        var dx = (long)point.X - x;
+        var dy = (long)point.Y - y;
+        WriteVarint(stream, (ulong)((dx << 1) ^ (dx >> 63)));
+        WriteVarint(stream, (ulong)((dy << 1) ^ (dy >> 63)));
+        x = (long)point.X;
+        y = (long)point.Y;
+    }
+
+    private static void WriteBytes(Stream stream, int field, byte[] value)
+    {
+        WriteVarint(stream, (ulong)((field << 3) | 2));
+        WriteVarint(stream, (ulong)value.Length);
+        stream.Write(value, 0, value.Length);
+    }
+
+    private static void WriteVarint(Stream stream, ulong value)
+    {
+        while (value >= 0x80)
+        {
+            stream.WriteByte((byte)((value & 0x7f) | 0x80));
+            value >>= 7;
+        }
+        stream.WriteByte((byte)value);
     }
 
     private static (double MinX, double MinY, double MaxX, double MaxY) Envelope(List<Coordinate2D> ring)

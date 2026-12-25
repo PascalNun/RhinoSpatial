@@ -63,6 +63,7 @@ These are metadata/download/parser checks, not Rhino alignment or scale measurem
 | WMS image | 64 MiB encoded; 16,777,216 decoded pixels |
 | WCS response, including multipart framing | 256 MiB; existing terrain allocation guards still apply |
 | OSM vector tile | 16 MiB per tile; 64 tiles per load at zoom 13–14 |
+| MVT polygon feature | 65,536 rings; 1,000,000 points; 1,000,000 ring-candidate comparisons |
 | OSM TileJSON document | Re-fetched at most every 12 hours; tile URLs are build-stamped and immutable |
 | Road/water grouping input | 50,000 shapes and two million coordinates; two million candidate-envelope comparisons |
 | Road union batch or connected water group | 65,536 input coordinates |
@@ -106,13 +107,16 @@ dotnet run --project RhinoSpatial.Sandbox.csproj -c Release -- osm-tile-client-c
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release -- osm-tile-mapping-check
 ```
 
-The decoder cases cover MVT parsing, command integers, zigzag values and
-malformed payloads. The client cases cover TileJSON discovery, template
-expansion, zoom selection, the tile budget, byte limits, disk and memory cache
-reuse, and cancellation. The mapping cases compare mapped categories against
-the recorded Berlin fixtures in `sandbox/fixtures/osm-tiles`: building heights
-and hidden-part exclusion, road classes, water and green exclusions, rail
-classes, cross-tile fragment union and line merging, and the coordinate budget.
+The decoder cases cover MVT parsing, command integers, zigzag values,
+malformed payloads, generated batches of 4,097 disjoint rings, nested
+exterior/interior assignment through the spatial index, and the comparison
+guard for pathological nesting. The client cases cover TileJSON discovery,
+template expansion, zoom selection, the tile budget, byte limits, disk and
+memory cache reuse, and cancellation. The mapping cases compare mapped
+categories against the recorded Berlin fixtures in
+`sandbox/fixtures/osm-tiles`: building heights and hidden-part exclusion,
+road classes, water and green exclusions, rail classes, cross-tile fragment
+union and line merging, and the coordinate budget.
 These are offline fixture checks, not a public-service or Rhino performance
 benchmark. See [OSM context from vector tiles](../docs/technical/OSM_VECTOR_TILES.md)
 for the source design and recorded spike measurements.
