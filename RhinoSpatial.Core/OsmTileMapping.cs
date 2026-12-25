@@ -216,7 +216,7 @@ public static class OsmTileMapping
         }
 
         if (repairedFeatures > 0)
-            notes.Add($"Repaired {repairedFeatures} feature(s) whose inner boundaries lay outside or touched their outer boundary.");
+            notes.Add($"Repaired {repairedFeatures} feature(s) whose inner boundaries were outside, touching, or degenerate.");
 
         foreach (var (category, group) in lineList)
         {
@@ -350,8 +350,9 @@ public static class OsmTileMapping
     /// smallest covering shell, rings outside every shell become standalone
     /// parts, and rings touching their shell are shrunk by about a
     /// millimetre: NTS accepts the shared vertices, but the output builder's
-    /// planar Brep formation rejects them. Degenerate slivers collapse and
-    /// are dropped; real courtyards keep their area.
+    /// planar Brep formation rejects them. Valid holes that collapse at the
+    /// same tolerance are omitted as degenerate slivers; real courtyards keep
+    /// their area and the outer footprint survives.
     /// </summary>
     private static List<MvtPolygon> RepairInnerRings(List<MvtPolygon> polygons, List<string> notes, out bool wasRepaired)
     {
@@ -361,11 +362,27 @@ public static class OsmTileMapping
             p.Exterior.Select(c => new Coordinate(c.X, c.Y)).ToArray())).ToList();
         var shellEnvelopes = shells.Select(s => s.EnvelopeInternal).ToList();
         var orphans = new List<Polygon>();
+        var degenerateRings = new HashSet<List<Coordinate2D>>();
         var touching = false;
+        bool CollapsesAtRepairTolerance(Polygon hole)
+        {
+            if (hole.IsEmpty) return true;
+            // The output transform removes very short segments. Only valid
+            // holes that disappear at this scale are safe to omit; invalid
+            // holes continue through the established repair/error path.
+            if (!hole.IsValid) return false;
+            try { return hole.Buffer(-TouchEpsilon).IsEmpty; }
+            catch (TopologyException) { return false; }
+        }
         for (var p = 0; p < polygons.Count; p++)
         foreach (var ring in polygons[p].Interiors)
         {
             var hole = Factory.CreatePolygon(ring.Select(c => new Coordinate(c.X, c.Y)).ToArray());
+            if (CollapsesAtRepairTolerance(hole))
+            {
+                degenerateRings.Add(ring);
+                continue;
+            }
             var envelope = hole.EnvelopeInternal;
             // Well-classified rings are covered by their own shell; only
             // misclassified ones need the full search.
@@ -385,12 +402,13 @@ public static class OsmTileMapping
             if (coveredBy < 0) orphans.Add(hole);
             else if (shells[coveredBy].ExteriorRing.Intersects(hole.ExteriorRing)) touching = true;
         }
-        if (orphans.Count == 0 && !touching) return polygons;
+        if (orphans.Count == 0 && !touching && degenerateRings.Count == 0) return polygons;
         // Rebuild with full owner assignment (smallest covering shell).
         var owned = shells.Select(_ => new List<NetTopologySuite.Geometries.LinearRing>()).ToList();
         foreach (var polygon in polygons)
         foreach (var ring in polygon.Interiors)
         {
+            if (degenerateRings.Contains(ring)) continue;
             var hole = Factory.CreatePolygon(ring.Select(c => new Coordinate(c.X, c.Y)).ToArray());
             var envelope = hole.EnvelopeInternal;
             var owner = -1;

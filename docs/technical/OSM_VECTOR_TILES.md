@@ -146,6 +146,14 @@ whole feature when one ring fails, and batch-sized features hid hundreds of
 buildings at once. Line parts keep their per-id grouping and LineMerger
 merging, with the same geometric reunite across tiles.
 
+Inner-ring repair also omits a valid hole when its negative buffer at the
+existing `1e-8`-degree tolerance is empty. These degenerate slivers can
+collapse during Rhino's short-segment cleanup and previously caused the whole
+building to be skipped. Omitting only the hole preserves the outer footprint;
+rings outside or touching their shells keep the established repair behavior,
+and ordinary courtyards remain intact. The repair status note includes these
+degenerate boundaries.
+
 ### Attribute enrichment (hybrid, decided 2026-12-23)
 
 Tiles stay the fast geometry base; an optional query adds the attributes the

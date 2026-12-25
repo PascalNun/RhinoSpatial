@@ -116,7 +116,9 @@ memory cache reuse, and cancellation. The mapping cases compare mapped
 categories against the recorded Berlin fixtures in
 `sandbox/fixtures/osm-tiles`: building heights and hidden-part exclusion,
 road classes, water and green exclusions, rail classes, cross-tile fragment
-union and line merging, and the coordinate budget.
+union and line merging, and the coordinate budget. Inner-ring cases cover
+outside, touching, and tolerance-collapsing holes, including preservation of
+an ordinary courtyard.
 These are offline fixture checks, not a public-service or Rhino performance
 benchmark. See [OSM context from vector tiles](../docs/technical/OSM_VECTOR_TILES.md)
 for the source design and recorded spike measurements.

@@ -716,6 +716,62 @@ internal static class OsmTileMappingChecks
                 $"Repaired footprint area {area:0.##########} deviates from expected {expected:0.##########}.");
         });
 
+        Check("Inner rings collapsing at the repair tolerance are omitted without losing the shell", () =>
+        {
+            const int tileX = 8802, tileY = 5371, zoom = 14, extent = 4096;
+            Coordinate2D Local(double lon, double lat)
+            {
+                var n = 1 << zoom;
+                var localX = ((lon + 180.0) / 360.0 * n - tileX) * extent;
+                var mercator = Math.Asinh(Math.Tan(lat * Math.PI / 180.0));
+                var localY = ((1.0 - mercator / Math.PI) / 2.0 * n - tileY) * extent;
+                return new Coordinate2D(localX, localY);
+            }
+            List<Coordinate2D> Ring(params (double, double)[] points) =>
+                points.Select(p => Local(p.Item1, p.Item2)).ToList();
+
+            var layer = new MvtLayer { Name = "building", Extent = extent };
+            var degenerate = new MvtFeature { Id = 4243, HasId = true, Type = MvtGeometryType.Polygon };
+            degenerate.Tags["render_height"] = 10.0;
+            // Captured provider sliver: valid in degree space, but its negative
+            // buffer at the repair tolerance is empty and Rhino's transform
+            // cleanup reduces it to fewer than four points.
+            degenerate.Polygons.Add(new MvtPolygon(Ring(
+                (13.4030, 52.5480), (13.4040, 52.5480), (13.4040, 52.5490),
+                (13.4030, 52.5490), (13.4030, 52.5480)),
+                new List<List<Coordinate2D>>
+                {
+                    Ring((13.4035, 52.5485), (13.40350010201914, 52.54849996110742),
+                        (13.4035, 52.548500004330396), (13.4035, 52.5485))
+                }));
+            var courtyard = new MvtFeature { Id = 4244, HasId = true, Type = MvtGeometryType.Polygon };
+            courtyard.Tags["render_height"] = 10.0;
+            courtyard.Polygons.Add(new MvtPolygon(Ring(
+                (13.4050, 52.5480), (13.4060, 52.5480), (13.4060, 52.5490),
+                (13.4050, 52.5490), (13.4050, 52.5480)),
+                new List<List<Coordinate2D>>
+                {
+                    Ring((13.4054, 52.5484), (13.4056, 52.5484), (13.4056, 52.5486),
+                        (13.4054, 52.5486), (13.4054, 52.5484))
+                }));
+            layer.Features.Add(degenerate);
+            layer.Features.Add(courtyard);
+            var synthetic = new OsmTileLoadResult(
+                new[] { new OsmTileData(zoom, tileX, tileY, new[] { layer }) }, "test", zoom);
+            var data = OsmTileMapping.Map(synthetic, new OsmTileMapOptions
+            {
+                BoundingBox4326 = new BoundingBox2D(13.4020, 52.5470, 13.4070, 52.5500),
+                IncludeBuildings = true
+            });
+            Need(data.Buildings.Count == 2, $"Expected both outer footprints to survive, got {data.Buildings.Count}.");
+            Need(data.Buildings.Single(b => b.Id == 4243).InnerRings.Count == 0,
+                "The collapsible sliver was not omitted.");
+            Need(data.Buildings.Single(b => b.Id == 4244).InnerRings.Count == 1,
+                "The ordinary courtyard was incorrectly omitted.");
+            Need(data.StatusNote.Contains("Repaired", StringComparison.Ordinal),
+                "The degenerate-ring repair was not reported in the status note.");
+        });
+
         Check("Degenerate rings are left out with a note instead of crashing the mapping", () =>
         {
             // A two-point exterior crossing the study box cannot form a ring;
