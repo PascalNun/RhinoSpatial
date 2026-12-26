@@ -319,6 +319,16 @@ public sealed class OsmGeometryProcessor
         error.Message.Contains("per-operation coordinate budget", StringComparison.Ordinal) ||
         IsOutputLimit(error);
 
+    private static void ValidateTileBounds(Envelope bounds)
+    {
+        if (!double.IsFinite(bounds.MinX) || !double.IsFinite(bounds.MinY) ||
+            !double.IsFinite(bounds.MaxX) || !double.IsFinite(bounds.MaxY) ||
+            !double.IsFinite(bounds.Width) || !double.IsFinite(bounds.Height))
+            throw new InvalidDataException("OSM road tiling produced non-finite tile bounds.");
+        if (bounds.IsNull || bounds.Width <= 0 || bounds.Height <= 0)
+            throw new InvalidDataException("OSM road tiling produced degenerate tile bounds.");
+    }
+
     private Geometry ShapeRoadTiled(Geometry region, double cleanup, double smoothing, CancellationToken token)
     {
         if (region.IsEmpty) return region;
@@ -338,12 +348,16 @@ public sealed class OsmGeometryProcessor
         var tileCount = 0;
         long clippingInputCoordinates = 0;
 
-        Polygon Box(Envelope bounds) => region.Factory.CreatePolygon(new[]
+        Polygon Box(Envelope bounds)
         {
-            new Coordinate(bounds.MinX, bounds.MinY), new Coordinate(bounds.MaxX, bounds.MinY),
-            new Coordinate(bounds.MaxX, bounds.MaxY), new Coordinate(bounds.MinX, bounds.MaxY),
-            new Coordinate(bounds.MinX, bounds.MinY)
-        });
+            ValidateTileBounds(bounds);
+            return region.Factory.CreatePolygon(new[]
+            {
+                new Coordinate(bounds.MinX, bounds.MinY), new Coordinate(bounds.MaxX, bounds.MinY),
+                new Coordinate(bounds.MaxX, bounds.MaxY), new Coordinate(bounds.MinX, bounds.MaxY),
+                new Coordinate(bounds.MinX, bounds.MinY)
+            });
+        }
 
         void AddOutput(List<Geometry> outputs, Geometry? geometry)
         {
@@ -386,7 +400,7 @@ public sealed class OsmGeometryProcessor
                 throw new ServiceLimitException("Road tiling exceeds its cumulative clipping-input budget. Select a smaller area.");
             clippingInputCoordinates += clipInput;
             Geometry clipped;
-            try { clipped = Intersection(region, clip, token); }
+            try { clipped = IntersectionKnownValid(region, clip, token); }
             catch (ServiceLimitException ex) when (IsOutputLimit(ex) && depth < MaximumTiledRoadDepth)
             {
                 return TileChildren(core, depth);
@@ -399,11 +413,11 @@ public sealed class OsmGeometryProcessor
                 var cleaned = ShapeRoadPairStrict(clipped, cleanup, CleanupParameters, token);
                 if (cleaned.NumPoints > Policy.MaximumOperationCoordinates && depth < MaximumTiledRoadDepth)
                     return TileChildren(core, depth);
-                var cleanedCore = cleaned.IsEmpty ? null : Intersection(cleaned, Box(core), token);
+                var cleanedCore = cleaned.IsEmpty ? null : IntersectionKnownValid(cleaned, Box(core), token);
                 var smoothed = ShapeRoadPairStrict(cleaned, -smoothing, SmoothingParameters, token);
                 if (smoothed.NumPoints > Policy.MaximumOperationCoordinates && depth < MaximumTiledRoadDepth)
                     return TileChildren(core, depth);
-                var smoothedCore = smoothed.IsEmpty ? null : Intersection(smoothed, Box(core), token);
+                var smoothedCore = smoothed.IsEmpty ? null : IntersectionKnownValid(smoothed, Box(core), token);
                 fallbackTiles.Add((core, clipped));
                 AddOutput(cleanedOutputs, cleanedCore);
                 return smoothedCore;
@@ -444,12 +458,21 @@ public sealed class OsmGeometryProcessor
             token.ThrowIfCancellationRequested();
             var smoothed = ShapeRoadPairStrict(source, -smoothing, SmoothingParameters, token);
             if (smoothed.IsEmpty) continue;
-            AddOutput(fallbackOutputs, Intersection(smoothed, Box(core), token));
+            AddOutput(fallbackOutputs, IntersectionKnownValid(smoothed, Box(core), token));
         }
         var fallback = AssembleRoadTiles(region, fallbackOutputs, token);
         var fallbackResult = fallback.IsEmpty ? region : fallback;
         Statistics.RoadTiledGroups++;
         return fallbackResult;
+    }
+
+    // The left input is a checked operation output. The right input is a small
+    // constructed tile box, validated here to retain finite/degenerate-ring
+    // checks. Public Intersection still validates arbitrary caller geometry.
+    private Geometry IntersectionKnownValid(Geometry left, Geometry right, CancellationToken token)
+    {
+        ValidateInput(right, token);
+        return Call("intersection", new[] { left, right }, () => left.Intersection(right), token, validated: true);
     }
 
     private Geometry ShapeRoadPairStrict(Geometry source, double distance, BufferParameters parameters, CancellationToken token)

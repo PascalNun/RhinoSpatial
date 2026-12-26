@@ -94,20 +94,78 @@ public sealed class OsmEnrichmentClient
 
         using var totalDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         totalDeadline.CancelAfter(BudgetFor(cells.Count));
+        using var stop = new CancellationTokenSource();
+        using var effectiveDeadline = CancellationTokenSource.CreateLinkedTokenSource(totalDeadline.Token, stop.Token);
         using var gate = new SemaphoreSlim(MaxParallelCells, MaxParallelCells);
-        Result[] results;
-        try
+        var failureSource = new TaskCompletionSource<(Exception Error, bool DeadlineExpired)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var tasks = cells.Select(cell => RunCell(cell)).ToArray();
+        var all = Task.WhenAll(tasks);
+        await Task.WhenAny(all, failureSource.Task).ConfigureAwait(false);
+
+        if (token.IsCancellationRequested)
         {
-            results = await Task.WhenAll(cells.Select(cell => LoadCellGuarded(cell, token, totalDeadline.Token, gate)))
-                .ConfigureAwait(false);
+            await ObserveWorkers();
+            token.ThrowIfCancellationRequested();
         }
+        // A published non-timeout failure wins over a sibling timeout, unless
+        // the total deadline had already expired when the failure was published.
+        if (failureSource.Task.IsCompleted && !failureSource.Task.Result.DeadlineExpired)
+        {
+            var failure = failureSource.Task.Result.Error;
+            stop.Cancel();
+            await ObserveWorkers();
+            token.ThrowIfCancellationRequested();
+            throw failure;
+        }
+
+        Result[]? results = null;
+        Exception? error = null;
+        try { results = await all.ConfigureAwait(false); }
+        catch (Exception ex) { error = ex; }
+
+        // Re-check after draining: all and failureSource can complete together.
+        if (token.IsCancellationRequested)
+            token.ThrowIfCancellationRequested();
+        if (failureSource.Task.IsCompleted && !failureSource.Task.Result.DeadlineExpired)
+            throw failureSource.Task.Result.Error;
+        if (totalDeadline.IsCancellationRequested && !token.IsCancellationRequested)
+            throw new TimeoutException("The OSM attribute enrichment exceeded its time limit.");
+        if (error is not null)
+            throw error;
+        if (results is null)
+            throw new InvalidOperationException("The enrichment workers returned no result.");
+        try { totalDeadline.Token.ThrowIfCancellationRequested(); }
         catch (OperationCanceledException) when (totalDeadline.IsCancellationRequested && !token.IsCancellationRequested)
         {
             // Cells still waiting on the gate when the budget expires must
             // surface as a timeout, not as a user cancellation.
             throw new TimeoutException("The OSM attribute enrichment exceeded its time limit.");
         }
-        totalDeadline.Token.ThrowIfCancellationRequested();
+
+        async Task ObserveWorkers()
+        {
+            try { await all.ConfigureAwait(false); }
+            catch (Exception)
+            {
+                // Secondary cancellations and errors are observed so no worker
+                // is left running; the prioritized failure is reported below.
+            }
+        }
+
+        async Task<Result> RunCell(BoundingBox2D cell)
+        {
+            try
+            {
+                return await LoadCellGuarded(cell, token, effectiveDeadline.Token, stop.Token, gate)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException and not TimeoutException)
+            {
+                failureSource.TrySetResult((ex, totalDeadline.IsCancellationRequested));
+                throw;
+            }
+        }
 
         // Ways crossing cell borders arrive once per cell; ids are stable, so
         // the union dedupes exactly. Order by id keeps the result deterministic.
@@ -204,17 +262,19 @@ public sealed class OsmEnrichmentClient
     }
 
     private async Task<Result> LoadCellGuarded(BoundingBox2D cell, CancellationToken userToken,
-        CancellationToken effectiveToken, SemaphoreSlim gate)
+        CancellationToken effectiveToken, CancellationToken stopToken, SemaphoreSlim gate)
     {
         await gate.WaitAsync(effectiveToken).ConfigureAwait(false);
         try
         {
-            return await LoadCellAsync(OsmBuildingEnrichment.BuildQuery(cell), userToken, effectiveToken).ConfigureAwait(false);
+            return await LoadCellAsync(OsmBuildingEnrichment.BuildQuery(cell), userToken, effectiveToken, stopToken)
+                .ConfigureAwait(false);
         }
         finally { gate.Release(); }
     }
 
-    private async Task<Result> LoadCellAsync(string query, CancellationToken userToken, CancellationToken effectiveToken)
+    private async Task<Result> LoadCellAsync(string query, CancellationToken userToken, CancellationToken effectiveToken,
+        CancellationToken stopToken = default)
     {
         var cacheKey = "enrich|" + query;
         if (_disk.TryRead(cacheKey, OsmBuildingEnrichment.MaxResponseBytes, out var cached))
@@ -234,7 +294,8 @@ public sealed class OsmEnrichmentClient
                 _disk.Store(cacheKey, bytes);
                 return new Result(ways, 1, bytes.Length);
             }
-            catch (OperationCanceledException) when (effectiveToken.IsCancellationRequested && !userToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (effectiveToken.IsCancellationRequested &&
+                !userToken.IsCancellationRequested && !stopToken.IsCancellationRequested)
             {
                 var timeout = new TimeoutException("The OSM attribute enrichment exceeded its time limit.");
                 _failures[cacheKey] = (DateTimeOffset.UtcNow, timeout);

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Reflection;
 using RhinoSpatial.Core;
 
 namespace RhinoSpatial.Sandbox;
@@ -67,11 +68,15 @@ internal static class OsmEnrichmentChecks
         internal bool Hang;
         internal string? FailHost;
         internal int FailAfterCalls = -1;
+        internal Func<int, string, CancellationToken, Task<HttpResponseMessage>>? CustomResponse;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
-            Calls++;
-            LastBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(token);
+            var call = Interlocked.Increment(ref Calls);
+            var body = request.Content is null ? null : await request.Content.ReadAsStringAsync(token);
+            LastBody = body;
+            if (CustomResponse is not null)
+                return await CustomResponse(call, body ?? "", token);
             if (FailHost is not null && request.RequestUri!.Host.Contains(FailHost, StringComparison.Ordinal))
                 return new HttpResponseMessage(HttpStatusCode.BadGateway) { Content = new StringContent("busy") };
             if (FailAfterCalls >= 0 && Calls > FailAfterCalls)
@@ -345,6 +350,25 @@ internal static class OsmEnrichmentChecks
             finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
         });
 
+        await CheckAsync("Client preserves cached fallback across multi-cell timeouts", async () =>
+        {
+            var directory = Path.Combine(Path.GetTempPath(), "rhino-enrichment-check-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(directory);
+                File.WriteAllText(Path.Combine(directory, "seed.json"), UndergroundResponse);
+                var handler = new Handler { Hang = true };
+                var client = new OsmEnrichmentClient(http: new HttpClient(handler), cacheDirectory: directory,
+                    requestTimeout: TimeSpan.FromMilliseconds(100));
+                var box = new BoundingBox2D(8.676, 50.099, 8.685, 50.107);
+                Need(OsmEnrichmentClient.CellGrid(box).Count > 1, "The timeout fixture must span multiple cells.");
+                var result = await client.LoadWaysWithFallbackAsync(box);
+                Need(result.UsedCachedFallback && result.CachedFiles == 1 && result.Ways.Count == 1 &&
+                    result.Ways[0].Id == 42, $"Multi-cell timeout fallback changed: {result}");
+            }
+            finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+        });
+
         await CheckAsync("Client fails over to the mirror after a capacity error", async () =>
         {
             var directory = Path.Combine(Path.GetTempPath(), "rhino-enrichment-check-" + Guid.NewGuid().ToString("N"));
@@ -491,6 +515,106 @@ internal static class OsmEnrichmentChecks
                     throw new Exception("A failing cell must fail the whole load.");
                 }
                 catch (HttpRequestException) { }
+            }
+            finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+        });
+
+        await CheckAsync("Client stops sibling cells after a non-timeout cell failure", async () =>
+        {
+            var directory = Path.Combine(Path.GetTempPath(), "rhino-enrichment-check-" + Guid.NewGuid().ToString("N"));
+            var siblingStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var failureSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseSibling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var failingCalls = 0;
+            var siblingBlocked = 0;
+            try
+            {
+                var box = new BoundingBox2D(8.65, 50.08, 8.72, 50.12);
+                var cells = OsmEnrichmentClient.CellGrid(box);
+                var failingQuery = OsmBuildingEnrichment.BuildQuery(cells[0]);
+                var handler = new Handler();
+                handler.CustomResponse = async (call, body, token) =>
+                {
+                    var query = System.Net.WebUtility.UrlDecode(body);
+                    if (query.Contains(failingQuery, StringComparison.Ordinal))
+                    {
+                        var failingCall = Interlocked.Increment(ref failingCalls);
+                        if (failingCall == 1) await siblingStarted.Task;
+                        if (failingCall == 2) failureSent.TrySetResult();
+                        return new HttpResponseMessage(HttpStatusCode.GatewayTimeout)
+                        {
+                            Content = new StringContent("busy", Encoding.UTF8, "text/plain")
+                        };
+                    }
+                    if (Interlocked.Exchange(ref siblingBlocked, 1) == 0)
+                    {
+                        siblingStarted.TrySetResult();
+                        await releaseSibling.Task.WaitAsync(token);
+                    }
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(SampleResponse, Encoding.UTF8, "application/json")
+                    };
+                };
+                var client = new OsmEnrichmentClient(http: new HttpClient(handler), cacheDirectory: directory,
+                    requestTimeout: TimeSpan.FromSeconds(5));
+                var load = client.LoadWaysAsync(box);
+                Exception? error = null;
+                try
+                {
+                    await siblingStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                    await failureSent.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                    var completed = await Task.WhenAny(load, Task.Delay(1000));
+                    Need(completed == load, "A 504 cell waited for an unrelated blocked sibling.");
+                    try { await load; }
+                    catch (Exception ex) { error = ex; }
+                }
+                finally
+                {
+                    releaseSibling.TrySetResult();
+                    try { await load; } catch (Exception) { }
+                }
+                Need(error is HttpRequestException http && http.StatusCode == HttpStatusCode.GatewayTimeout,
+                    $"The original 504 was not preserved: {error}");
+                Need(failingCalls == 2, $"The mirror was not tried exactly once: {failingCalls} calls.");
+            }
+            finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+        });
+
+        await CheckAsync("Client prioritizes a published cell error over a sibling timeout", async () =>
+        {
+            var directory = Path.Combine(Path.GetTempPath(), "rhino-enrichment-check-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(directory);
+                File.WriteAllText(Path.Combine(directory, "seed.json"), UndergroundResponse);
+                var box = new BoundingBox2D(8.676, 50.099, 8.685, 50.107);
+                var cells = OsmEnrichmentClient.CellGrid(box);
+                Need(cells.Count == 2, $"The mixed-completion fixture requires two cells, got {cells.Count}.");
+                var client = new OsmEnrichmentClient(http: new HttpClient(new Handler()), cacheDirectory: directory);
+                var failures = typeof(OsmEnrichmentClient).GetField("_failures", BindingFlags.NonPublic | BindingFlags.Instance)!
+                    .GetValue(client)!;
+                var tryAdd = failures.GetType().GetMethod("TryAdd")!;
+                void CacheFailure(BoundingBox2D cell, Exception error)
+                {
+                    var key = "enrich|" + OsmBuildingEnrichment.BuildQuery(cell);
+                    Need((bool)tryAdd.Invoke(failures, new object[] { key, (DateTimeOffset.UtcNow, error) })!,
+                        "The controlled failure could not be cached.");
+                }
+                // Both cached failures complete without network waits. The
+                // timeout is first so a WhenAll-only coordinator selects it.
+                CacheFailure(cells[0], new TimeoutException("slow cell"));
+                CacheFailure(cells[1], new HttpRequestException("busy cell", null, HttpStatusCode.GatewayTimeout));
+                try
+                {
+                    await client.LoadWaysWithFallbackAsync(box);
+                    throw new Exception("A sibling timeout hid the published 504 and used cached fallback.");
+                }
+                catch (HttpRequestException ex)
+                {
+                    Need(ex.StatusCode == HttpStatusCode.GatewayTimeout,
+                        $"The original 504 was not preserved: {ex.StatusCode}");
+                }
             }
             finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
         });

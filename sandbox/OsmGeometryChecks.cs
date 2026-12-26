@@ -333,6 +333,28 @@ internal static class OsmGeometryChecks
             Limit(() => shapes.BuildRoadPlan(new Geometry[] { Box(0, 0), Box(3, 0), Box(6, 0), Box(9, 0) }, 1, 2));
             Need(shapes.Statistics.RoadTiledGroups == 0, "A reduced shape budget enabled tiling");
         });
+        Check("Road tiling rejects invalid tile bounds", () =>
+        {
+            var method = typeof(OsmGeometryProcessor).GetMethod("ValidateTileBounds", BindingFlags.NonPublic | BindingFlags.Static)!;
+            void Reject(Envelope bounds, string diagnostic)
+            {
+                try
+                {
+                    method.Invoke(null, new object[] { bounds });
+                    throw new Exception($"Invalid tile bounds were accepted: {bounds}");
+                }
+                catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException)
+                {
+                    Need(ex.InnerException!.Message == $"OSM road tiling produced {diagnostic} tile bounds.",
+                        $"Wrong tile-bounds diagnostic: {ex.InnerException.Message}");
+                }
+            }
+            Reject(new Envelope(0, 1, 0, double.PositiveInfinity), "non-finite");
+            Reject(new Envelope(-double.MaxValue, double.MaxValue, 0, 1), "non-finite");
+            var minimum = 1e16;
+            var width = 6.0;
+            Reject(new Envelope(minimum + width * 2 / 4, minimum + width * 3 / 4, 0, 1), "degenerate");
+        });
         Check("Road tile assembly enforces custom caps and single-root safeguards", () =>
         {
             var region = Box(0, 0, 30, 30);
@@ -467,8 +489,10 @@ internal static class OsmGeometryChecks
             var invalid=Factory.CreatePolygon(new[]{new Coordinate(0,0),new Coordinate(2,2),new Coordinate(0,2),new Coordinate(2,0),new Coordinate(0,0)});
             var processor=new OsmGeometryProcessor();
             try{processor.Buffer(invalid,1,new());throw new Exception("Invalid input repaired");}catch(InvalidDataException){}
+            try{processor.Intersection(invalid,Box(0,0));throw new Exception("Invalid intersection input repaired");}catch(InvalidDataException){}
             var nonFinite=Factory.CreatePoint(new Coordinate(double.PositiveInfinity,0));
             try{processor.Union(new Geometry[]{nonFinite});throw new Exception("Non-finite input accepted");}catch(InvalidDataException){}
+            try{processor.Intersection(nonFinite,Box(0,0));throw new Exception("Non-finite intersection input accepted");}catch(InvalidDataException){}
         });
         Check("Thousands of disconnected shapes keep each call small",()=>
         {

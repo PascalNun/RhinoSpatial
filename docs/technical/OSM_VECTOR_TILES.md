@@ -242,11 +242,25 @@ instead of silently presenting cached geometry as continuous. The managed suite
 checks recovery-count restoration and validation; the actual two-solve Grasshopper
 `Status` check remains a native Rhino acceptance item.
 
-`osm-geometry-check` now has 35 cases. They cover continuous equivalence for
+Private tile intersections use `IntersectionKnownValid` only for checked
+operation outputs and validated boxes constructed by the tiler. This avoids
+repeating full input validity and finite-coordinate scans on the large left-hand
+geometry while preserving the overlay order, every coordinate budget,
+cancellation checks and output validation. Public `Intersection` calls still
+validate arbitrary caller input; non-finite, overflowing, and degenerate tile
+bounds fail explicitly, and each small right-hand tile box is validated before
+the overlay. In a paired cached-road probe, the normalized geometry hash, area
+(`1650528.7465116128`), 324,457 points and 14
+parts were identical before and after this change. One paired shaping run moved
+from about 4.8 s to 4.5 s; repeated timings varied, so this is local evidence,
+not a guaranteed speedup or a removal of the underlying road overlays.
+
+`osm-geometry-check` now has 36 cases. They cover continuous equivalence for
 single and multipart tiled fixtures, multipart interaction preservation, the
 whole-geometry empty-buffer counterexample, cancellation, reduced budgets,
-custom assembly caps, single-root assembly, recovery-count restoration and the
-accepted numerical tolerance.
+custom assembly caps, single-root assembly, recovery-count restoration,
+invalid tile bounds, public intersection validation and the accepted numerical
+tolerance.
 A recorded four-polygon numerical-union fixture in `sandbox/fixtures/osm-union-*.wkt`
 proves the binary failure, direct unary equivalence, component/hole counts and
 negative error paths. `sandbox/fixtures/osm-road-tolerance-*.wkt` records the
@@ -352,22 +366,37 @@ footprints stay tile-only. If no cached ways match, or the failure is not a
 timeout, the original tile-only fallback and reason remain. Measured cost: 0.3 s
 for a small selection (895 ways with geometry), 46-52 s for a large one (5,213
 ways) — large selections usually exhaust the budget and fall back. Sandbox suite:
-`osm-enrichment-check` (22 cases). Failures are reported with their reason
+`osm-enrichment-check` (25 cases). Failures are reported with their reason
 (HTTP status, timeout, unreachable host), enrichment time appears separately
 in `Status`, building skip messages include the footprint location (provider
-ids are batch labels shared by many footprints), and a failed query is
-remembered for two minutes so repeat solves fail fast instead of re-waiting
-against an already-contended public server.
+ids are batch labels shared by many footprints), and a failed cell query is
+remembered for two minutes. That cache avoids re-requesting the same failed
+cell; it does not imply that every multi-cell solve is instantaneous. HTTP
+counters describe returned successful results, not every attempted request, so
+cached tiles or a failed enrichment path can report zero requests despite network
+activity.
 
 Large areas are split into cells of at most ~800 m latitude (longitude widened
 by 1/cos(latitude)), queried with bounded parallelism (3 — the public instances
 rate-limit higher concurrency with HTTP 429) and a scaled total budget (20 s up
 to 4 cells, +5 s per additional cell, capped at 60 s). Each cell is disk-cached
 under its own query key, ways crossing cell borders dedupe by id, and any cell
-failure fails the live query. Succeeded cells stay cached, so repeated attempts
-make progress cell by cell. On a timeout, the bounded cached fallback may cover
-only part of the selection; it reports that coverage explicitly rather than
-presenting cached data as a complete live result. Measured 2026-12-24: a
+failure fails the live query. A non-timeout cell failure published before the
+total deadline signals a separate internal stop source, cancels queued and active
+siblings, observes all workers, and rethrows the original error instead of waiting
+for unrelated cells. If workers complete together, that published error has
+explicit priority over a sibling timeout. If the total deadline had already
+expired when the error was published, the timeout retains priority. User
+cancellation is checked on both the early and drained paths. Internal stop
+cancellation is not recorded as a cell timeout or a failed query. Timeout-only
+coordination is deliberately unchanged: workers drain under the existing budget
+and the bounded cached fallback retains its previous coverage behavior.
+Succeeded cells stay cached, so repeated attempts make progress cell by cell. On
+a timeout, the bounded cached fallback may cover only part of the selection; it
+reports that coverage explicitly rather than presenting cached data as a
+complete live result. Controlled regressions cover a blocked sibling during an
+HTTP 504, a published 504 completing together with a sibling timeout, and cached
+fallback across a multi-cell timeout. Measured 2026-12-24: a
 tag-narrowed query (only ways carrying layer/level/height tags) returned 4x
 fewer ways but the same ~47 s latency on the large box, and even the small box
 took 37 s under server load vs 0.3 s when idle — the public server's condition,
