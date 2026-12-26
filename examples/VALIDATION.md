@@ -553,6 +553,8 @@ workflow across sources; the cases below retain exact inputs for regression work
 - confirm status output stays readable during partial tile failures
 - with terrain loaded in the same Spatial Context, confirm building bases sit on the terrain (ring-average elevation plus min_height) and road/water planes follow the terrain average; compare against LoD2 on the same area, and check a sloped spot for floating or sunken footprint edges
 - confirm emitted geometry stays inside the selected area (clipping) and that buildings missing from the source data are only the documented skips
+- confirm narrow standalone ring fragments remain footprints, and touching-hole repairs that split geometry or fail the re-expansion residual check retain the original feature with a status note
+- confirm source-valid boundaries that become invalid after projection form valid Breps with a repair remark, using the pre-cleanup projected area as the reference; multi-part, non-finite, or area-changing repairs must retain the skip diagnostic. Retry the recorded `tile/12299550332` area for the native Brep check
 
 ## Google 3D Tiles Viewer
 

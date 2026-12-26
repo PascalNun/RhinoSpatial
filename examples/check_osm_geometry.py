@@ -44,14 +44,17 @@ def area(outer, inner, tags=None):
 
 def build(kind, feature):
     warnings = []
+    remarks = []
     method = helper.GetMethod('BuildBuildingTree' if kind=='building' else 'BuildGreenTree', flags)
     callback = Action[String](lambda text: warnings.append(str(text)))
-    tree = method.Invoke(None, Array[Object]([List[OsmAreaFeature]([feature]), context, getattr(System.Threading.CancellationToken,'None'), callback]))
-    return [value.Value for value in tree.AllData(True)], warnings
+    remark_callback = Action[String](lambda text: remarks.append(str(text)))
+    tree = method.Invoke(None, Array[Object]([List[OsmAreaFeature]([feature]), context, getattr(System.Threading.CancellationToken,'None'), callback, remark_callback]))
+    return [value.Value for value in tree.AllData(True)], warnings, remarks
 
 def measure(kind, feature, expected, count=1):
-    geometry, warnings = build(kind,feature)
+    geometry, warnings, remarks = build(kind,feature)
     need(not warnings, str(warnings))
+    need(not remarks, 'Unexpected repair remarks: '+str(remarks))
     need(len(geometry)==count, 'Unexpected geometry count')
     need(all(g.IsValid for g in geometry), 'Invalid geometry')
     if kind=='building':
@@ -85,8 +88,8 @@ def heights():
 check('Minimum height and courtyard extrusion agree',heights)
 
 def invalid(kind):
-    geometry,warnings=build(kind,area([outer],[ring(40,40,4)]))
-    need(not geometry and len(warnings)==1 and '/17' in warnings[0],'Invalid hole was filled or silently omitted')
+    geometry,warnings,remarks=build(kind,area([outer],[ring(40,40,4)]))
+    need(not geometry and len(warnings)==1 and '/17' in warnings[0] and not remarks,'Invalid hole was filled, silently omitted, or reported as repaired')
 check('Invalid building hole reports a skipped feature',lambda:invalid('building'))
 check('Invalid green hole reports a skipped feature',lambda:invalid('green'))
 RESULT={'passed':len(reports),'checks':reports,'rhino':str(Rhino.RhinoApp.Version),

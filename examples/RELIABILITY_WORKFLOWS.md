@@ -117,8 +117,9 @@ categories against the recorded Berlin fixtures in
 `sandbox/fixtures/osm-tiles`: building heights and hidden-part exclusion,
 road classes, water and green exclusions, rail classes, cross-tile fragment
 union and line merging, and the coordinate budget. Inner-ring cases cover
-outside, touching, and tolerance-collapsing holes, including preservation of
-an ordinary courtyard.
+outside, touching, and tolerance-collapsing holes, preservation of narrow
+standalone footprints and ordinary courtyards, and rejection of split holes or
+offsets that fail the re-expansion residual check.
 These are offline fixture checks, not a public-service or Rhino performance
 benchmark. See [OSM context from vector tiles](../docs/technical/OSM_VECTOR_TILES.md)
 for the source design and recorded spike measurements.
@@ -129,13 +130,15 @@ Run [check_osm_geometry.py](check_osm_geometry.py) in Rhino 8's Python editor af
 loading Grasshopper and a current development build. It checks ten cases without
 baking: courtyard volume, landscape holes, plain footprints, reversed rings,
 disjoint parts, nested islands, minimum heights and invalid-hole diagnostics.
-Building volumes must be valid, closed and outward. Core reader tests alone
-cannot verify these Rhino Brep properties.
+Building volumes must be valid, closed and outward. Repair remarks are captured
+separately from skip warnings. Core reader tests alone cannot verify these
+Rhino Brep properties.
 
 The component displays network and geometry stages while work runs. Its final
 status warns about skipped building/green features and gives example source IDs.
-The native checks above predate the tile source; they do not establish native
-acceptance for it.
+The controlled cases do not establish native acceptance for the tile source or
+the projected-boundary fallback; retry the recorded affected area in Rhino for
+that check.
 
 <a id="osm-request-and-geometry-processing-development"></a>
 

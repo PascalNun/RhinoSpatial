@@ -772,6 +772,119 @@ internal static class OsmTileMappingChecks
                 "The degenerate-ring repair was not reported in the status note.");
         });
 
+        Check("A narrow orphan ring remains a standalone footprint", () =>
+        {
+            const int tileX = 8802, tileY = 5371, zoom = 14, extent = 4096;
+            Coordinate2D Local(double lon, double lat)
+            {
+                var n = 1 << zoom;
+                var localX = ((lon + 180.0) / 360.0 * n - tileX) * extent;
+                var mercator = Math.Asinh(Math.Tan(lat * Math.PI / 180.0));
+                var localY = ((1.0 - mercator / Math.PI) / 2.0 * n - tileY) * extent;
+                return new Coordinate2D(localX, localY);
+            }
+            List<Coordinate2D> Ring(params (double, double)[] points) =>
+                points.Select(p => Local(p.Item1, p.Item2)).ToList();
+            double DegArea((double, double)[] points)
+            {
+                double area = 0;
+                for (var i = 0; i < points.Length - 1; i++)
+                    area += points[i].Item1 * points[i + 1].Item2 - points[i + 1].Item1 * points[i].Item2;
+                return Math.Abs(area) / 2;
+            }
+
+            var shell = new[] { (13.4030, 52.5480), (13.4040, 52.5480), (13.4040, 52.5490), (13.4030, 52.5490), (13.4030, 52.5480) };
+            var orphan = new[] { (13.4050, 52.5485), (13.4060, 52.5485), (13.4060, 52.548500005), (13.4050, 52.548500005), (13.4050, 52.5485) };
+            var layer = new MvtLayer { Name = "building", Extent = extent };
+            var feature = new MvtFeature { Id = 4245, HasId = true, Type = MvtGeometryType.Polygon };
+            feature.Tags["render_height"] = 10.0;
+            feature.Polygons.Add(new MvtPolygon(Ring(shell), new List<List<Coordinate2D>> { Ring(orphan) }));
+            layer.Features.Add(feature);
+            var synthetic = new OsmTileLoadResult(
+                new[] { new OsmTileData(zoom, tileX, tileY, new[] { layer }) }, "test", zoom);
+            var data = OsmTileMapping.Map(synthetic, new OsmTileMapOptions
+            {
+                BoundingBox4326 = new BoundingBox2D(13.4020, 52.5470, 13.4070, 52.5500),
+                IncludeBuildings = true
+            });
+            Need(data.Buildings.Count == 2, $"Expected the shell and narrow orphan to survive, got {data.Buildings.Count}.");
+            Need(data.Buildings.All(b => b.InnerRings.Count == 0), "The orphan was still emitted as an inner ring.");
+            var orphanArea = DegArea(orphan);
+            Need(data.Buildings.Any(b => Math.Abs(RingArea(b.OuterRings[0].Points) - orphanArea) <= Math.Max(1e-20, orphanArea * 0.02)),
+                "The narrow standalone footprint lost its area.");
+        });
+
+        Check("Topology-changing touching holes are retained for validation", () =>
+        {
+            const int tileX = 8802, tileY = 5371, zoom = 14, extent = 4096;
+            Coordinate2D Local(double lon, double lat)
+            {
+                var n = 1 << zoom;
+                var localX = ((lon + 180.0) / 360.0 * n - tileX) * extent;
+                var mercator = Math.Asinh(Math.Tan(lat * Math.PI / 180.0));
+                var localY = ((1.0 - mercator / Math.PI) / 2.0 * n - tileY) * extent;
+                return new Coordinate2D(localX, localY);
+            }
+            List<Coordinate2D> Ring(params (double, double)[] points) =>
+                points.Select(p => Local(p.Item1, p.Item2)).ToList();
+            double DegArea((double, double)[] points)
+            {
+                double area = 0;
+                for (var i = 0; i < points.Length - 1; i++)
+                    area += points[i].Item1 * points[i + 1].Item2 - points[i + 1].Item1 * points[i].Item2;
+                return Math.Abs(area) / 2;
+            }
+
+            var shell = new[] { (13.4030, 52.5480), (13.4040, 52.5480), (13.4040, 52.5490), (13.4030, 52.5490), (13.4030, 52.5480) };
+            var dumbbell = new[]
+            {
+                (13.4030, 52.5484), (13.4031, 52.5484), (13.4031, 52.548499998),
+                (13.4033, 52.548499998), (13.4033, 52.5484), (13.4034, 52.5484),
+                (13.4034, 52.5486), (13.4033, 52.5486), (13.4033, 52.548500002),
+                (13.4031, 52.548500002), (13.4031, 52.5486), (13.4030, 52.5486),
+                (13.4030, 52.5484)
+            };
+            var secondShell = new[] { (13.4050, 52.5480), (13.4060, 52.5480), (13.4060, 52.5490), (13.4050, 52.5490), (13.4050, 52.5480) };
+            var substantialLoss = new[]
+            {
+                (13.4050, 52.5481), (13.405000005, 52.5481), (13.405000005, 52.548499998),
+                (13.4053, 52.548499998), (13.4053, 52.5481), (13.40530003, 52.5481),
+                (13.40530003, 52.5489), (13.4053, 52.5489), (13.4053, 52.548500002),
+                (13.405000005, 52.548500002), (13.405000005, 52.5489), (13.4050, 52.5489),
+                (13.4050, 52.5481)
+            };
+            var layer = new MvtLayer { Name = "building", Extent = extent };
+            var feature = new MvtFeature { Id = 4246, HasId = true, Type = MvtGeometryType.Polygon };
+            feature.Tags["render_height"] = 10.0;
+            feature.Polygons.Add(new MvtPolygon(Ring(shell), new List<List<Coordinate2D>> { Ring(dumbbell) }));
+            layer.Features.Add(feature);
+            var lossFeature = new MvtFeature { Id = 4247, HasId = true, Type = MvtGeometryType.Polygon };
+            lossFeature.Tags["render_height"] = 10.0;
+            lossFeature.Polygons.Add(new MvtPolygon(Ring(secondShell), new List<List<Coordinate2D>> { Ring(substantialLoss) }));
+            layer.Features.Add(lossFeature);
+            var synthetic = new OsmTileLoadResult(
+                new[] { new OsmTileData(zoom, tileX, tileY, new[] { layer }) }, "test", zoom);
+            var data = OsmTileMapping.Map(synthetic, new OsmTileMapOptions
+            {
+                BoundingBox4326 = new BoundingBox2D(13.4020, 52.5470, 13.4070, 52.5500),
+                IncludeBuildings = true
+            });
+            Need(data.Buildings.Count == 2, $"Expected both original features to survive, got {data.Buildings.Count}.");
+            void NeedRetained(int id, (double, double)[] points)
+            {
+                var building = data.Buildings.Single(b => b.Id == id);
+                Need(building.InnerRings.Count == 1, $"Feature {id} did not retain its original hole.");
+                var expectedArea = DegArea(points);
+                var actualArea = RingArea(building.InnerRings[0].Points);
+                Need(Math.Abs(actualArea - expectedArea) <= Math.Max(1e-20, expectedArea * 0.02),
+                    $"Feature {id} lost hole area: expected {expectedArea:R}, got {actualArea:R}.");
+            }
+            NeedRetained(4246, dumbbell);
+            NeedRetained(4247, substantialLoss);
+            Need(data.StatusNote.Contains("original geometry was retained", StringComparison.Ordinal),
+                $"The rejected repair was not reported: {data.StatusNote}");
+        });
+
         Check("Degenerate rings are left out with a note instead of crashing the mapping", () =>
         {
             // A two-point exterior crossing the study box cannot form a ring;

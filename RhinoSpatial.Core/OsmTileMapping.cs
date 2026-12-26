@@ -325,6 +325,15 @@ public static class OsmTileMapping
     // Degrees, roughly a millimetre: breaks vertex contact between an inner
     // ring and its shell without visibly changing the footprint.
     private const double TouchEpsilon = 1e-8;
+    private const double TouchingRepairRelativeTolerance = 0.02;
+    private const string TouchingRepairRejectedNote =
+        "One or more touching inner boundaries could not be repaired without changing topology or exceeding geometry-preservation limits; " +
+        "original geometry was retained for validation.";
+
+    private static void NoteTouchingRepairRejected(List<string> notes)
+    {
+        if (!notes.Contains(TouchingRepairRejectedNote)) notes.Add(TouchingRepairRejectedNote);
+    }
 
     private static List<Polygon> UnionPolygons(List<Polygon> polygons, List<string> notes)
     {
@@ -350,9 +359,13 @@ public static class OsmTileMapping
     /// smallest covering shell, rings outside every shell become standalone
     /// parts, and rings touching their shell are shrunk by about a
     /// millimetre: NTS accepts the shared vertices, but the output builder's
-    /// planar Brep formation rejects them. Valid holes that collapse at the
-    /// same tolerance are omitted as degenerate slivers; real courtyards keep
-    /// their area and the outer footprint survives.
+    /// planar Brep formation rejects them. Ownership is established before
+    /// degenerate-hole omission so a narrow orphan remains a standalone part.
+    /// Valid holes that collapse at the same tolerance are omitted as
+    /// degenerate slivers; real courtyards keep their area and the outer
+    /// footprint survives. Splits and new holes are rejected. Larger area or
+    /// perimeter changes must also pass a re-expansion residual check; failures
+    /// retain the original geometry for the normal diagnostic.
     /// </summary>
     private static List<MvtPolygon> RepairInnerRings(List<MvtPolygon> polygons, List<string> notes, out bool wasRepaired)
     {
@@ -378,29 +391,34 @@ public static class OsmTileMapping
         foreach (var ring in polygons[p].Interiors)
         {
             var hole = Factory.CreatePolygon(ring.Select(c => new Coordinate(c.X, c.Y)).ToArray());
+            var envelope = hole.EnvelopeInternal;
+            // Ownership comes first: a narrow ring outside every shell is a
+            // standalone footprint, not a degenerate hole to omit.
+            var coveredBy = -1;
+            // Well-classified rings are covered by their own shell; only
+            // misclassified ones need the full search.
+            if (EnvContains(shellEnvelopes[p], envelope) && shells[p].Covers(hole)) coveredBy = p;
+            else
+            {
+                for (var i = 0; i < shells.Count && coveredBy < 0; i++)
+                {
+                    if (i == p) continue;
+                    var e = shellEnvelopes[i];
+                    if (e.MinX > envelope.MinX || e.MaxX < envelope.MaxX || e.MinY > envelope.MinY || e.MaxY < envelope.MaxY) continue;
+                    if (shells[i].Covers(hole)) coveredBy = i;
+                }
+            }
+            if (coveredBy < 0)
+            {
+                orphans.Add(hole);
+                continue;
+            }
             if (CollapsesAtRepairTolerance(hole))
             {
                 degenerateRings.Add(ring);
                 continue;
             }
-            var envelope = hole.EnvelopeInternal;
-            // Well-classified rings are covered by their own shell; only
-            // misclassified ones need the full search.
-            if (EnvContains(shellEnvelopes[p], envelope) && shells[p].Covers(hole))
-            {
-                if (shells[p].ExteriorRing.Intersects(hole.ExteriorRing)) touching = true;
-                continue;
-            }
-            var coveredBy = -1;
-            for (var i = 0; i < shells.Count && coveredBy < 0; i++)
-            {
-                if (i == p) continue;
-                var e = shellEnvelopes[i];
-                if (e.MinX > envelope.MinX || e.MaxX < envelope.MaxX || e.MinY > envelope.MinY || e.MaxY < envelope.MaxY) continue;
-                if (shells[i].Covers(hole)) coveredBy = i;
-            }
-            if (coveredBy < 0) orphans.Add(hole);
-            else if (shells[coveredBy].ExteriorRing.Intersects(hole.ExteriorRing)) touching = true;
+            if (shells[coveredBy].ExteriorRing.Intersects(hole.ExteriorRing)) touching = true;
         }
         if (orphans.Count == 0 && !touching && degenerateRings.Count == 0) return polygons;
         // Rebuild with full owner assignment (smallest covering shell).
@@ -426,10 +444,48 @@ public static class OsmTileMapping
                 // or edge, but the output builder's planar Brep formation
                 // rejects the shared vertices. Shrinking by ~1 mm breaks the
                 // contact; degenerate slivers collapse and are dropped, real
-                // courtyards keep their area.
-                var shrunk = ExtractNtsPolygons(hole.Buffer(-TouchEpsilon)).OrderByDescending(p => p.Area).FirstOrDefault();
-                if (shrunk is null) continue;
-                holeRing = (NetTopologySuite.Geometries.LinearRing)shrunk.ExteriorRing;
+                // courtyards keep their area. If erosion splits a ring,
+                // creates new holes, or fails the re-expansion check, keep
+                // the original feature for the normal diagnostic rather than
+                // discarding any of its parts.
+                List<Polygon> shrunk;
+                try
+                {
+                    shrunk = ExtractNtsPolygons(hole.Buffer(-TouchEpsilon)).ToList();
+                    if (shrunk.Count != 1 || !shrunk[0].IsValid || shrunk[0].IsEmpty ||
+                        shrunk[0].NumInteriorRings != 0 || !double.IsFinite(hole.Area) || !double.IsFinite(hole.Length) ||
+                        !double.IsFinite(shrunk[0].Area) || !double.IsFinite(shrunk[0].Length))
+                    {
+                        NoteTouchingRepairRejected(notes);
+                        wasRepaired = false;
+                        return polygons;
+                    }
+                    // Large offset changes can be legitimate for acute tiny
+                    // courtyards. Re-expanding the result distinguishes those
+                    // from a lobe that disappeared: the original must be
+                    // restored apart from a small symmetric-difference residual.
+                    var areaChange = Math.Abs(hole.Area - shrunk[0].Area) / Math.Max(hole.Area, 1e-30);
+                    var perimeterChange = Math.Abs(hole.Length - shrunk[0].Length) / Math.Max(hole.Length, 1e-30);
+                    if (areaChange > TouchingRepairRelativeTolerance || perimeterChange > TouchingRepairRelativeTolerance)
+                    {
+                        var restored = shrunk[0].Buffer(TouchEpsilon);
+                        var residual = hole.Difference(restored).Area + restored.Difference(hole).Area;
+                        if (!restored.IsValid || !double.IsFinite(residual) ||
+                            residual > Math.Max(1e-12, hole.Area * TouchingRepairRelativeTolerance))
+                        {
+                            NoteTouchingRepairRejected(notes);
+                            wasRepaired = false;
+                            return polygons;
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is TopologyException or ArgumentException)
+                {
+                    NoteTouchingRepairRejected(notes);
+                    wasRepaired = false;
+                    return polygons;
+                }
+                holeRing = (NetTopologySuite.Geometries.LinearRing)shrunk[0].ExteriorRing;
             }
             owned[owner].Add(holeRing);
         }

@@ -146,13 +146,27 @@ whole feature when one ring fails, and batch-sized features hid hundreds of
 buildings at once. Line parts keep their per-id grouping and LineMerger
 merging, with the same geometric reunite across tiles.
 
-Inner-ring repair also omits a valid hole when its negative buffer at the
-existing `1e-8`-degree tolerance is empty. These degenerate slivers can
-collapse during Rhino's short-segment cleanup and previously caused the whole
-building to be skipped. Omitting only the hole preserves the outer footprint;
-rings outside or touching their shells keep the established repair behavior,
-and ordinary courtyards remain intact. The repair status note includes these
-degenerate boundaries.
+Inner-ring repair determines ownership before applying the degenerate-hole
+rule, so a narrow ring outside every shell remains a standalone footprint. A
+valid hole covered by a shell is omitted when its negative buffer at the
+existing `1e-8`-degree tolerance is empty; these degenerate slivers can collapse
+during Rhino's short-segment cleanup and previously caused the whole building
+to be skipped. Touching holes are shrunk only when erosion returns one valid
+ring without new holes. If area or perimeter changes by more than 2%,
+re-expanding the result must restore the original within a 2% symmetric-difference
+residual.
+Otherwise the original feature is retained for the normal diagnostic and the
+status names the rejected repair. Ordinary courtyards remain intact.
+
+At output time, a source-valid building or green-area ring that becomes
+invalid after projection gets one conservative fallback: an NTS zero-buffer
+must return one polygon, with no new holes and no area change beyond numerical
+tolerance. The comparison uses the projected vertices before Rhino's
+short-segment cleanup, so cleanup cannot hide area loss; non-finite areas are
+rejected. The repaired ring is used for ownership and Brep creation, and the
+repair is reported as a remark. Invalid source rings, multi-part repairs, and
+area-changing repairs retain the existing skip diagnostic. Native Rhino Brep
+validation remains necessary for this output-stage path.
 
 ### Attribute enrichment (hybrid, decided 2026-12-23)
 

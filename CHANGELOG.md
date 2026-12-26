@@ -12,7 +12,9 @@ RhinoSpatial improves its established source categories through real project use
 
 - **OSM decoder:** larger polygon features use spatially indexed ring candidates instead of all-pairs scans, preserving nesting and hole ownership while allowing valid provider batches above the former 4,096-ring limit. The decoder accepts up to 65,536 rings and one million points per feature, with a one-million-comparison guard that reports pathological nesting explicitly.
 
-- **OSM geometry:** valid inner rings that collapse at the established repair tolerance are omitted as degenerate slivers instead of causing the whole building to be skipped. Outer footprints, tags, roads, and ordinary courtyards are preserved, and the repair status note now includes degenerate boundaries.
+- **OSM geometry:** valid inner rings that collapse at the established repair tolerance are omitted as degenerate slivers instead of causing the whole building to be skipped. Ownership is checked first so narrow standalone footprints are preserved. Touching-ring repairs that split a hole, create new holes, or fail the 2% re-expansion residual check retain the original geometry and report the rejected repair; outer footprints, tags, roads, and ordinary courtyards are preserved.
+
+- **OSM projected boundaries:** a source-valid building or green-area ring that becomes invalid after projection now gets a conservative zero-buffer repair. The repair compares against the projected vertices before cleanup, must produce one polygon without new holes, and must preserve finite area within numerical tolerance; the repaired ring is used for the Brep and reported as a remark. Invalid source rings, multi-part repairs, and area-changing repairs keep the existing diagnostic.
 
 ## 0.5.0 Beta
 

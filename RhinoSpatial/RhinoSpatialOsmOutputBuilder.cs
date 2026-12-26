@@ -28,7 +28,7 @@ namespace RhinoSpatial
         private const double DefaultBuildingHeight = 4.0;
         private const double DefaultRoadLaneWidth = 3.25;
 
-        public static GH_Structure<GH_Brep> BuildBuildingTree(IReadOnlyList<OsmAreaFeature> buildings, SpatialContext2D spatialContext, CancellationToken token = default, Action<string>? report = null)
+        public static GH_Structure<GH_Brep> BuildBuildingTree(IReadOnlyList<OsmAreaFeature> buildings, SpatialContext2D spatialContext, CancellationToken token = default, Action<string>? report = null, Action<string>? remark = null)
         {
             var tree = new GH_Structure<GH_Brep>();
             var tolerance = RhinoDoc.ActiveDoc?.ModelAbsoluteTolerance ?? 0.01;
@@ -40,7 +40,8 @@ namespace RhinoSpatial
                 {
                     var minimum = ResolveBuildingMinHeight(building.Tags);
                     var height = Math.Max(tolerance, ResolveBuildingHeight(building.Tags) - minimum);
-                    var footprints = CreateAreaFootprints(building, spatialContext, minimum, tolerance, token);
+                    var footprints = CreateAreaFootprints(building, spatialContext, minimum, tolerance, token,
+                        remark is null ? null : message => remark($"building {building.SourceType}/{building.Id}: {message}"));
                     var output = new List<Brep>();
                     foreach (var footprint in footprints)
                     {
@@ -298,9 +299,9 @@ namespace RhinoSpatial
             return tree;
         }
 
-        public static GH_Structure<IGH_GeometricGoo> BuildGreenTree(IReadOnlyList<OsmAreaFeature> greenAreas, SpatialContext2D spatialContext, CancellationToken token = default, Action<string>? report = null)
+        public static GH_Structure<IGH_GeometricGoo> BuildGreenTree(IReadOnlyList<OsmAreaFeature> greenAreas, SpatialContext2D spatialContext, CancellationToken token = default, Action<string>? report = null, Action<string>? remark = null)
         {
-            return BuildAreaTree(greenAreas, spatialContext, token, report);
+            return BuildAreaTree(greenAreas, spatialContext, token, report, remark);
         }
 
         public static GH_Structure<IGH_GeometricGoo> BuildRailTree(IReadOnlyList<OsmLinearFeature> rails, SpatialContext2D spatialContext, CancellationToken token = default)
@@ -325,7 +326,7 @@ namespace RhinoSpatial
             return tree;
         }
 
-        private static GH_Structure<IGH_GeometricGoo> BuildAreaTree(IReadOnlyList<OsmAreaFeature> areas, SpatialContext2D context, CancellationToken token, Action<string>? report)
+        private static GH_Structure<IGH_GeometricGoo> BuildAreaTree(IReadOnlyList<OsmAreaFeature> areas, SpatialContext2D context, CancellationToken token, Action<string>? report, Action<string>? remark)
         {
             var tree = new GH_Structure<IGH_GeometricGoo>();
             var tolerance = RhinoDoc.ActiveDoc?.ModelAbsoluteTolerance ?? 0.01;
@@ -335,7 +336,8 @@ namespace RhinoSpatial
                 var area = areas[index];
                 try
                 {
-                    var footprints = CreateAreaFootprints(area, context, 0, tolerance, token);
+                    var footprints = CreateAreaFootprints(area, context, 0, tolerance, token,
+                        remark is null ? null : message => remark($"green area {area.SourceType}/{area.Id}: {message}"));
                     foreach (var footprint in footprints) tree.Append(new GH_Brep(footprint), new GH_Path(index));
                 }
                 catch (Exception ex) when (ex is InvalidDataException or ArgumentException or InvalidOperationException)
@@ -344,21 +346,37 @@ namespace RhinoSpatial
             return tree;
         }
 
-        private static List<Brep> CreateAreaFootprints(OsmAreaFeature area, SpatialContext2D context, double heightOffset, double tolerance, CancellationToken token)
+        private static List<Brep> CreateAreaFootprints(OsmAreaFeature area, SpatialContext2D context, double heightOffset, double tolerance, CancellationToken token, Action<string>? remark = null)
         {
+            var repairedBoundaries = 0;
             var shells = new List<(Polyline Outer, double Z, NtsGeometry Region, List<Polyline> Holes)>();
             foreach (var ring in area.OuterRings)
             {
                 token.ThrowIfCancellationRequested();
-                if (!TryTransformRing(ring.Points, context, out var outer, out var z) || !TryCreatePolygonRegion(outer, out var region))
-                    throw new InvalidDataException("An outer boundary is invalid or cannot be placed.");
+                var transformedOuter = TryTransformRing(ring.Points, context, out var outer, out var z, out var projectedOuter);
+                if (!transformedOuter || !TryCreatePolygonRegion(outer, out var region))
+                {
+                    var repairRing = projectedOuter.Count > 0 ? projectedOuter : outer;
+                    if (!IsValidSourceRing(ring.Points) || !TryRepairPolygonRegion(repairRing, out region, out var repairedOuter))
+                        throw new InvalidDataException("An outer boundary is invalid or cannot be placed.");
+                    outer = repairedOuter;
+                    repairedBoundaries++;
+                }
                 shells.Add((outer, z + heightOffset, region, new List<Polyline>()));
             }
             foreach (var ring in area.InnerRings)
             {
                 token.ThrowIfCancellationRequested();
-                if (!RhinoSpatialContextTools.TryTransformPolyline(ring.Points, context, "EPSG:4326", 0, true, out var hole) || !TryCreatePolygonRegion(hole, out var region))
-                    throw new InvalidDataException("An inner boundary is invalid or cannot be placed.");
+                var transformedHole = RhinoSpatialContextTools.TryTransformPolylineWithProjectedPoints(
+                    ring.Points, context, "EPSG:4326", 0, true, out var hole, out var projectedHole);
+                if (!transformedHole || !TryCreatePolygonRegion(hole, out var region))
+                {
+                    var repairRing = projectedHole.Count > 0 ? projectedHole : hole;
+                    if (!IsValidSourceRing(ring.Points) || !TryRepairPolygonRegion(repairRing, out region, out var repairedHole))
+                        throw new InvalidDataException("An inner boundary is invalid or cannot be placed.");
+                    hole = repairedHole;
+                    repairedBoundaries++;
+                }
                 // Attach a hole to its smallest containing shell. Disjoint footprints
                 // keep their own terrain elevation; nested islands keep their shell.
                 var owner = -1;
@@ -382,6 +400,8 @@ namespace RhinoSpatial
                 result.Add(breps[0]);
             }
             if (result.Count == 0) throw new InvalidDataException("No usable outer boundary was provided.");
+            if (repairedBoundaries > 0)
+                remark?.Invoke($"repaired {repairedBoundaries} invalid projected {(repairedBoundaries == 1 ? "boundary" : "boundaries")} with a zero-buffer");
             return result;
         }
 
@@ -391,14 +411,25 @@ namespace RhinoSpatial
             out Polyline polyline,
             out double baseZ)
         {
+            return TryTransformRing(sourcePoints, spatialContext, out polyline, out baseZ, out _);
+        }
+
+        private static bool TryTransformRing(
+            IReadOnlyList<Coordinate2D> sourcePoints,
+            SpatialContext2D spatialContext,
+            out Polyline polyline,
+            out double baseZ,
+            out Polyline projectedPolyline)
+        {
             baseZ = RhinoSpatialContextTools.ResolveAveragePlacedElevation(spatialContext, sourcePoints);
-            return RhinoSpatialContextTools.TryTransformPolyline(
+            return RhinoSpatialContextTools.TryTransformPolylineWithProjectedPoints(
                 sourcePoints,
                 spatialContext,
                 "EPSG:4326",
                 baseZ,
                 closePolyline: true,
-                out polyline);
+                out polyline,
+                out projectedPolyline);
         }
 
         private static bool TryTransformLine(
@@ -506,7 +537,7 @@ namespace RhinoSpatial
         {
             polygonRegion = null!;
 
-            if (polyline.Count < 4)
+            if (polyline.Count < 3)
             {
                 return false;
             }
@@ -515,15 +546,15 @@ namespace RhinoSpatial
                 .Select(point => new Coordinate(point.X, point.Y))
                 .ToArray();
 
-            if (coordinates.Length < 4)
-            {
-                return false;
-            }
-
             if (!coordinates[0].Equals2D(coordinates[^1]))
             {
                 Array.Resize(ref coordinates, coordinates.Length + 1);
                 coordinates[^1] = new Coordinate(coordinates[0]);
+            }
+
+            if (coordinates.Length < 4)
+            {
+                return false;
             }
 
             var shell = new NtsLinearRing(coordinates);
@@ -540,6 +571,59 @@ namespace RhinoSpatial
 
             polygonRegion = polygon;
             return true;
+        }
+
+        private static bool IsValidSourceRing(IReadOnlyList<Coordinate2D> points)
+        {
+            try
+            {
+                var polyline = new Polyline(points.Select(point => new Point3d(point.X, point.Y, 0)));
+                return TryCreatePolygonRegion(polyline, out _);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or TopologyException)
+            {
+                return false;
+            }
+        }
+
+        private static bool TryRepairPolygonRegion(Polyline polyline, out NtsGeometry polygonRegion, out Polyline repairedPolyline)
+        {
+            polygonRegion = null!;
+            repairedPolyline = null!;
+            if (polyline.Count < 3) return false;
+            var coordinates = polyline.Select(point => new Coordinate(point.X, point.Y)).ToArray();
+            if (!coordinates[0].Equals2D(coordinates[^1]))
+            {
+                Array.Resize(ref coordinates, coordinates.Length + 1);
+                coordinates[^1] = new Coordinate(coordinates[0]);
+            }
+            if (coordinates.Length < 4) return false;
+            try
+            {
+                var polygon = new NtsPolygon(new NtsLinearRing(coordinates));
+                if (polygon.IsEmpty) return false;
+                // Using one piece of a multi-part repair or flattening new
+                // holes could discard area. Leave those cases to the diagnostic.
+                if (polygon.Buffer(0) is not NtsPolygon repaired || !repaired.IsValid || repaired.IsEmpty ||
+                    !double.IsFinite(repaired.Area) || repaired.Area <= 0 || repaired.NumInteriorRings != 0)
+                    return false;
+                // Do not exchange a self-intersection for a substantially
+                // different footprint; only numerical area drift is accepted.
+                var sourceArea = Math.Abs(polygon.Area);
+                if (!double.IsFinite(sourceArea) || sourceArea == 0 ||
+                    Math.Abs(repaired.Area - sourceArea) > Math.Max(1e-12, sourceArea * 1e-6))
+                    return false;
+                var repairedCoordinates = repaired.ExteriorRing.Coordinates;
+                if (repairedCoordinates.Length < 4) return false;
+                repairedPolyline = new Polyline(repairedCoordinates.Select(point => new Point3d(point.X, point.Y, 0)));
+                if (!repairedPolyline.IsClosed) return false;
+                polygonRegion = repaired;
+                return true;
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or TopologyException)
+            {
+                return false;
+            }
         }
 
         private static bool TryCreateLineString(Polyline polyline, out NtsLineString lineString)

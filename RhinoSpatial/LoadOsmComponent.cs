@@ -345,10 +345,13 @@ namespace RhinoSpatial
         {
             var geometryFailures = 0;
             var geometryNotes = new System.Collections.Generic.List<string>();
+            var geometryRemarkCount = 0;
+            var geometryRemarkNotes = new System.Collections.Generic.List<string>();
             void ReportGeometry(string message) { geometryFailures++; if (geometryNotes.Count < 4) geometryNotes.Add(message); }
+            void ReportGeometryRemark(string message) { geometryRemarkCount++; if (geometryRemarkNotes.Count < 4) geometryRemarkNotes.Add(message); }
             progress("OSM: building geometry");
             var buildingTree = requestData.IncludeBuildings
-                ? RhinoSpatialOsmOutputBuilder.BuildBuildingTree(dataSet.Buildings, requestData.SpatialContext, token, ReportGeometry)
+                ? RhinoSpatialOsmOutputBuilder.BuildBuildingTree(dataSet.Buildings, requestData.SpatialContext, token, ReportGeometry, ReportGeometryRemark)
                 : new GH_Structure<GH_Brep>();
             var topology = new OsmGeometryProcessor(progress: progress);
             var complete = dataSet.UnavailableCategories.Count == 0 && dataSet.CachedCategories.Count == 0;
@@ -362,12 +365,20 @@ namespace RhinoSpatial
                 : new GH_Structure<IGH_GeometricGoo>();
             progress("OSM: green geometry");
             var greenTree = requestData.IncludeGreen
-                ? RhinoSpatialOsmOutputBuilder.BuildGreenTree(dataSet.GreenAreas, requestData.SpatialContext, token, ReportGeometry)
+                ? RhinoSpatialOsmOutputBuilder.BuildGreenTree(dataSet.GreenAreas, requestData.SpatialContext, token, ReportGeometry, ReportGeometryRemark)
                 : new GH_Structure<IGH_GeometricGoo>();
             progress("OSM: rail geometry");
             var railTree = requestData.IncludeRail
                 ? RhinoSpatialOsmOutputBuilder.BuildRailTree(dataSet.Rails, requestData.SpatialContext, token)
                 : new GH_Structure<IGH_GeometricGoo>();
+
+            if (geometryRemarkCount > 0)
+            {
+                var remarkNote = string.Join("; ", geometryRemarkNotes);
+                if (geometryRemarkCount > geometryRemarkNotes.Count)
+                    remarkNote += $"; {geometryRemarkCount - geometryRemarkNotes.Count} additional repaired feature(s)";
+                dataSet = AppendStatusNote(dataSet, remarkNote + ".");
+            }
 
             var totalFeatureCount =
                 dataSet.Buildings.Count +

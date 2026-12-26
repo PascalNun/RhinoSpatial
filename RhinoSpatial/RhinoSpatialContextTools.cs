@@ -310,7 +310,42 @@ namespace RhinoSpatial
             out Polyline polyline,
             SpatialReferenceTransform.XYTransform? transform = null)
         {
+            return TryTransformPolylineCore(sourcePoints, spatialContext, sourceSrs, z, closePolyline,
+                out polyline, out _, captureProjectedPoints: false, transform: transform);
+        }
+
+        /// <summary>
+        /// Also returns the projected points before vertex cleanup, so a
+        /// caller repairing a ring does not measure area against a shortened
+        /// substitute for the source boundary.
+        /// </summary>
+        public static bool TryTransformPolylineWithProjectedPoints(
+            IReadOnlyList<Coordinate2D> sourcePoints,
+            SpatialContext2D spatialContext,
+            string sourceSrs,
+            double z,
+            bool closePolyline,
+            out Polyline polyline,
+            out Polyline projectedPolyline,
+            SpatialReferenceTransform.XYTransform? transform = null)
+        {
+            return TryTransformPolylineCore(sourcePoints, spatialContext, sourceSrs, z, closePolyline,
+                out polyline, out projectedPolyline, captureProjectedPoints: true, transform: transform);
+        }
+
+        private static bool TryTransformPolylineCore(
+            IReadOnlyList<Coordinate2D> sourcePoints,
+            SpatialContext2D spatialContext,
+            string sourceSrs,
+            double z,
+            bool closePolyline,
+            out Polyline polyline,
+            out Polyline projectedPolyline,
+            bool captureProjectedPoints,
+            SpatialReferenceTransform.XYTransform? transform)
+        {
             polyline = new Polyline();
+            projectedPolyline = new Polyline();
 
             var minimumPointCount = closePolyline ? 3 : 2;
             if (sourcePoints.Count < minimumPointCount)
@@ -333,6 +368,7 @@ namespace RhinoSpatial
                 transformedPoints.Add(new Point3d(x - offsetX, y - offsetY, z));
             }
 
+            if (captureProjectedPoints) projectedPolyline = new Polyline(transformedPoints);
             polyline = new Polyline(transformedPoints);
             polyline.RemoveNearlyEqualSubsequentPoints(DefaultVertexTolerance);
             polyline.DeleteShortSegments(DefaultVertexTolerance);
