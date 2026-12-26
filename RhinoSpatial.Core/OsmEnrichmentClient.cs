@@ -83,6 +83,7 @@ public sealed class OsmEnrichmentClient
     public async Task<Result> LoadWaysAsync(BoundingBox2D box, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(box);
+        box = OsmLongitudeInterval.Normalize(box);
         var cells = CellGrid(box);
         if (cells.Count == 1)
         {
@@ -125,6 +126,8 @@ public sealed class OsmEnrichmentClient
     /// </summary>
     public async Task<Result> LoadWaysWithFallbackAsync(BoundingBox2D box, CancellationToken token = default)
     {
+        ArgumentNullException.ThrowIfNull(box);
+        box = OsmLongitudeInterval.Normalize(box);
         try
         {
             return await LoadWaysAsync(box, token).ConfigureAwait(false);
@@ -250,6 +253,8 @@ public sealed class OsmEnrichmentClient
     // exceed its budget and degrade honestly).
     public static List<BoundingBox2D> CellGrid(BoundingBox2D box)
     {
+        ArgumentNullException.ThrowIfNull(box);
+        box = OsmLongitudeInterval.Normalize(box);
         var midLat = (box.MinY + box.MaxY) / 2.0;
         var maxCellLonDegrees = MaxCellLatDegrees / Math.Max(0.2, Math.Cos(midLat * Math.PI / 180.0));
         var rows = Math.Max(1, (int)Math.Ceiling((box.MaxY - box.MinY) / MaxCellLatDegrees));

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using NetTopologySuite.Geometries;
+using NetTopologySuite.IO;
 using NetTopologySuite.Operation.Buffer;
 using NetTopologySuite.Operation.Union;
 using RhinoSpatial.Core;
@@ -238,6 +239,91 @@ internal static class OsmGeometryChecks
             var processor=new OsmGeometryProcessor();Need(processor.Partition(Array.Empty<Geometry>()).Count==0&&processor.Union(Array.Empty<Geometry>()).IsEmpty,"Empty input changed");
             try{new OsmGeometryProcessor(new(){UnionChunkCoordinates=0});throw new Exception("Invalid policy accepted");}catch(ArgumentOutOfRangeException){}
             try{processor.Partition(new Geometry[]{Box(0,0)},double.NaN);throw new Exception("Invalid influence accepted");}catch(ArgumentOutOfRangeException){}
+        });
+        Check("Road buffer limits report the operation and actual counts", () =>
+        {
+            var processor = new OsmGeometryProcessor(new() { MaximumOperationCoordinates = 4, MaximumComponentCoordinates = 4, UnionChunkCoordinates = 4 });
+            var line = Factory.CreateLineString(Enumerable.Range(0, 5).Select(i => new Coordinate(i, 0)).ToArray());
+            try
+            {
+                processor.Buffer(line, 1, new BufferParameters(), category: "road");
+                throw new Exception("The road buffer limit was bypassed.");
+            }
+            catch (ServiceLimitException ex)
+            {
+                Need(ex.Message.Contains("OSM road buffer", StringComparison.Ordinal) &&
+                     ex.Message.Contains("5 > 4", StringComparison.Ordinal) &&
+                     ex.Message.Contains("connected road group", StringComparison.Ordinal),
+                    $"The road budget diagnostic lost its context: {ex.Message}");
+            }
+        });
+        Check("Complete projected shell and contacting holes retain their topology", () =>
+        {
+            // Captured from the Tampere tile/2068696860 footprint after
+            // EPSG:32635 projection. The source shell and both holes are
+            // individually valid, but the complete polygon self-intersects at
+            // a numerical hole/shell contact.
+            const string wkt = "POLYGON ((327230.2868295972 6823096.6108339168, 327229.55749811244 6823104.9285078952, 327255.43249950995 6823107.6364888651, 327256.16189157555 6823099.3188307276, 327254.43453894905 6823099.1380456537, 327254.43594246835 6823099.1193014486, 327251.26933520864 6823098.7060241522, 327251.25777739612 6823098.8055674518, 327230.2868295972 6823096.6108339168), (327242.70929573214 6823104.8439822169, 327243.22436716361 6823097.964808831, 327246.67626826873 6823098.3638573717, 327245.86169907451 6823104.9723965116, 327242.70929573214 6823104.8439822169), (327231.198240009 6823103.4188988088, 327232.01278210088 6823096.8103515143, 327235.17939449521 6823097.2236117469, 327234.65013789013 6823103.8179345215, 327231.198240009 6823103.4188988088))";
+            var source = (Polygon)new WKTReader().Read(wkt);
+            Need(!source.IsValid, "The projected fixture should exercise the complete-polygon failure.");
+            var repaired = OsmPolygonRepair.RepairComplete(source, 0.001);
+            Need(repaired is not null && repaired.IsValid, "The complete projected footprint was not repaired.");
+            Need(repaired!.NumInteriorRings == 2, "The repair dropped or added a hole.");
+            Need(repaired.ExteriorRing.EqualsExact(source.ExteriorRing), "The repair changed the outer shell.");
+            Need(Math.Abs(repaired.Area - source.Area) <= Math.Max(1e-18, source.Area * 1e-5),
+                "The repair changed the footprint area beyond its guard.");
+            var valid = Courtyard();
+            Need(ReferenceEquals(OsmPolygonRepair.RepairComplete(valid, 0.001), valid),
+                "A valid complete polygon was unnecessarily changed.");
+            var capped = OsmPolygonRepair.RepairComplete(source, 0.001,
+                policy: new OsmGeometryPolicy { MaximumOutputCoordinates = 18 });
+            Need(capped is null, "The complete repair bypassed its output coordinate cap.");
+        });
+        Check("Complete repair rejects a substantially outside hole", () =>
+        {
+            var source = (Polygon)new WKTReader().Read(
+                "POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0), (5 5, 15 5, 15 6, 5 6, 5 5))");
+            Need(!source.IsValid, "The outside-hole fixture should be invalid.");
+            Need(OsmPolygonRepair.RepairComplete(source, 0.001) is null,
+                "A substantially outside hole was eroded into a different footprint.");
+        });
+        Check("Complete repair allows a guarded invalid-shell fallback with a hole", () =>
+        {
+            var source = (Polygon)new WKTReader().Read(
+                "POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0, 5 0, 0 0), (2 2, 4 2, 4 4, 2 4, 2 2))");
+            Need(!source.IsValid, "The shell-spike fixture should be invalid.");
+            var repaired = OsmPolygonRepair.RepairComplete(source, 0.001);
+            Need(repaired is not null && repaired.IsValid && repaired.NumInteriorRings == 1,
+                "The guarded zero-buffer fallback rejected a repairable shell spike with a hole.");
+            Need(Math.Abs(repaired!.Area - source.Area) <= Math.Max(1e-18, source.Area * 1e-5),
+                "The shell-spike fallback changed the area beyond its guard.");
+        });
+        Check("Complete repair enforces comparison budgets and cancellation", () =>
+        {
+            var source = Factory.CreatePolygon(
+                Factory.CreateLinearRing(Box(0, 0, 10, 10).ExteriorRing.Coordinates),
+                new[]
+                {
+                    Factory.CreateLinearRing(Box(1, 1, 1, 1).ExteriorRing.Coordinates),
+                    Factory.CreateLinearRing(Box(4, 4, 1, 1).ExteriorRing.Coordinates)
+                });
+            var limited = false;
+            try
+            {
+                OsmPolygonRepair.RepairComplete(source, 0.001, force: true,
+                    policy: new OsmGeometryPolicy { MaximumEnvelopeComparisons = 1 });
+            }
+            catch (ServiceLimitException ex)
+            {
+                limited = ex.Message.Contains("comparison budget", StringComparison.Ordinal);
+            }
+            Need(limited, "The complete repair bypassed its envelope-comparison budget.");
+            using var cancel = new CancellationTokenSource();
+            cancel.Cancel();
+            var canceled = false;
+            try { OsmPolygonRepair.RepairComplete(source, 0.001, token: cancel.Token); }
+            catch (OperationCanceledException) { canceled = true; }
+            Need(canceled, "The complete repair ignored cancellation.");
         });
         Console.WriteLine("OSM geometry checks passed: "+count+".");
     }

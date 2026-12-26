@@ -560,22 +560,33 @@ Public inputs are:
 - `Water` — disabled by default
 - `Green` — disabled by default
 - `Rail` — disabled by default
+- `Plan Curves` — disabled by default; adds flat 2D source boundaries and centerlines at one shared plan elevation
+- `Attribute Tree` — disabled by default; adds the curated attribute text tree aligned with geometry branches
 
-Available geometry outputs are:
+Available outputs are:
 
 - `Buildings`
 - `Road`
 - `Water`
 - `Green`
 - `Rail`
+- `Status`
+- `Plan Curves` — empty unless its input is enabled; contains curves, not plan surfaces
+- `Attributes` — empty unless its input is enabled
+
+The original input and output indices are unchanged. The two inputs and two outputs are appended for compatibility with existing definitions.
 
 Read `Status` before using the result. It leads with the per-category counts, the source and the data/geometry times, and appends raw request metrics only when something needs attention. It identifies missing categories or older cached data when a source was unavailable.
+
+Final geometry carries curated `RhinoSpatial.OSM.*` user strings, including category, source type, effective building height and truthful provider-batch identifiers where available. Provider IDs are not OSM way IDs. Merged road and water regions are labeled as merged regions rather than being attributed to an arbitrary source way. Multi-contributor ocean outputs are marked `tile-stitched` and `merged-stitched`, and omit a provider ID; outputs with one known contributor retain it. The optional `Attributes` tree exposes the same records as `key=value` text, with output index, geometry path and item ordinal in each branch. The bake path copies these strings to baked object attributes as well.
+
+`Plan Curves` is a true flat 2D view: building, water and green outer/inner boundaries plus road and rail centerlines share one plan Z. It does not follow terrain point-by-point and does not create additional surfaces. Curve generation is independent of the road/water surface cache.
 
 How the tile source maps to the curated categories:
 
 - Buildings come from the tile building layer with their rendered height; missing heights keep the 4 m default and elevated parts use the rendered minimum height. Features marked as hidden in 3D (duplicate outlines, underground parts) are skipped.
 - Roads come from the transportation classes motorway through service, with ramps as link roads. Tiles carry no lane counts, so widths use the per-class defaults. Roads below grade (tunnel tag or negative layer) are excluded, like rail tunnels, and `Status` counts the excluded below-grade roads. All roads share one plane; OSM bridges carry no absolute height.
-- Water comes from water polygons (lake, pond, river, canal, reservoir); intermittent and tunnel water and swimming pools are excluded.
+- Water comes from water polygons (lake, pond, river, canal, reservoir) and assembled `ocean` polygons. Ocean fragments are clipped to the selection and stitched in bounded groups before the normal water output; land holes and nested water islands remain distinct. Intermittent and tunnel water and swimming pools are excluded.
 - Green includes all grass landcover subclasses plus woodland.
 - Rail comes from rail and transit line classes (rail, light rail, tram, narrow gauge); subway stays excluded, as before.
 
@@ -586,7 +597,24 @@ Everything is clipped exactly to the selected area: a feature that touches the b
 Roads and water are merged in groups that can affect one another. Road cleanup
 and smoothing still apply. Each water feature keeps its own holes, so a pond on
 an island remains visible. Buildings and green areas retain courtyards and
-openings. Warnings include examples of features that could not be converted.
+openings. If projection makes a complete shell-and-hole footprint invalid, a
+bounded repair first shrinks only contacting holes; it must preserve the shell,
+hole count and area within a small numerical tolerance. A post-union water
+region gets the same guarded retry before Rhino creates its planar Brep.
+Warnings include examples of features that could not be converted.
+
+Ocean stitching uses checked intersection and union budgets, with separate
+input-work and emitted-output allowances. An over-budget connected coastal
+region fails explicitly rather than returning unstitched or truncated geometry.
+Each output part keeps its own contributor identity; only genuine merges are
+marked `tile-stitched` and omit provider IDs. Equivalent world-copy longitude
+intervals are normalized together before tile selection, clipping and
+enrichment. The map helper publishes normalized bounds, and the loader aligns
+the output longitude branch with the resolved Spatial Context before CRS
+placement. Selections that genuinely cross the antimeridian are not currently
+split or stitched across the wrap; this is a known limitation, not worldwide
+coastal coverage. Road budget errors name the operation and actual/limit point
+counts so a connected network can be distinguished from a simply large bbox.
 
 Each road or water boundary can be a single closed
 polyline edge. If your definition selects individual segments by edge number,

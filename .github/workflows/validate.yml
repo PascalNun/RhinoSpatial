@@ -67,17 +67,17 @@ jobs:
       - name: Check building API downloads
         run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- building-api-check
 
-      - name: Check OSM loading and recovery
-        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-loading-check
+      - name: Check OSM tile decoding
+        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-tile-check
 
-      - name: Check OSM request coordination
-        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-coordination-check
+      - name: Check OSM tile client and cache
+        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-tile-client-check
 
-      - name: Check OSM relation downloads and reuse
-        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-pipeline-check
+      - name: Check OSM tile mapping and coastal stitching
+        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-tile-mapping-check
 
-      - name: Check OSM boundary assembly
-        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-ring-assembly-check
+      - name: Check OSM attribute enrichment
+        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-enrichment-check
 
       - name: Check OSM geometry processing
         run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-geometry-check

@@ -91,9 +91,10 @@ public sealed class OsmTileClient
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(options.BoundingBox4326);
         if (options.MaxTileBytes <= 0) throw new ArgumentOutOfRangeException(nameof(options), "MaxTileBytes must be positive.");
+        var boundingBox = OsmLongitudeInterval.Normalize(options.BoundingBox4326);
         var templateUrl = await ResolveTemplateAsync(options.SourceUrl, token).ConfigureAwait(false);
-        var zoom = TileMath.SelectZoom(options.BoundingBox4326, options.MinZoom, options.MaxZoom, options.MaxTiles);
-        var tiles = TileMath.TilesCovering(options.BoundingBox4326, zoom);
+        var zoom = TileMath.SelectZoom(boundingBox, options.MinZoom, options.MaxZoom, options.MaxTiles);
+        var tiles = TileMath.TilesCovering(boundingBox, zoom);
         progress?.Invoke($"OSM tiles: {tiles.Count} tile(s) at z{zoom}");
         var counter = new FetchCounter();
         // Decoded layers depend on the filter, so memory entries are keyed by

@@ -1,9 +1,10 @@
 namespace RhinoSpatial.Core;
 
 /// <summary>
-/// Slippy-map tile math for Web Mercator vector tiles. Longitudes are clamped
-/// to [-180, 180] and latitudes to the Mercator limit; study areas are small,
-/// so antimeridian-spanning boxes are not split into wrapped tile ranges.
+/// Slippy-map tile math for Web Mercator vector tiles. Longitudes are wrapped
+/// to an equivalent [-180, 180] value and latitudes to the Mercator limit.
+/// Study boxes that cross the antimeridian are rejected by the shared OSM
+/// interval normalization rather than clamped to the wrong tile column.
 /// </summary>
 public static class TileMath
 {
@@ -11,9 +12,9 @@ public static class TileMath
 
     public static int LongitudeToTileX(double longitude, int zoom)
     {
-        var clamped = Math.Clamp(longitude, -180.0, 180.0);
+        var wrapped = OsmLongitudeInterval.NormalizeLongitude(longitude);
         var n = 1 << zoom;
-        return Math.Clamp((int)Math.Floor((clamped + 180.0) / 360.0 * n), 0, n - 1);
+        return Math.Clamp((int)Math.Floor((wrapped + 180.0) / 360.0 * n), 0, n - 1);
     }
 
     public static int LatitudeToTileY(double latitude, int zoom)
@@ -48,6 +49,7 @@ public static class TileMath
     {
         ArgumentNullException.ThrowIfNull(box);
         if (zoom is < 0 or > 30) throw new ArgumentOutOfRangeException(nameof(zoom));
+        box = OsmLongitudeInterval.Normalize(box);
         var x0 = LongitudeToTileX(box.MinX, zoom);
         var x1 = LongitudeToTileX(box.MaxX, zoom);
         var y0 = LatitudeToTileY(box.MaxY, zoom);

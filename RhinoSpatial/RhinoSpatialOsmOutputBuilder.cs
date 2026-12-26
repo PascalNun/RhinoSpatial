@@ -141,7 +141,7 @@ namespace RhinoSpatial
                 token.ThrowIfCancellationRequested();
                 var road = roads[featureIndex];
                 if (road.CenterLine.Points.Count > processor.Policy.MaximumOperationCoordinates)
-                    throw new ServiceLimitException("An OSM road centerline exceeds the coordinate budget. Select a smaller area.");
+                    throw new ServiceLimitException($"An OSM road centerline exceeds the coordinate budget ({road.CenterLine.Points.Count} > {processor.Policy.MaximumOperationCoordinates} points). Reduce the connected road group or select a smaller area.");
                 if (!RhinoSpatialContextTools.TryTransformPolyline(road.CenterLine.Points, spatialContext, "EPSG:4326", planZ, false, out var centerLine, transform))
                 {
                     Failure($"road {road.SourceType}/{road.Id}: the centerline could not be placed.");
@@ -195,7 +195,8 @@ namespace RhinoSpatial
             => BuildWaterTreePrepared(waterAreas, spatialContext, token, null, new OsmGeometryProcessor());
 
         public static GH_Structure<IGH_GeometricGoo> BuildWaterTreePrepared(IReadOnlyList<OsmAreaFeature> waterAreas,
-            SpatialContext2D spatialContext, CancellationToken token, Action<string>? report, OsmGeometryProcessor processor, OsmPlanCache? cache = null)
+            SpatialContext2D spatialContext, CancellationToken token, Action<string>? report, OsmGeometryProcessor processor, OsmPlanCache? cache = null,
+            Action<string>? remark = null)
         {
             var tree = new GH_Structure<IGH_GeometricGoo>();
             var tolerance = RhinoDoc.ActiveDoc?.ModelAbsoluteTolerance ?? 0.01;
@@ -292,7 +293,7 @@ namespace RhinoSpatial
             {
                 token.ThrowIfCancellationRequested();
                 var merged = processor.Union(group, token);
-                AppendPlanGeometry(tree, merged, processor.Policy, planZ, tolerance, 0, ref pathIndex, "water", Failure, token);
+                AppendPlanGeometry(tree, merged, processor.Policy, planZ, tolerance, 0, ref pathIndex, "water", Failure, token, remark);
             }
 
             if (key != null) cache!.Store(key, planZ, processor.Statistics.InputCoordinates - initialCount, tree, token);
@@ -324,6 +325,81 @@ namespace RhinoSpatial
             }
 
             return tree;
+        }
+
+        /// <summary>
+        /// Builds a true flat 2D view from the mapped source features. Area
+        /// boundaries and line centerlines share one plan elevation; this is
+        /// intentionally not a terrain-following or plan-surface output.
+        /// </summary>
+        public static GH_Structure<GH_Curve> BuildPlanCurveTree(OsmDataSet dataSet,
+            SpatialContext2D spatialContext, CancellationToken token = default, Action<string>? report = null)
+        {
+            var tree = new GH_Structure<GH_Curve>();
+            if (!SpatialReferenceTransform.TryCreateXYTransform("EPSG:4326", spatialContext.ResolvedSrs, out var transform))
+                throw new InvalidOperationException("OSM plan curves require a supported project coordinate system.");
+            var planZ = ResolveSharedPlanElevation(dataSet, spatialContext);
+
+            void AddCurve(IReadOnlyList<Coordinate2D> points, GH_Path path, bool closed, string category, long id)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!RhinoSpatialContextTools.TryTransformPolyline(points, spatialContext, "EPSG:4326", planZ,
+                    closed, out var polyline, transform) || polyline.Count < (closed ? 4 : 2))
+                {
+                    report?.Invoke($"{category} {id}: the plan curve could not be placed.");
+                    return;
+                }
+                var curve = new PolylineCurve(polyline);
+                if (!curve.IsValid || closed && !curve.IsClosed)
+                {
+                    curve.Dispose();
+                    report?.Invoke($"{category} {id}: the plan curve is not valid.");
+                    return;
+                }
+                tree.Append(new GH_Curve(curve), path);
+            }
+
+            void AddAreas(IReadOnlyList<OsmAreaFeature> areas, int outputIndex, string category)
+            {
+                for (var featureIndex = 0; featureIndex < areas.Count; featureIndex++)
+                {
+                    var area = areas[featureIndex];
+                    for (var ringIndex = 0; ringIndex < area.OuterRings.Count; ringIndex++)
+                        AddCurve(area.OuterRings[ringIndex].Points,
+                            new GH_Path(new[] { outputIndex, featureIndex, 0, ringIndex }), true, category, area.Id);
+                    for (var ringIndex = 0; ringIndex < area.InnerRings.Count; ringIndex++)
+                        AddCurve(area.InnerRings[ringIndex].Points,
+                            new GH_Path(new[] { outputIndex, featureIndex, 1, ringIndex }), true, category, area.Id);
+                }
+            }
+
+            void AddLines(IReadOnlyList<OsmLinearFeature> lines, int outputIndex, string category)
+            {
+                for (var featureIndex = 0; featureIndex < lines.Count; featureIndex++)
+                    AddCurve(lines[featureIndex].CenterLine.Points,
+                        new GH_Path(new[] { outputIndex, featureIndex, 0 }), false, category, lines[featureIndex].Id);
+            }
+
+            AddAreas(dataSet.Buildings, 0, "building");
+            AddLines(dataSet.Roads, 1, "road");
+            AddAreas(dataSet.WaterAreas, 2, "water");
+            AddAreas(dataSet.GreenAreas, 3, "green area");
+            AddLines(dataSet.Rails, 4, "rail");
+            return tree;
+        }
+
+        private static double ResolveSharedPlanElevation(OsmDataSet dataSet, SpatialContext2D spatialContext)
+        {
+            if (!spatialContext.UseAbsoluteCoordinates) return 0.0;
+            IEnumerable<Coordinate2D> Points()
+            {
+                foreach (var area in dataSet.Buildings.Concat(dataSet.WaterAreas).Concat(dataSet.GreenAreas))
+                foreach (var ring in area.OuterRings.Concat(area.InnerRings))
+                foreach (var point in ring.Points) yield return point;
+                foreach (var line in dataSet.Roads.Concat(dataSet.Rails))
+                foreach (var point in line.CenterLine.Points) yield return point;
+            }
+            return RhinoSpatialContextTools.ResolveAveragePlacedElevation(spatialContext, Points());
         }
 
         private static GH_Structure<IGH_GeometricGoo> BuildAreaTree(IReadOnlyList<OsmAreaFeature> areas, SpatialContext2D context, CancellationToken token, Action<string>? report, Action<string>? remark)
@@ -392,18 +468,91 @@ namespace RhinoSpatial
             foreach (var shell in shells)
             {
                 token.ThrowIfCancellationRequested();
-                var boundaries = new List<Curve> { CreatePolylineCurveAtZ(shell.Outer, shell.Z)! };
-                boundaries.AddRange(shell.Holes.Select(hole => (Curve)CreatePolylineCurveAtZ(hole, shell.Z)!));
-                var breps = Brep.CreatePlanarBreps(boundaries, tolerance);
-                if (breps is null || breps.Length != 1 || !breps[0].IsValid)
+                var complete = CreateCompletePolygon(shell.Outer, shell.Holes);
+                if (complete is null)
                     throw new InvalidDataException("The boundaries could not form a valid footprint with its holes.");
-                result.Add(breps[0]);
+                var candidate = OsmPolygonRepair.RepairComplete(complete, tolerance, token: token);
+                if (candidate is null)
+                    throw new InvalidDataException("The boundaries could not form a valid footprint with its holes.");
+                var useOriginal = ReferenceEquals(candidate, complete);
+                var brep = CreateFootprintBrep(candidate, shell.Z, tolerance,
+                    useOriginal ? shell.Outer : null, useOriginal ? shell.Holes : null);
+                if (brep is null && ReferenceEquals(candidate, complete))
+                {
+                    // NTS can accept a ring arrangement that Rhino's planar
+                    // solver rejects. Retry once with the same guarded repair,
+                    // but never replace a valid footprint with an equal one.
+                    var forced = OsmPolygonRepair.RepairComplete(complete, tolerance, force: true, token: token);
+                    if (forced is not null && !forced.EqualsExact(complete))
+                    {
+                        candidate = forced;
+                        brep = CreateFootprintBrep(candidate, shell.Z, tolerance);
+                    }
+                }
+                if (brep is null)
+                    throw new InvalidDataException("The boundaries could not form a valid footprint with its holes.");
+                if (!ReferenceEquals(candidate, complete)) repairedBoundaries++;
+                result.Add(brep);
             }
             if (result.Count == 0) throw new InvalidDataException("No usable outer boundary was provided.");
             if (repairedBoundaries > 0)
-                remark?.Invoke($"repaired {repairedBoundaries} invalid projected {(repairedBoundaries == 1 ? "boundary" : "boundaries")} with a zero-buffer");
+                remark?.Invoke($"repaired {repairedBoundaries} complete projected {(repairedBoundaries == 1 ? "footprint" : "footprints")} with bounded boundary repair");
             return result;
         }
+
+        private static NtsPolygon? CreateCompletePolygon(Polyline outer, IReadOnlyList<Polyline> holes)
+        {
+            try
+            {
+                if (!TryCreatePolygonRegion(outer, out var outerRegion) || outerRegion is not NtsPolygon outerPolygon)
+                    return null;
+                var holeRings = new List<NtsLinearRing>();
+                foreach (var hole in holes)
+                {
+                    if (!TryCreatePolygonRegion(hole, out var holeRegion) || holeRegion is not NtsPolygon holePolygon)
+                        return null;
+                    holeRings.Add((NtsLinearRing)holePolygon.ExteriorRing);
+                }
+                return new NtsPolygon((NtsLinearRing)outerPolygon.ExteriorRing, holeRings.ToArray());
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or TopologyException)
+            {
+                return null;
+            }
+        }
+
+        private static Brep? CreateFootprintBrep(NtsPolygon polygon, double z, double tolerance,
+            Polyline? originalOuter = null, IReadOnlyList<Polyline>? originalHoles = null)
+        {
+            var curves = new List<Curve>();
+            try
+            {
+                var exterior = originalOuter is null
+                    ? CreatePolylineCurveAtZ(ToXyPolyline(polygon.ExteriorRing), z)
+                    : CreatePolylineCurveAtZ(originalOuter, z);
+                if (exterior is null) return null;
+                curves.Add(exterior);
+                for (var i = 0; i < polygon.NumInteriorRings; i++)
+                {
+                    var hole = originalHoles is null
+                        ? CreatePolylineCurveAtZ(ToXyPolyline(polygon.GetInteriorRingN(i)), z)
+                        : CreatePolylineCurveAtZ(originalHoles[i], z);
+                    if (hole is null) return null;
+                    curves.Add(hole);
+                }
+                var breps = Brep.CreatePlanarBreps(curves, tolerance);
+                if (breps is { Length: 1 } && breps[0].IsValid) return breps[0];
+                if (breps is not null) foreach (var brep in breps) brep.Dispose();
+                return null;
+            }
+            finally
+            {
+                foreach (var curve in curves) curve.Dispose();
+            }
+        }
+
+        private static Polyline ToXyPolyline(NtsLineString ring) =>
+            new(ring.Coordinates.Select(point => new Point3d(point.X, point.Y, 0)));
 
         private static bool TryTransformRing(
             IReadOnlyList<Coordinate2D> sourcePoints,
@@ -509,7 +658,7 @@ namespace RhinoSpatial
             roadRegion = null!;
 
             if (centerLine.Count > processor.Policy.MaximumOperationCoordinates)
-                throw new ServiceLimitException("An OSM road centerline exceeds the coordinate budget. Select a smaller area.");
+                throw new ServiceLimitException($"An OSM road centerline exceeds the coordinate budget ({centerLine.Count} > {processor.Policy.MaximumOperationCoordinates} points). Reduce the connected road group or select a smaller area.");
             if (!TryCreateLineString(centerLine, out var lineString))
             {
                 return false;
@@ -523,7 +672,7 @@ namespace RhinoSpatial
                 MitreLimit = 2.0
             };
 
-            var candidate = processor.Buffer(lineString, width * 0.5, bufferParameters, token);
+            var candidate = processor.Buffer(lineString, width * 0.5, bufferParameters, token, category: "road");
             if (candidate is null || candidate.IsEmpty)
             {
                 return false;
@@ -658,13 +807,24 @@ namespace RhinoSpatial
 
         private static void AppendPlanGeometry(GH_Structure<IGH_GeometricGoo> tree, NtsGeometry geometry,
             OsmGeometryPolicy policy, double z, double tolerance, double holeAreaThreshold, ref int pathIndex, string category,
-            Action<string>? report, CancellationToken token)
+            Action<string>? report, CancellationToken token, Action<string>? remark = null)
         {
             foreach (var polygon in Polygons(geometry))
             {
                 token.ThrowIfCancellationRequested();
                 var index = pathIndex++;
-                if (!TryAppendPlanPolygon(tree, polygon, policy, z, tolerance, holeAreaThreshold, index, token))
+                var appended = TryAppendPlanPolygon(tree, polygon, policy, z, tolerance, holeAreaThreshold, index, token);
+                if (!appended && category == "water")
+                {
+                    var repaired = OsmPolygonRepair.RepairComplete(polygon, tolerance, force: true, policy: policy, token: token);
+                    if (repaired is not null && !repaired.EqualsExact(polygon))
+                    {
+                        appended = TryAppendPlanPolygon(tree, repaired, policy, z, tolerance, holeAreaThreshold, index, token);
+                        if (appended)
+                            remark?.Invoke($"{category} region {index + 1}: repaired complete planar boundaries with bounded boundary repair");
+                    }
+                }
+                if (!appended)
                     report?.Invoke($"{category} region {index + 1}: the boundaries could not form a valid planar surface.");
                 token.ThrowIfCancellationRequested();
             }
@@ -831,7 +991,7 @@ namespace RhinoSpatial
         private static bool ShouldKeepRoadHole(NtsLineString interiorRing, double holeAreaThreshold) =>
             holeAreaThreshold <= 0 || NetTopologySuite.Algorithm.Area.OfRing(interiorRing.CoordinateSequence) >= holeAreaThreshold;
 
-        private static double ResolveBuildingHeight(IReadOnlyDictionary<string, string?> tags)
+        internal static double ResolveBuildingHeight(IReadOnlyDictionary<string, string?> tags)
         {
             if (TryGetTagLength(tags, "height", out var heightMeters))
             {
@@ -851,7 +1011,7 @@ namespace RhinoSpatial
             return DefaultBuildingHeight;
         }
 
-        private static double ResolveBuildingMinHeight(IReadOnlyDictionary<string, string?> tags)
+        internal static double ResolveBuildingMinHeight(IReadOnlyDictionary<string, string?> tags)
         {
             if (TryGetTagLength(tags, "min_height", out var minHeightMeters))
             {
@@ -866,7 +1026,7 @@ namespace RhinoSpatial
             return 0.0;
         }
 
-        private static double ResolveRoadWidth(IReadOnlyDictionary<string, string?> tags)
+        internal static double ResolveRoadWidth(IReadOnlyDictionary<string, string?> tags)
         {
             if (TryGetTagLength(tags, "width", out var widthMeters))
             {

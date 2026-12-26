@@ -207,6 +207,32 @@ internal static class OsmTileClientChecks
                 Need(threw, "Malformed TileJSON did not throw InvalidDataException.");
             });
 
+            await Check("A reported world-copy context requests its equivalent real tiles", async () =>
+            {
+                var reported = new BoundingBox2D(-216.531386, -5.509288, -216.488299, -5.479215);
+                var worldTiles = new Dictionary<string, byte[]>(tiles, StringComparer.Ordinal);
+                var payload = tiles.Values.First();
+                var expected = new HashSet<(int X, int Y)>();
+                for (var y = 8441; y <= 8443; y++)
+                for (var x = 14721; x <= 14723; x++)
+                {
+                    worldTiles[$"14/{x}/{y}.pbf"] = payload;
+                    expected.Add((x, y));
+                }
+                var worldHandler = new Handler(tileJson, worldTiles);
+                using var worldHttp = new HttpClient(worldHandler);
+                var worldClient = new OsmTileClient(worldHttp, cacheDirectory: Path.Combine(cacheDirectory, "world-copy"));
+                var result = await worldClient.LoadTilesAsync(new OsmTileRequestOptions
+                {
+                    SourceUrl = TemplateUrl,
+                    BoundingBox4326 = reported
+                }, NeededLayers);
+                Need(result.Tiles.Count == expected.Count && result.Tiles.All(tile => expected.Contains((tile.X, tile.Y))),
+                    $"The world-copy context requested the wrong tiles: {string.Join(";", result.Tiles.Select(tile => $"{tile.X}/{tile.Y}"))}.");
+                Need(worldHandler.TileCalls == expected.Count,
+                    $"Expected {expected.Count} real tile requests, got {worldHandler.TileCalls}.");
+            });
+
             Console.WriteLine($"OSM tile client checks passed ({checks} cases).");
         }
         finally

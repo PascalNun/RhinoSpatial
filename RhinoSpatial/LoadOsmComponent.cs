@@ -32,6 +32,12 @@ namespace RhinoSpatial
 
             public GH_Structure<IGH_GeometricGoo> Rail { get; init; } = new();
 
+            public GH_Structure<GH_Curve> PlanCurves { get; init; } = new();
+
+            public GH_Structure<GH_String> Attributes { get; init; } = new();
+
+            internal IReadOnlyList<OsmMetadataRecord> Metadata { get; init; } = Array.Empty<OsmMetadataRecord>();
+
             public string Status { get; init; } = string.Empty;
 
             public GH_RuntimeMessageLevel? MessageLevel { get; init; }
@@ -52,6 +58,10 @@ namespace RhinoSpatial
             public bool IncludeGreen { get; init; }
 
             public bool IncludeRail { get; init; }
+
+            public bool IncludePlanCurves { get; init; }
+
+            public bool IncludeAttributeTree { get; init; }
         }
 
         public LoadOsmComponent()
@@ -73,6 +83,8 @@ namespace RhinoSpatial
             pManager.AddBooleanParameter("Water", "Water", "Include water area and waterway context.", GH_ParamAccess.item, false);
             pManager.AddBooleanParameter("Green", "Green", "Include merged green and landscape context.", GH_ParamAccess.item, false);
             pManager.AddBooleanParameter("Rail", "Rail", "Include rail corridor context.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Plan Curves", "Plan Curves", "Output flat 2D source boundaries and centerlines at one shared plan elevation.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Attribute Tree", "Attribute Tree", "Output curated OSM attributes as a text tree aligned with the geometry branches.", GH_ParamAccess.item, false);
         }
 
         public override void AddedToDocument(GH_Document document)
@@ -96,6 +108,8 @@ namespace RhinoSpatial
             pManager.AddGeometryParameter("Green", "Green", "Merged OSM green/open landscape context.", GH_ParamAccess.tree);
             pManager.AddGeometryParameter("Rail", "Rail", "Curated OSM rail context.", GH_ParamAccess.tree);
             pManager.AddTextParameter("Status", "Status", "Status information from the OSM loader.", GH_ParamAccess.item);
+            pManager.AddCurveParameter("Plan Curves", "Plan Curves", "Flat 2D OSM source boundaries and centerlines at a shared plan elevation; empty unless enabled.", GH_ParamAccess.tree);
+            pManager.AddTextParameter("Attributes", "Attributes", "Curated OSM attributes aligned with geometry output branches; empty unless enabled.", GH_ParamAccess.tree);
         }
 
         protected override void SolveInstance(IGH_DataAccess dataAccess)
@@ -130,16 +144,57 @@ namespace RhinoSpatial
                 }
 
                 var scale = RhinoSpatialModelUnits.OutputScale(requestData.SpatialContext);
-                dataAccess.SetDataTree(0, RhinoSpatialModelUnits.Tree(result.Buildings, scale));
-                dataAccess.SetDataTree(1, RhinoSpatialModelUnits.Tree(result.Roads, scale));
-                dataAccess.SetDataTree(2, RhinoSpatialModelUnits.Tree(result.Water, scale));
-                dataAccess.SetDataTree(3, RhinoSpatialModelUnits.Tree(result.Green, scale));
-                dataAccess.SetDataTree(4, RhinoSpatialModelUnits.Tree(result.Rail, scale));
+                var buildings = RhinoSpatialModelUnits.Tree(result.Buildings, scale);
+                var roads = RhinoSpatialModelUnits.Tree(result.Roads, scale);
+                var water = RhinoSpatialModelUnits.Tree(result.Water, scale);
+                var green = RhinoSpatialModelUnits.Tree(result.Green, scale);
+                var rail = RhinoSpatialModelUnits.Tree(result.Rail, scale);
+                var planCurves = RhinoSpatialModelUnits.Tree(result.PlanCurves, scale);
+                RhinoSpatialOsmMetadata.Attach(result.Metadata, buildings, roads, water, green, rail, planCurves);
+                dataAccess.SetDataTree(0, buildings);
+                dataAccess.SetDataTree(1, roads);
+                dataAccess.SetDataTree(2, water);
+                dataAccess.SetDataTree(3, green);
+                dataAccess.SetDataTree(4, rail);
                 dataAccess.SetData(5, result.Status);
+                dataAccess.SetDataTree(6, planCurves);
+                dataAccess.SetDataTree(7, result.Attributes);
             }
             catch (Exception ex)
             {
                 AddRuntimeMessage(GH_RuntimeMessageLevel.Error, ex.Message);
+            }
+        }
+
+        public override void BakeGeometry(Rhino.RhinoDoc doc, List<Guid> objIds)
+        {
+            base.BakeGeometry(doc, objIds);
+            CopyOsmUserStrings(doc, objIds);
+        }
+
+        public override void BakeGeometry(Rhino.RhinoDoc doc, Rhino.DocObjects.ObjectAttributes att, List<Guid> objIds)
+        {
+            base.BakeGeometry(doc, att, objIds);
+            CopyOsmUserStrings(doc, objIds);
+        }
+
+        private static void CopyOsmUserStrings(Rhino.RhinoDoc doc, IEnumerable<Guid> objIds)
+        {
+            foreach (var id in objIds)
+            {
+                var item = doc.Objects.FindId(id);
+                if (item?.Geometry is null) continue;
+                var changed = false;
+                var userStrings = item.Geometry.GetUserStrings();
+                foreach (var keyObject in userStrings)
+                {
+                    if (keyObject is not string key || !key.StartsWith(RhinoSpatialOsmMetadata.KeyPrefix, StringComparison.Ordinal)) continue;
+                    var value = userStrings[key];
+                    if (!item.Attributes.SetUserString(key, value))
+                        throw new InvalidOperationException($"OSM metadata '{key}' could not be preserved while baking.");
+                    changed = true;
+                }
+                if (changed) item.CommitChanges();
             }
         }
 
@@ -158,6 +213,8 @@ namespace RhinoSpatial
             var waterInput = false;
             var greenInput = false;
             var railInput = false;
+            var planCurvesInput = false;
+            var attributeTreeInput = false;
 
             dataAccess.GetData(0, ref baseUrl);
             dataAccess.GetData(1, ref spatialContextText);
@@ -166,6 +223,8 @@ namespace RhinoSpatial
             dataAccess.GetData(4, ref waterInput);
             dataAccess.GetData(5, ref greenInput);
             dataAccess.GetData(6, ref railInput);
+            dataAccess.GetData(7, ref planCurvesInput);
+            dataAccess.GetData(8, ref attributeTreeInput);
 
             var includeBuildings = buildingsInput;
             var includeRoads = roadsInput;
@@ -214,6 +273,8 @@ namespace RhinoSpatial
                     "Recovered Load OSM from an older input layout. Replacing the component once will remove this compatibility fallback.");
 
                 baseUrl = null;
+                planCurvesInput = false;
+                attributeTreeInput = false;
             }
 
             requestData = new RequestData
@@ -224,7 +285,9 @@ namespace RhinoSpatial
                 IncludeRoads = includeRoads,
                 IncludeWater = includeWater,
                 IncludeGreen = includeGreen,
-                IncludeRail = includeRail
+                IncludeRail = includeRail,
+                IncludePlanCurves = planCurvesInput,
+                IncludeAttributeTree = attributeTreeInput
             };
 
             return true;
@@ -245,6 +308,12 @@ namespace RhinoSpatial
                 };
             }
 
+            // The map helper can persist a world-copy longitude (for example
+            // -216° instead of 143°). Use the same ordinary interval for tile
+            // selection, clipping and enrichment, then align the output branch
+            // with the resolved context before transforming geometry.
+            var contextBoundingBox = queryBoundingBox;
+            queryBoundingBox = OsmLongitudeInterval.Normalize(queryBoundingBox);
             var timer = System.Diagnostics.Stopwatch.StartNew();
             var layerFilter = new HashSet<string>(StringComparer.Ordinal);
             if (requestData.IncludeBuildings) layerFilter.Add("building");
@@ -275,6 +344,9 @@ namespace RhinoSpatial
                 enrichmentMilliseconds = enrichmentTimer.ElapsedMilliseconds;
             }
 
+            var outputShift = OsmLongitudeInterval.ResolveOutputShift(
+                requestData.SpatialContext, contextBoundingBox, queryBoundingBox);
+            dataSet = OsmLongitudeInterval.ShiftGeometry(dataSet, outputShift);
             var dataMilliseconds = timer.ElapsedMilliseconds;
             timer.Restart();
             // The tile client enforces its own network deadline; geometry gets a
@@ -361,7 +433,7 @@ namespace RhinoSpatial
                 : new GH_Structure<IGH_GeometricGoo>();
             progress("OSM: water geometry");
             var waterTree = requestData.IncludeWater
-                ? RhinoSpatialOsmOutputBuilder.BuildWaterTreePrepared(dataSet.WaterAreas, requestData.SpatialContext, token, ReportGeometry, topology, complete ? _waterPlan : null)
+                ? RhinoSpatialOsmOutputBuilder.BuildWaterTreePrepared(dataSet.WaterAreas, requestData.SpatialContext, token, ReportGeometry, topology, complete ? _waterPlan : null, ReportGeometryRemark)
                 : new GH_Structure<IGH_GeometricGoo>();
             progress("OSM: green geometry");
             var greenTree = requestData.IncludeGreen
@@ -371,6 +443,14 @@ namespace RhinoSpatial
             var railTree = requestData.IncludeRail
                 ? RhinoSpatialOsmOutputBuilder.BuildRailTree(dataSet.Rails, requestData.SpatialContext, token)
                 : new GH_Structure<IGH_GeometricGoo>();
+            progress("OSM: plan curves");
+            var planCurveTree = requestData.IncludePlanCurves
+                ? RhinoSpatialOsmOutputBuilder.BuildPlanCurveTree(dataSet, requestData.SpatialContext, token, ReportGeometry)
+                : new GH_Structure<GH_Curve>();
+            var metadata = RhinoSpatialOsmMetadata.CreateRecords(dataSet, buildingTree, roadTree, waterTree, greenTree, railTree, planCurveTree);
+            var attributeTree = requestData.IncludeAttributeTree
+                ? RhinoSpatialOsmMetadata.BuildAttributeTree(metadata)
+                : new GH_Structure<GH_String>();
 
             if (geometryRemarkCount > 0)
             {
@@ -392,7 +472,7 @@ namespace RhinoSpatial
             var timingNote = $" Data: {dataMilliseconds} ms;" +
                 (enrichmentMilliseconds > 0 ? $" Enrichment: {enrichmentMilliseconds} ms;" : "") +
                 $" geometry: {timer.ElapsedMilliseconds} ms; {totalFeatureCount} source features.";
-            var topologyNote = $" Topology groups: {topology.Statistics.Groups}; operations: {topology.Statistics.UnionOperations + topology.Statistics.BufferOperations + topology.Statistics.DifferenceOperations}; peak input: {topology.Statistics.PeakOperationInputCoordinates} points; topology: {topology.Statistics.TopologyMilliseconds:0} ms.";
+            var topologyNote = $" Topology groups: {topology.Statistics.Groups}; operations: {topology.Statistics.UnionOperations + topology.Statistics.BufferOperations + topology.Statistics.DifferenceOperations + topology.Statistics.IntersectionOperations}; peak input: {topology.Statistics.PeakOperationInputCoordinates} points; topology: {topology.Statistics.TopologyMilliseconds:0} ms.";
             if (topology.Statistics.RoadBlocks > 0) topologyNote += $" Processed {topology.Statistics.RoadBlocks} enclosed road blocks separately.";
             if (topology.Statistics.ReusedLayers > 0) topologyNote += $" Reused {topology.Statistics.ReusedLayers} plan layer(s) at the current elevation.";
             var geometryNote = geometryFailures == 0 ? "" : $" Skipped {geometryFailures} OSM feature(s) during geometry conversion: {string.Join("; ", geometryNotes)}.";
@@ -409,6 +489,9 @@ namespace RhinoSpatial
                 Water = waterTree,
                 Green = greenTree,
                 Rail = railTree,
+                PlanCurves = planCurveTree,
+                Attributes = attributeTree,
+                Metadata = metadata,
                 Status = totalFeatureCount == 0
                     ? "No OSM geometry was returned inside the current Spatial Context. " + dataSet.StatusNote + geometryNote
                     : $"{BuildStatusMessage(requestData, dataSet)} {sourceNote}.{timingNote}{detailNote}{geometryNote}",
@@ -518,6 +601,8 @@ namespace RhinoSpatial
             }
 
             Params.Input[0].Optional = true;
+            if (Params.Input.Count > 7) Params.Input[7].Optional = true;
+            if (Params.Input.Count > 8) Params.Input[8].Optional = true;
         }
 
         private static bool TryGetLegacySpatialContext(string? text, out SpatialContext2D spatialContext)

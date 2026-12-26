@@ -618,19 +618,62 @@
       };
     }
 
+    function normalizeLongitude(value) {
+      let normalized = value % 360;
+      if (normalized < -180) normalized += 360;
+      else if (normalized > 180) normalized -= 360;
+      return normalized;
+    }
+
+    function normalizedSelection(bounds) {
+      const west = bounds.getWest();
+      const east = bounds.getEast();
+      const south = bounds.getSouth();
+      const north = bounds.getNorth();
+      if (![west, east, south, north].every((value) => Number.isFinite(value)) || west > east) {
+        return null;
+      }
+      const width = east - west;
+      if (width > 360) return null;
+      if (width === 360) return { west: -180, east: 180, south, north };
+      if (west >= -180 && east <= 180) return { west, east, south, north };
+
+      // Leaflet can report a rectangle on an adjacent world copy. Shift both
+      // endpoints together so the published geographic and projected bounds
+      // describe the same place; never clamp the endpoints independently.
+      const shift = normalizeLongitude(west) - west;
+      for (const candidateShift of [shift, shift - 360, shift + 360]) {
+        const minX = west + candidateShift;
+        const maxX = east + candidateShift;
+        if (minX >= -180 && maxX <= 180) {
+          return { west: minX, east: maxX, south, north };
+        }
+      }
+      return null;
+    }
+
     function updateBoundingBox(layer) {
       const bounds = layer.getBounds();
-      const minX4326 = formatCoordinate(bounds.getWest());
-      const minY4326 = formatCoordinate(bounds.getSouth());
-      const maxX4326 = formatCoordinate(bounds.getEast());
-      const maxY4326 = formatCoordinate(bounds.getNorth());
+      const normalized = normalizedSelection(bounds);
+      if (!normalized) {
+        setStatus("This selection crosses the antimeridian or has invalid bounds. Choose a non-wrapped area; the selection was not sent to RhinoSpatial.");
+        return;
+      }
+      const selectionBounds = L.latLngBounds(
+        L.latLng(normalized.south, normalized.west),
+        L.latLng(normalized.north, normalized.east)
+      );
+      const minX4326 = formatCoordinate(normalized.west);
+      const minY4326 = formatCoordinate(normalized.south);
+      const maxX4326 = formatCoordinate(normalized.east);
+      const maxY4326 = formatCoordinate(normalized.north);
 
-      const projectedBounds25832 = buildProjectedBounds(bounds, "EPSG:25832");
-      const projectedBounds25833 = buildProjectedBounds(bounds, "EPSG:25833");
-      const projectedBounds27700 = buildProjectedBounds(bounds, "EPSG:27700");
-      const projectedBounds4283 = buildProjectedBounds(bounds, "EPSG:4283");
-      const projectedBounds7844 = buildProjectedBounds(bounds, "EPSG:7844");
-      const projectedBounds3857 = buildProjectedBounds(bounds, "EPSG:3857");
+      const projectedBounds25832 = buildProjectedBounds(selectionBounds, "EPSG:25832");
+      const projectedBounds25833 = buildProjectedBounds(selectionBounds, "EPSG:25833");
+      const projectedBounds27700 = buildProjectedBounds(selectionBounds, "EPSG:27700");
+      const projectedBounds4283 = buildProjectedBounds(selectionBounds, "EPSG:4283");
+      const projectedBounds7844 = buildProjectedBounds(selectionBounds, "EPSG:7844");
+      const projectedBounds3857 = buildProjectedBounds(selectionBounds, "EPSG:3857");
 
       bbox4326.value = `${minX4326},${minY4326},${maxX4326},${maxY4326}`;
       bbox25832.value = `${formatProjectedCoordinate(projectedBounds25832.minX)},${formatProjectedCoordinate(projectedBounds25832.minY)},${formatProjectedCoordinate(projectedBounds25832.maxX)},${formatProjectedCoordinate(projectedBounds25832.maxY)}`;

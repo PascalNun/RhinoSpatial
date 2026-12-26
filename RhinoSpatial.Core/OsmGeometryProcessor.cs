@@ -39,6 +39,7 @@ public sealed class OsmGeometryStatistics
     public int UnionOperations { get; internal set; }
     public int BufferOperations { get; internal set; }
     public int DifferenceOperations { get; internal set; }
+    public int IntersectionOperations { get; internal set; }
     public long PeakOperationInputCoordinates { get; internal set; }
     public int PeakOperationOutputCoordinates { get; internal set; }
     public double PartitionMilliseconds { get; internal set; }
@@ -294,32 +295,40 @@ public sealed class OsmGeometryProcessor
 
     // Only the validated union and subsequent checked offset results reach here.
     private Geometry Offset(Geometry input, double distance, BufferParameters parameters, CancellationToken token) =>
-        Call("buffer", new[] { input }, () => BufferOp.Buffer(input, distance, parameters), token, validated: true);
+        Call("buffer", new[] { input }, () => BufferOp.Buffer(input, distance, parameters), token, validated: true, category: "road");
 
-    public Geometry Buffer(Geometry geometry, double distance, BufferParameters parameters, CancellationToken token = default)
+    public Geometry Buffer(Geometry geometry, double distance, BufferParameters parameters, CancellationToken token = default,
+        string? category = null)
     {
         if (!double.IsFinite(distance)) throw new ArgumentOutOfRangeException(nameof(distance));
         ArgumentNullException.ThrowIfNull(parameters);
-        return Call("buffer", new[] { geometry }, () => BufferOp.Buffer(geometry, distance, parameters), token);
+        return Call("buffer", new[] { geometry }, () => BufferOp.Buffer(geometry, distance, parameters), token, category: category);
     }
 
     public Geometry Difference(Geometry left, Geometry right, CancellationToken token = default) =>
         Call("difference", new[] { left, right }, () => left.Difference(right), token);
 
-    private Geometry Call(string operation, IReadOnlyList<Geometry> input, Func<Geometry> run, CancellationToken token, bool validated = false)
+    public Geometry Intersection(Geometry left, Geometry right, CancellationToken token = default) =>
+        Call("intersection", new[] { left, right }, () => left.Intersection(right), token);
+
+    private Geometry Call(string operation, IReadOnlyList<Geometry> input, Func<Geometry> run, CancellationToken token,
+        bool validated = false, string? category = null)
     {
         token.ThrowIfCancellationRequested(); long coordinates = 0;
+        var label = category is null ? $"OSM {operation}" : $"OSM {category} {operation}";
         foreach (var geometry in input)
         {
-            if (!validated) ValidateInput(geometry, token);
+            if (!validated) ValidateInput(geometry, token, label: label);
             coordinates += geometry.NumPoints;
             if (coordinates > Policy.MaximumOperationCoordinates)
-                throw new ServiceLimitException($"OSM {operation} exceeds its per-operation coordinate budget. Select a smaller area.");
+                throw new ServiceLimitException($"{label} exceeds its per-operation coordinate budget ({coordinates} > {Policy.MaximumOperationCoordinates} points). " +
+                    (category == "road" ? "Reduce the connected road group or select a smaller area." : "Select a smaller area."));
         }
         _progress?.Invoke($"OSM geometry: {operation}"); token.ThrowIfCancellationRequested();
         Statistics.PeakOperationInputCoordinates = Math.Max(Statistics.PeakOperationInputCoordinates, coordinates);
         if (operation == "union") Statistics.UnionOperations++;
         else if (operation == "buffer") Statistics.BufferOperations++;
+        else if (operation == "intersection") Statistics.IntersectionOperations++;
         else Statistics.DifferenceOperations++;
         Geometry result; var timer = Stopwatch.StartNew();
         try { result = run(); }
@@ -328,18 +337,20 @@ public sealed class OsmGeometryProcessor
         finally { Statistics.TopologyMilliseconds += timer.Elapsed.TotalMilliseconds; }
         token.ThrowIfCancellationRequested();
         if (result is null || result.NumPoints > Policy.MaximumOutputCoordinates)
-            throw new ServiceLimitException($"OSM {operation} exceeded its output coordinate budget. No truncated geometry was returned.");
-        ValidateInput(result, token, Policy.MaximumOutputCoordinates);
+            throw new ServiceLimitException($"{label} exceeded its output coordinate budget ({result?.NumPoints ?? 0} > {Policy.MaximumOutputCoordinates} points). No truncated geometry was returned.");
+        ValidateInput(result, token, Policy.MaximumOutputCoordinates, label);
         token.ThrowIfCancellationRequested();
         Statistics.PeakOperationOutputCoordinates = Math.Max(Statistics.PeakOperationOutputCoordinates, result.NumPoints);
         return result;
     }
 
-    private void ValidateInput(Geometry geometry, CancellationToken token, int? maximum = null)
+    private void ValidateInput(Geometry geometry, CancellationToken token, int? maximum = null, string? label = null)
     {
         ArgumentNullException.ThrowIfNull(geometry);
-        if (geometry.NumPoints < 0 || geometry.NumPoints > (maximum ?? Policy.MaximumOperationCoordinates))
-            throw new ServiceLimitException("An OSM geometry exceeds the per-operation coordinate budget. Select a smaller area.");
+        var limit = maximum ?? Policy.MaximumOperationCoordinates;
+        if (geometry.NumPoints < 0 || geometry.NumPoints > limit)
+            throw new ServiceLimitException($"{label ?? "An OSM geometry"} exceeds the per-operation coordinate budget ({geometry.NumPoints} > {limit} points). " +
+                (label == "OSM road buffer" ? "Reduce the connected road group or select a smaller area." : "Select a smaller area."));
         var filter = new FiniteCoordinates(token); geometry.Apply(filter);
         token.ThrowIfCancellationRequested();
         if (!geometry.IsValid) throw new InvalidDataException("OSM topology operations require valid input geometry.");

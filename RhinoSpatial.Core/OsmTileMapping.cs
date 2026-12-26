@@ -41,27 +41,34 @@ public static class OsmTileMapping
         { "rail", "light_rail", "tram", "narrow_gauge" };
     private static readonly HashSet<string> WaterClasses = new(StringComparer.Ordinal)
         { "lake", "pond", "river", "canal", "reservoir" };
+    // OsmAreaFeature requires a numeric id. Zero is only an internal sentinel
+    // for merged ocean parts; metadata omits ProviderId for tile-stitched source.
+    private const long NoProviderId = 0L;
+
+    private readonly record struct ContributorKey(int Zoom, int TileX, int TileY, string Layer, int FeatureOrdinal);
 
     private sealed class PolygonCandidate
     {
         internal PolygonCandidate(string category, long id, Dictionary<string, string?> tags,
-            int tileX, int tileY, MvtPolygon polygon)
+            ContributorKey contributor, MvtPolygon polygon)
         {
             Category = category;
             Id = id;
             Tags = tags;
-            TileX = tileX;
-            TileY = tileY;
+            Contributor = contributor;
             Polygon = polygon;
         }
 
         internal string Category { get; }
         internal long Id { get; }
         internal Dictionary<string, string?> Tags { get; }
-        internal int TileX { get; }
-        internal int TileY { get; }
+        internal ContributorKey Contributor { get; }
+        internal int TileX => Contributor.TileX;
+        internal int TileY => Contributor.TileY;
         internal MvtPolygon Polygon { get; }
     }
+
+    private sealed record OceanMapResult(long Coordinates, int Features, List<OsmAreaFeature> Areas);
 
     private sealed class LineGroup
     {
@@ -77,19 +84,22 @@ public static class OsmTileMapping
     {
         ArgumentNullException.ThrowIfNull(load);
         ArgumentNullException.ThrowIfNull(options);
+        options = options with { BoundingBox4326 = OsmLongitudeInterval.Normalize(options.BoundingBox4326) };
         policy ??= new ServiceRequestPolicy();
         var parseTimer = System.Diagnostics.Stopwatch.StartNew();
         var notes = new List<string>();
         var repairedFeatures = 0;
         var undergroundRoads = 0;
         var candidates = new List<PolygonCandidate>();
+        var oceanCandidates = new List<PolygonCandidate>();
         var lineGroups = new Dictionary<(string Category, long Id), LineGroup>();
         var syntheticId = long.MinValue;
 
         foreach (var tile in load.Tiles)
         foreach (var layer in tile.Layers)
-        foreach (var feature in layer.Features)
+        for (var featureOrdinal = 0; featureOrdinal < layer.Features.Count; featureOrdinal++)
         {
+            var feature = layer.Features[featureOrdinal];
             token.ThrowIfCancellationRequested();
             var id = feature.HasId ? checked((long)feature.Id) : syntheticId--;
             var cls = Tag(feature.Tags, "class");
@@ -103,7 +113,7 @@ public static class OsmTileMapping
                 var minHeight = Number(feature.Tags, "render_min_height");
                 if (height > 0) tags["height"] = height.ToString(CultureInfo.InvariantCulture);
                 if (minHeight > 0) tags["min_height"] = minHeight.ToString(CultureInfo.InvariantCulture);
-                AddPolygonCandidates(candidates, "building", id, tags, tile, layer, feature, token);
+                AddPolygonCandidates(candidates, "building", id, tags, tile, layer, feature, featureOrdinal, token);
             }
             else if (layer.Name == "transportation" && feature.Type == MvtGeometryType.Line)
             {
@@ -135,11 +145,13 @@ public static class OsmTileMapping
             }
             else if (layer.Name == "water" && options.IncludeWater && feature.Type == MvtGeometryType.Polygon)
             {
-                if (cls is null || !WaterClasses.Contains(cls)) continue;
+                if (cls is null || !WaterClasses.Contains(cls) && cls != "ocean") continue;
                 if (Truthy(feature.Tags, "intermittent") || Tag(feature.Tags, "brunnel") == "tunnel") continue;
                 var tags = new Dictionary<string, string?>(StringComparer.Ordinal)
                     { ["natural"] = "water", ["water"] = cls };
-                AddPolygonCandidates(candidates, "water", id, tags, tile, layer, feature, token);
+                // Ocean is stitched in a separate bounded pass. Building-style
+                // orphan-hole promotion could turn a land hole into seawater.
+                AddPolygonCandidates(cls == "ocean" ? oceanCandidates : candidates, "water", id, tags, tile, layer, feature, featureOrdinal, token);
             }
             else if (layer.Name == "landcover" && options.IncludeGreen && feature.Type == MvtGeometryType.Polygon)
             {
@@ -147,7 +159,7 @@ public static class OsmTileMapping
                 if (cls is not ("grass" or "wood")) continue;
                 var tags = new Dictionary<string, string?>(StringComparer.Ordinal);
                 if (cls == "grass") tags["landuse"] = "grass"; else tags["natural"] = "wood";
-                AddPolygonCandidates(candidates, "green", id, tags, tile, layer, feature, token);
+                AddPolygonCandidates(candidates, "green", id, tags, tile, layer, feature, featureOrdinal, token);
             }
         }
 
@@ -178,7 +190,7 @@ public static class OsmTileMapping
             token.ThrowIfCancellationRequested();
             foreach (var polygon in ClipPolygonsToBox(new List<MvtPolygon> { candidate.Polygon }, options.BoundingBox4326, notes))
                 clippedCandidates.Add(new PolygonCandidate(candidate.Category, candidate.Id, candidate.Tags,
-                    candidate.TileX, candidate.TileY, polygon));
+                    candidate.Contributor, polygon));
         }
 
         // One feature per footprint: the output builder skips a whole feature
@@ -231,6 +243,14 @@ public static class OsmTileMapping
             }
         }
 
+        if (oceanCandidates.Count > 0)
+        {
+            var ocean = MapOcean(oceanCandidates, options.BoundingBox4326, policy, coordinates, features, notes, token);
+            coordinates += ocean.Coordinates;
+            features += ocean.Features;
+            water.AddRange(ocean.Areas);
+        }
+
         if (coordinates > policy.MaximumOsmCoordinates || features > policy.MaximumOsmElements)
             throw new ServiceLimitException("The combined OSM study exceeds its geometry limit. Reduce the study area.");
 
@@ -242,6 +262,198 @@ public static class OsmTileMapping
             Metrics = load.Metrics with { ParseMilliseconds = parseTimer.ElapsedMilliseconds }
         };
     }
+
+    private static OceanMapResult MapOcean(List<PolygonCandidate> candidates, BoundingBox2D box,
+        ServiceRequestPolicy policy, long existingCoordinates, int existingFeatures, List<string> notes,
+        CancellationToken token)
+    {
+        var remainingCoordinates = policy.MaximumOsmCoordinates - existingCoordinates;
+        var remainingFeatures = policy.MaximumOsmElements - existingFeatures;
+        if (remainingCoordinates <= 0 || remainingFeatures <= 0)
+            throw new ServiceLimitException("The combined OSM study exceeds its geometry limit. Reduce the study area.");
+        var defaults = new OsmGeometryPolicy();
+        var operationCoordinates = (int)Math.Min(defaults.MaximumOperationCoordinates, remainingCoordinates);
+        var outputCoordinates = (int)Math.Min(defaults.MaximumOutputCoordinates, remainingCoordinates);
+        var geometryPolicy = new OsmGeometryPolicy
+        {
+            MaximumInputCoordinates = defaults.MaximumInputCoordinates,
+            // Input shape processing has its own established cap. The
+            // remaining output-feature allowance is checked at emission below;
+            // two fragments may legitimately stitch into one output feature.
+            MaximumGeometries = defaults.MaximumGeometries,
+            MaximumComponentCoordinates = Math.Min(defaults.MaximumComponentCoordinates,
+                Math.Min(operationCoordinates, outputCoordinates)),
+            MaximumOperationCoordinates = operationCoordinates,
+            MaximumOutputCoordinates = outputCoordinates,
+            UnionChunkCoordinates = Math.Min(defaults.UnionChunkCoordinates, operationCoordinates)
+        };
+        var processor = new OsmGeometryProcessor(geometryPolicy);
+        var fragments = new List<Polygon>();
+        var contributorKeys = new Dictionary<Geometry, ContributorKey>(ReferenceEqualityComparer.Instance);
+        var contributorInfo = new Dictionary<ContributorKey, (long Id, Dictionary<string, string?> Tags)>();
+        long clippingInputCoordinates = 0;
+        long clippedCoordinates = 0;
+        var skipped = 0;
+        var boxEnvelope = new Envelope(box.MinX, box.MaxX, box.MinY, box.MaxY);
+        var clip = BoxPolygon(box);
+        foreach (var candidate in candidates)
+        {
+            token.ThrowIfCancellationRequested();
+            var envelope = RingEnvelope(candidate.Polygon.Exterior);
+            if (!Intersects(envelope.MinX, envelope.MinY, envelope.MaxX, envelope.MaxY, box)) continue;
+            Polygon source;
+            try { source = ToNtsPolygon(candidate.Polygon); }
+            catch (Exception ex) when (ex is ArgumentException or TopologyException) { skipped++; continue; }
+            if (!source.IsValid || source.IsEmpty || !FiniteCoordinates(source))
+            {
+                skipped++;
+                continue;
+            }
+            if (source.NumPoints > geometryPolicy.MaximumOperationCoordinates)
+                throw new ServiceLimitException($"An ocean fragment exceeds the per-operation coordinate budget ({source.NumPoints} > {geometryPolicy.MaximumOperationCoordinates} points). Select a smaller coastal area.");
+
+            var fullyInside = EnvContains(boxEnvelope, source.EnvelopeInternal);
+            var clipInput = source.NumPoints + (fullyInside ? 0 : clip.NumPoints);
+            if (clippingInputCoordinates + clipInput > geometryPolicy.MaximumInputCoordinates)
+                throw new ServiceLimitException($"Ocean clipping input exceeds its input coordinate budget ({clippingInputCoordinates + clipInput} > {geometryPolicy.MaximumInputCoordinates} points). Select a smaller coastal area.");
+            clippingInputCoordinates += clipInput;
+            List<Polygon> clipped;
+            if (fullyInside)
+            {
+                clipped = new List<Polygon> { source };
+            }
+            else
+            {
+                try { clipped = ExtractNtsPolygons(processor.Intersection(source, clip, token)).ToList(); }
+                catch (Exception ex) when (ex is InvalidDataException or ArgumentException or TopologyException)
+                {
+                    skipped++;
+                    continue;
+                }
+            }
+            foreach (var fragment in clipped)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!fragment.IsValid || fragment.IsEmpty || !FiniteCoordinates(fragment))
+                {
+                    skipped++;
+                    continue;
+                }
+                if (fragment.NumPoints > geometryPolicy.MaximumOperationCoordinates)
+                    throw new ServiceLimitException($"A clipped ocean fragment exceeds the per-operation coordinate budget ({fragment.NumPoints} > {geometryPolicy.MaximumOperationCoordinates} points). Select a smaller coastal area.");
+                if (clippedCoordinates + fragment.NumPoints > remainingCoordinates)
+                    throw new ServiceLimitException($"Ocean clipped output exceeds the remaining coordinate budget ({existingCoordinates + clippedCoordinates + fragment.NumPoints} > {policy.MaximumOsmCoordinates} points). Select a smaller coastal area.");
+                fragments.Add(fragment);
+                contributorKeys[fragment] = candidate.Contributor;
+                contributorInfo[candidate.Contributor] = (candidate.Id, candidate.Tags);
+                clippedCoordinates += fragment.NumPoints;
+            }
+        }
+        if (fragments.Count == 0)
+        {
+            if (skipped > 0)
+                notes.Add($"Skipped {skipped} invalid ocean fragment(s); no replacement topology was invented.");
+            return new OceanMapResult(0, 0, new List<OsmAreaFeature>());
+        }
+
+        var fragmentIndex = new STRtree<int>();
+        for (var index = 0; index < fragments.Count; index++)
+            fragmentIndex.Insert(fragments[index].EnvelopeInternal, index);
+        fragmentIndex.Build();
+        long attributionComparisons = 0;
+        var unattributedParts = 0;
+
+        HashSet<ContributorKey> ContributorsFor(Polygon part)
+        {
+            var contributors = new HashSet<ContributorKey>();
+            foreach (var fragmentIndexValue in fragmentIndex.Query(part.EnvelopeInternal))
+            {
+                token.ThrowIfCancellationRequested();
+                if (++attributionComparisons + processor.Statistics.EnvelopeComparisons > geometryPolicy.MaximumEnvelopeComparisons)
+                    throw new ServiceLimitException("Ocean provenance exceeds its envelope-comparison budget. Select a smaller coastal area.");
+                var fragment = fragments[fragmentIndexValue];
+                var operationInput = (long)part.NumPoints + fragment.NumPoints;
+                if (operationInput > geometryPolicy.MaximumOperationCoordinates)
+                    throw new ServiceLimitException($"Ocean provenance comparison exceeds its per-operation coordinate budget ({operationInput} > {geometryPolicy.MaximumOperationCoordinates} points). Select a smaller coastal area.");
+                bool overlaps;
+                try { overlaps = part.Relate(fragment).Matches("2********"); }
+                catch (Exception ex) when (ex is TopologyException or ArgumentException)
+                {
+                    throw new InvalidDataException("Ocean output provenance could not be determined from its source fragments.", ex);
+                }
+                if (overlaps) contributors.Add(contributorKeys[fragment]);
+            }
+            return contributors;
+        }
+
+        var areas = new List<OsmAreaFeature>();
+        long coordinates = 0;
+        var features = 0;
+        var stitchedGroups = 0;
+        var multiFragmentGroups = 0;
+        foreach (var group in processor.Partition(fragments, token: token))
+        {
+            token.ThrowIfCancellationRequested();
+            var merged = processor.Union(group, token);
+            var parts = ExtractNtsPolygons(merged).ToList();
+            if (group.Count > 1)
+            {
+                multiFragmentGroups++;
+                if (parts.Count == 1) stitchedGroups++;
+            }
+            var groupContributors = group.Select(geometry => contributorKeys[geometry]).Distinct().ToArray();
+            foreach (var polygon in parts)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!polygon.IsValid || polygon.IsEmpty)
+                {
+                    skipped++;
+                    continue;
+                }
+                if (polygon.NumPoints > geometryPolicy.MaximumComponentCoordinates)
+                    throw new ServiceLimitException($"Ocean stitching produced a connected water region with {polygon.NumPoints} points (limit {geometryPolicy.MaximumComponentCoordinates}). Select a smaller coastal area.");
+
+                // Provenance belongs to the emitted part, not to the whole
+                // envelope group. A nested island can therefore retain its own
+                // contributor while a genuine multi-contributor merge has no
+                // arbitrary provider id.
+                var contributors = groupContributors.Length == 1
+                    ? new HashSet<ContributorKey>(groupContributors)
+                    : ContributorsFor(polygon);
+                var details = contributors.Select(key => contributorInfo[key]).ToArray();
+                var singleContributor = details.Length == 1;
+                if (details.Length == 0) unattributedParts++;
+                var oceanId = singleContributor ? details[0].Id : NoProviderId;
+                var oceanTags = details.Length > 0 && details.All(detail => TagsEqual(detail.Tags, details[0].Tags))
+                    ? new Dictionary<string, string?>(details[0].Tags, StringComparer.Ordinal)
+                    : new Dictionary<string, string?>(StringComparer.Ordinal);
+                var sourceType = singleContributor ? "tile" : "tile-stitched";
+                var mapped = ToMvtPolygon(polygon);
+                var outer = new List<LinearRing> { new(mapped.Exterior) };
+                var inner = mapped.Interiors.Select(ring => new LinearRing(ring)).ToList();
+                var areaCoordinates = outer.Sum(ring => ring.Points.Count) + inner.Sum(ring => ring.Points.Count);
+                if (coordinates + areaCoordinates > remainingCoordinates)
+                    throw new ServiceLimitException($"Ocean output exceeds the remaining coordinate budget ({existingCoordinates + coordinates + areaCoordinates} > {policy.MaximumOsmCoordinates} points). Select a smaller coastal area.");
+                if (features >= remainingFeatures)
+                    throw new ServiceLimitException($"Ocean output exceeds the remaining feature budget ({existingFeatures + features + 1} > {policy.MaximumOsmElements} features). Select a smaller coastal area.");
+                coordinates += areaCoordinates;
+                areas.Add(new OsmAreaFeature(oceanId, outer, inner, oceanTags) { SourceType = sourceType });
+                features++;
+            }
+        }
+        if (stitchedGroups > 0)
+            notes.Add($"Stitched {stitchedGroups} ocean fragment group(s) into single connected region(s) with bounded unions.");
+        if (multiFragmentGroups > stitchedGroups)
+            notes.Add($"Processed {multiFragmentGroups - stitchedGroups} multi-fragment ocean group(s) that remained separate parts.");
+        if (unattributedParts > 0)
+            notes.Add($"Omitted provider identity for {unattributedParts} ocean output part(s) whose contributors could not be determined.");
+        if (skipped > 0 && fragments.Count > 0)
+            notes.Add($"Skipped {skipped} invalid ocean fragment(s); no replacement topology was invented.");
+        return new OceanMapResult(coordinates, features, areas);
+    }
+
+    private static bool FiniteCoordinates(Geometry geometry) =>
+        geometry.Coordinates.All(point => double.IsFinite(point.X) && double.IsFinite(point.Y));
 
     private static string? MapHighway(string? cls, bool ramp)
     {
@@ -261,14 +473,16 @@ public static class OsmTileMapping
     }
 
     private static void AddPolygonCandidates(List<PolygonCandidate> candidates, string category, long id,
-        Dictionary<string, string?> tags, OsmTileData tile, MvtLayer layer, MvtFeature feature, CancellationToken token)
+        Dictionary<string, string?> tags, OsmTileData tile, MvtLayer layer, MvtFeature feature,
+        int featureOrdinal, CancellationToken token)
     {
+        var contributor = new ContributorKey(tile.Zoom, tile.X, tile.Y, layer.Name ?? string.Empty, featureOrdinal);
         foreach (var polygon in feature.Polygons)
         {
             token.ThrowIfCancellationRequested();
             var exterior = ConvertRing(tile, layer, polygon.Exterior);
             var interiors = polygon.Interiors.Select(r => ConvertRing(tile, layer, r)).ToList();
-            candidates.Add(new PolygonCandidate(category, id, tags, tile.X, tile.Y, new MvtPolygon(exterior, interiors)));
+            candidates.Add(new PolygonCandidate(category, id, tags, contributor, new MvtPolygon(exterior, interiors)));
         }
     }
 

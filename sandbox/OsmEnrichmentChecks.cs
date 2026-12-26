@@ -100,6 +100,18 @@ internal static class OsmEnrichmentChecks
             Need(query.Contains("out tags geom", StringComparison.Ordinal), $"Geometry output missing: {query}");
         });
 
+        Check("World-copy bounds use the same normalized Overpass interval", () =>
+        {
+            var reported = new BoundingBox2D(-216.531386, -5.509288, -216.488299, -5.479215);
+            var query = OsmBuildingEnrichment.BuildQuery(reported);
+            Need(query.Contains("(-5.509288,143.468614,-5.479215,143.511701)", StringComparison.Ordinal),
+                $"The enrichment query retained the world-copy longitude: {query}");
+            Need(!query.Contains("-216.", StringComparison.Ordinal), "The enrichment query retained a wrapped longitude.");
+            var cells = OsmEnrichmentClient.CellGrid(reported);
+            Need(cells.Count > 0 && cells.All(cell => cell.MinX >= 143.468614 - 1e-9 && cell.MaxX <= 143.511701 + 1e-9),
+                "Enrichment cells escaped the normalized longitude interval.");
+        });
+
         Check("Response parsing keeps ways with tags and geometry only", () =>
         {
             var ways = OsmBuildingEnrichment.ParseResponse(SampleResponse);

@@ -103,7 +103,7 @@ internal static class OsmTileMappingChecks
                 if (category == "water")
                 {
                     var cls = Tag(feature.Tags, "class");
-                    if (cls is null || !new[] { "lake", "pond", "river", "canal", "reservoir" }.Contains(cls)) continue;
+                    if (cls is null || !new[] { "lake", "pond", "river", "canal", "reservoir", "ocean" }.Contains(cls)) continue;
                     if (Truthy(feature.Tags, "intermittent") || Tag(feature.Tags, "brunnel") == "tunnel") continue;
                 }
                 if (category == "green")
@@ -250,6 +250,25 @@ internal static class OsmTileMappingChecks
             foreach (var feature in data.Buildings.Concat(data.WaterAreas).Concat(data.GreenAreas))
                 Need(feature.OuterRings.Count > 0 && feature.OuterRings.All(r => r.Points.Count >= 3),
                     $"Feature {feature.Id} carries an empty outer ring.");
+        });
+
+        Check("World-copy bounds clip to the same source geometry", () =>
+        {
+            var ordinary = OsmTileMapping.Map(load, all);
+            var shifted = OsmTileMapping.Map(load, all with
+            {
+                BoundingBox4326 = new BoundingBox2D(Study.MinX - 360.0, Study.MinY, Study.MaxX - 360.0, Study.MaxY)
+            });
+            Need(ordinary.Buildings.Count == shifted.Buildings.Count &&
+                 ordinary.Roads.Count == shifted.Roads.Count &&
+                 ordinary.WaterAreas.Count == shifted.WaterAreas.Count &&
+                 ordinary.GreenAreas.Count == shifted.GreenAreas.Count &&
+                 ordinary.Rails.Count == shifted.Rails.Count,
+                "A world-copy interval changed the mapped feature counts.");
+            Need(Math.Abs(MappedArea(ordinary.Buildings) - MappedArea(shifted.Buildings)) < 1e-8 &&
+                 Math.Abs(MappedArea(ordinary.WaterAreas) - MappedArea(shifted.WaterAreas)) < 1e-8 &&
+                 Math.Abs(MappedArea(ordinary.GreenAreas) - MappedArea(shifted.GreenAreas)) < 1e-8,
+                "A world-copy interval changed the clipped area geometry.");
         });
 
         Check("Every area feature is one footprint with its holes attached", () =>
@@ -915,6 +934,315 @@ internal static class OsmTileMappingChecks
             Need(data.Buildings.Count == 0, $"Degenerate ring produced {data.Buildings.Count} buildings.");
             Need(data.StatusNote.Contains("could not be clipped", StringComparison.Ordinal),
                 $"The degenerate ring was not reported: {data.StatusNote}");
+        });
+
+        Check("Ocean fragments stitch across adjacent tiles after selection clipping", () =>
+        {
+            const int zoom = 14, extent = 4096, tileY = 5371, leftX = 8802, rightX = 8803;
+            Coordinate2D Local(int tileX, double lon, double lat)
+            {
+                var n = 1 << zoom;
+                var localX = ((lon + 180.0) / 360.0 * n - tileX) * extent;
+                var mercator = Math.Asinh(Math.Tan(lat * Math.PI / 180.0));
+                var localY = ((1.0 - mercator / Math.PI) / 2.0 * n - tileY) * extent;
+                return new Coordinate2D(localX, localY);
+            }
+            List<Coordinate2D> Ring(int tileX, params (double, double)[] points) =>
+                points.Select(point => Local(tileX, point.Item1, point.Item2)).ToList();
+            MvtLayer WaterLayer(int tileX, ulong id, List<Coordinate2D> ring)
+            {
+                var layer = new MvtLayer { Name = "water", Extent = extent };
+                var feature = new MvtFeature { Id = id, HasId = true, Type = MvtGeometryType.Polygon };
+                feature.Tags["class"] = "ocean";
+                feature.Polygons.Add(new MvtPolygon(ring, new List<List<Coordinate2D>>()));
+                layer.Features.Add(feature);
+                return layer;
+            }
+            const double boundary = 13.42529296875;
+            var leftRing = Ring(leftX, (13.4245, 52.5395), (boundary, 52.5395),
+                (boundary, 52.5405), (13.4245, 52.5405), (13.4245, 52.5395));
+            var rightRing = Ring(rightX, (boundary, 52.5395), (13.4265, 52.5395),
+                (13.4265, 52.5405), (boundary, 52.5405), (boundary, 52.5395));
+            var outsideRing = Ring(leftX, (13.4230, 52.5395), (13.4235, 52.5395),
+                (13.4235, 52.5405), (13.4230, 52.5405), (13.4230, 52.5395));
+            var synthetic = new OsmTileLoadResult(new[]
+            {
+                new OsmTileData(zoom, leftX, tileY, new[] { WaterLayer(leftX, 101, leftRing), WaterLayer(leftX, 1, outsideRing) }),
+                new OsmTileData(zoom, rightX, tileY, new[] { WaterLayer(rightX, 202, rightRing) })
+            }, "test", zoom);
+            var box = new BoundingBox2D(13.4247, 52.5397, 13.4262, 52.5403);
+            var data = OsmTileMapping.Map(synthetic, new OsmTileMapOptions { BoundingBox4326 = box, IncludeWater = true });
+            Need(data.WaterAreas.Count == 1, $"Expected one stitched ocean, got {data.WaterAreas.Count}.");
+            Need(data.WaterAreas[0].Tags.TryGetValue("water", out var water) && water == "ocean",
+                "The stitched feature lost its ocean tag.");
+            Need(data.WaterAreas[0].Id == 0 && data.WaterAreas[0].SourceType == "tile-stitched",
+                "A genuine merge retained an arbitrary provider identity or included a disjoint outside candidate.");
+            Need(data.StatusNote.Contains("Stitched", StringComparison.Ordinal),
+                $"The bounded ocean stitch was not reported: {data.StatusNote}");
+            var oneOutput = OsmTileMapping.Map(synthetic, new OsmTileMapOptions
+            {
+                BoundingBox4326 = box, IncludeWater = true
+            }, new ServiceRequestPolicy { MaximumOsmElements = 1 });
+            Need(oneOutput.WaterAreas.Count == 1,
+                "Two input fragments were rejected before they could stitch into one allowed output.");
+            var equalIdSynthetic = new OsmTileLoadResult(new[]
+            {
+                new OsmTileData(zoom, leftX, tileY, new[] { WaterLayer(leftX, 101, leftRing) }),
+                new OsmTileData(zoom, rightX, tileY, new[] { WaterLayer(rightX, 101, rightRing) })
+            }, "test", zoom);
+            var equalIdData = OsmTileMapping.Map(equalIdSynthetic, new OsmTileMapOptions
+            {
+                BoundingBox4326 = box, IncludeWater = true
+            });
+            Need(equalIdData.WaterAreas.Count == 1 && equalIdData.WaterAreas[0].Id == 0 &&
+                 equalIdData.WaterAreas[0].SourceType == "tile-stitched",
+                "Equal provider ids on different tiles were treated as one contributor identity.");
+            foreach (var ring in data.WaterAreas[0].OuterRings.Concat(data.WaterAreas[0].InnerRings))
+                Need(ring.Points.All(point => point.X >= box.MinX - 1e-9 && point.X <= box.MaxX + 1e-9 &&
+                    point.Y >= box.MinY - 1e-9 && point.Y <= box.MaxY + 1e-9),
+                    "An ocean fragment escaped the selection clip.");
+        });
+
+        Check("Ocean union preserves land holes and nested water islands", () =>
+        {
+            const int zoom = 14, extent = 4096, tileX = 8802, tileY = 5371;
+            Coordinate2D Local(double lon, double lat)
+            {
+                var n = 1 << zoom;
+                var localX = ((lon + 180.0) / 360.0 * n - tileX) * extent;
+                var mercator = Math.Asinh(Math.Tan(lat * Math.PI / 180.0));
+                var localY = ((1.0 - mercator / Math.PI) / 2.0 * n - tileY) * extent;
+                return new Coordinate2D(localX, localY);
+            }
+            List<Coordinate2D> Ring(params (double, double)[] points) =>
+                points.Select(point => Local(point.Item1, point.Item2)).ToList();
+            var layer = new MvtLayer { Name = "water", Extent = extent };
+            var ocean = new MvtFeature { Id = 301, HasId = true, Type = MvtGeometryType.Polygon };
+            ocean.Tags["class"] = "ocean";
+            ocean.Polygons.Add(new MvtPolygon(Ring((13.405, 52.541), (13.415, 52.541),
+                (13.415, 52.547), (13.405, 52.547), (13.405, 52.541)),
+                new List<List<Coordinate2D>>
+                {
+                    Ring((13.407, 52.543), (13.409, 52.543), (13.409, 52.545),
+                        (13.407, 52.545), (13.407, 52.543))
+                }));
+            var lake = new MvtFeature { Id = 302, HasId = true, Type = MvtGeometryType.Polygon };
+            lake.Tags["class"] = "ocean";
+            lake.Polygons.Add(new MvtPolygon(Ring((13.4075, 52.5435), (13.4085, 52.5435),
+                (13.4085, 52.5445), (13.4075, 52.5445), (13.4075, 52.5435)),
+                new List<List<Coordinate2D>>
+                {
+                    Ring((13.4078, 52.5438), (13.4082, 52.5438), (13.4082, 52.5442),
+                        (13.4078, 52.5442), (13.4078, 52.5438))
+                }));
+            layer.Features.Add(ocean);
+            layer.Features.Add(lake);
+            var synthetic = new OsmTileLoadResult(new[]
+            {
+                new OsmTileData(zoom, tileX, tileY, new[] { layer })
+            }, "test", zoom);
+            var data = OsmTileMapping.Map(synthetic, new OsmTileMapOptions
+            {
+                BoundingBox4326 = new BoundingBox2D(13.404, 52.540, 13.416, 52.548), IncludeWater = true
+            });
+            Need(data.WaterAreas.Count == 2, $"Expected ocean and nested lake as two water parts, got {data.WaterAreas.Count}.");
+            Need(data.WaterAreas.Sum(area => area.InnerRings.Count) == 2,
+                "A land hole or island hole was filled or promoted during ocean stitching.");
+            Need(data.WaterAreas.All(area => area.Tags.TryGetValue("water", out var value) && value == "ocean"),
+                "A nested water part lost its ocean attribution.");
+            Need(data.WaterAreas.All(area => area.SourceType == "tile") &&
+                 data.WaterAreas.Select(area => area.Id).OrderBy(id => id).SequenceEqual(new long[] { 301, 302 }),
+                "Disjoint output parts did not retain their own single-contributor identities.");
+            Need(!data.StatusNote.Contains("Stitched", StringComparison.Ordinal) &&
+                 data.StatusNote.Contains("remained separate parts", StringComparison.Ordinal),
+                $"A multipart ocean group was reported as a single-region stitch: {data.StatusNote}");
+        });
+
+        Check("Full-tile ocean is clipped locally and over-budget stitches fail closed", () =>
+        {
+            const int zoom = 14, extent = 4096, tileX = 8802, tileY = 5371;
+            var layer = new MvtLayer { Name = "water", Extent = extent };
+            var feature = new MvtFeature { Id = 350, HasId = true, Type = MvtGeometryType.Polygon };
+            feature.Tags["class"] = "ocean";
+            feature.Polygons.Add(new MvtPolygon(new List<Coordinate2D>
+            {
+                new(0, 0), new(extent, 0), new(extent, extent), new(0, extent), new(0, 0)
+            }, new List<List<Coordinate2D>>()));
+            layer.Features.Add(feature);
+            var synthetic = new OsmTileLoadResult(new[]
+            {
+                new OsmTileData(zoom, tileX, tileY, new[] { layer })
+            }, "test", zoom);
+            var bounds = TileMath.TileBounds(tileX, tileY, zoom);
+            var box = new BoundingBox2D(
+                bounds.MinX + (bounds.MaxX - bounds.MinX) * 0.25,
+                bounds.MinY + (bounds.MaxY - bounds.MinY) * 0.25,
+                bounds.MinX + (bounds.MaxX - bounds.MinX) * 0.75,
+                bounds.MinY + (bounds.MaxY - bounds.MinY) * 0.75);
+            var data = OsmTileMapping.Map(synthetic, new OsmTileMapOptions { BoundingBox4326 = box, IncludeWater = true });
+            Need(data.WaterAreas.Count == 1 && MappedArea(data.WaterAreas) > 0,
+                "A full-tile ocean did not produce a clipped local water area.");
+            Need(data.WaterAreas[0].SourceType == "tile" && data.WaterAreas[0].Id == 350,
+                "A single-fragment ocean lost its contributor attribution.");
+            foreach (var ring in data.WaterAreas[0].OuterRings.Concat(data.WaterAreas[0].InnerRings))
+                Need(ring.Points.All(point => point.X >= box.MinX - 1e-9 && point.X <= box.MaxX + 1e-9 &&
+                    point.Y >= box.MinY - 1e-9 && point.Y <= box.MaxY + 1e-9),
+                    "The full-tile ocean was not clipped to the selection.");
+            try
+            {
+                OsmTileMapping.Map(synthetic, new OsmTileMapOptions { BoundingBox4326 = box, IncludeWater = true },
+                    new ServiceRequestPolicy { MaximumOsmCoordinates = 4 });
+                throw new Exception("The ocean coordinate budget was bypassed.");
+            }
+            catch (ServiceLimitException) { }
+        });
+
+        Check("Ocean clipping budgets are independent of candidate order", () =>
+        {
+            const int zoom = 0, extent = 4096;
+            Coordinate2D Local(double lon, double lat)
+            {
+                var mercator = Math.Asinh(Math.Tan(lat * Math.PI / 180.0));
+                return new Coordinate2D((lon + 180.0) / 360.0 * extent,
+                    (1.0 - mercator / Math.PI) / 2.0 * extent);
+            }
+            List<Coordinate2D> Ring(params (double Lon, double Lat)[] points) =>
+                points.Select(point => Local(point.Lon, point.Lat)).ToList();
+            MvtFeature Feature(ulong id, List<Coordinate2D> ring)
+            {
+                var feature = new MvtFeature { Id = id, HasId = true, Type = MvtGeometryType.Polygon };
+                feature.Tags["class"] = "ocean";
+                feature.Polygons.Add(new MvtPolygon(ring, new List<List<Coordinate2D>>()));
+                return feature;
+            }
+            OsmTileLoadResult Load(bool insideFirst)
+            {
+                var inside = Feature(601, Ring((1, 1), (2, 1), (2, 2), (1, 2), (1, 1)));
+                var clipped = Feature(602, Ring((8, 8), (12, 8), (12, 12), (8, 12), (8, 8)));
+                var layer = new MvtLayer { Name = "water", Extent = extent };
+                if (insideFirst)
+                {
+                    layer.Features.Add(inside);
+                    layer.Features.Add(clipped);
+                }
+                else
+                {
+                    layer.Features.Add(clipped);
+                    layer.Features.Add(inside);
+                }
+                return new OsmTileLoadResult(new[]
+                {
+                    new OsmTileData(zoom, 0, 0, new[] { layer })
+                }, "test", zoom);
+            }
+            var box = new BoundingBox2D(0, 0, 10, 10);
+            var policy = new ServiceRequestPolicy { MaximumOsmCoordinates = 10, MaximumOsmElements = 2 };
+            var insideFirst = OsmTileMapping.Map(Load(true), new OsmTileMapOptions
+            {
+                BoundingBox4326 = box, IncludeWater = true
+            }, policy);
+            var clippedFirst = OsmTileMapping.Map(Load(false), new OsmTileMapOptions
+            {
+                BoundingBox4326 = box, IncludeWater = true
+            }, policy);
+            Need(insideFirst.WaterAreas.Count == 2 && clippedFirst.WaterAreas.Count == 2,
+                "Candidate order changed whether the identical ocean outputs fit their budget.");
+            Need(insideFirst.WaterAreas.Select(area => area.Id).OrderBy(id => id).SequenceEqual(new long[] { 601, 602 }) &&
+                 clippedFirst.WaterAreas.Select(area => area.Id).OrderBy(id => id).SequenceEqual(new long[] { 601, 602 }),
+                "Candidate order changed ocean contributor attribution.");
+            Need(Math.Abs(MappedArea(insideFirst.WaterAreas) - MappedArea(clippedFirst.WaterAreas)) < 1e-8,
+                "Candidate order changed the clipped ocean geometry.");
+        });
+
+        Check("Ocean stitching does not invent an antimeridian connection", () =>
+        {
+            const int zoom = 14, extent = 4096, tileY = 8192;
+            Coordinate2D Local(int tileX, double lon, double lat)
+            {
+                var n = 1 << zoom;
+                var localX = ((lon + 180.0) / 360.0 * n - tileX) * extent;
+                var mercator = Math.Asinh(Math.Tan(lat * Math.PI / 180.0));
+                var localY = ((1.0 - mercator / Math.PI) / 2.0 * n - tileY) * extent;
+                return new Coordinate2D(localX, localY);
+            }
+            MvtLayer Layer(int tileX, ulong id, double west, double east)
+            {
+                var layer = new MvtLayer { Name = "water", Extent = extent };
+                var feature = new MvtFeature { Id = id, HasId = true, Type = MvtGeometryType.Polygon };
+                feature.Tags["class"] = "ocean";
+                feature.Polygons.Add(new MvtPolygon(new List<Coordinate2D>
+                {
+                    Local(tileX, west, -0.001), Local(tileX, east, -0.001),
+                    Local(tileX, east, 0.001), Local(tileX, west, 0.001), Local(tileX, west, -0.001)
+                }, new List<List<Coordinate2D>>()));
+                layer.Features.Add(feature);
+                return layer;
+            }
+            var synthetic = new OsmTileLoadResult(new[]
+            {
+                new OsmTileData(zoom, 0, tileY, new[] { Layer(0, 501, -179.999, -179.998) }),
+                new OsmTileData(zoom, (1 << zoom) - 1, tileY, new[] { Layer((1 << zoom) - 1, 502, 179.998, 179.999) })
+            }, "test", zoom);
+            var data = OsmTileMapping.Map(synthetic, new OsmTileMapOptions
+            {
+                BoundingBox4326 = new BoundingBox2D(-180, -1, 180, 1), IncludeWater = true
+            });
+            Need(data.WaterAreas.Count == 2, "Opposite antimeridian edges were stitched without wrapped tile support.");
+            Need(!data.StatusNote.Contains("Stitched", StringComparison.Ordinal),
+                "The antimeridian limitation was hidden by a stitch note.");
+            try
+            {
+                OsmTileMapping.Map(synthetic, new OsmTileMapOptions
+                {
+                    BoundingBox4326 = new BoundingBox2D(179, -1, -179, 1), IncludeWater = true
+                });
+                throw new Exception("A wrapped antimeridian selection was accepted silently.");
+            }
+            catch (ServiceLimitException ex)
+            {
+                Need(ex.Message.Contains("antimeridian", StringComparison.Ordinal),
+                    $"The wrapped-selection diagnostic was unclear: {ex.Message}");
+            }
+        });
+
+        Check("Invalid ocean fragments are omitted with an honest diagnostic", () =>
+        {
+            const int zoom = 14, extent = 4096, tileX = 8802, tileY = 5371;
+            Coordinate2D Local(double lon, double lat)
+            {
+                var n = 1 << zoom;
+                var localX = ((lon + 180.0) / 360.0 * n - tileX) * extent;
+                var mercator = Math.Asinh(Math.Tan(lat * Math.PI / 180.0));
+                var localY = ((1.0 - mercator / Math.PI) / 2.0 * n - tileY) * extent;
+                return new Coordinate2D(localX, localY);
+            }
+            var layer = new MvtLayer { Name = "water", Extent = extent };
+            var invalid = new MvtFeature { Id = 401, HasId = true, Type = MvtGeometryType.Polygon };
+            invalid.Tags["class"] = "ocean";
+            invalid.Polygons.Add(new MvtPolygon(new List<Coordinate2D>
+            {
+                Local(13.405, 52.541), Local(13.415, 52.541)
+            }, new List<List<Coordinate2D>>()));
+            var valid = new MvtFeature { Id = 402, HasId = true, Type = MvtGeometryType.Polygon };
+            valid.Tags["class"] = "ocean";
+            valid.Polygons.Add(new MvtPolygon(new List<Coordinate2D>
+            {
+                Local(13.405, 52.541), Local(13.415, 52.541), Local(13.415, 52.547),
+                Local(13.405, 52.547), Local(13.405, 52.541)
+            }, new List<List<Coordinate2D>>()));
+            layer.Features.Add(invalid);
+            layer.Features.Add(valid);
+            var synthetic = new OsmTileLoadResult(new[]
+            {
+                new OsmTileData(zoom, tileX, tileY, new[] { layer })
+            }, "test", zoom);
+            var data = OsmTileMapping.Map(synthetic, new OsmTileMapOptions
+            {
+                BoundingBox4326 = new BoundingBox2D(13.404, 52.540, 13.416, 52.548), IncludeWater = true
+            });
+            Need(data.WaterAreas.Count == 1, "An invalid ocean fragment produced replacement geometry.");
+            Need(data.StatusNote.Contains("Skipped 1 invalid ocean fragment", StringComparison.Ordinal),
+                $"The invalid ocean fragment was not reported: {data.StatusNote}");
         });
 
         Console.WriteLine($"OSM tile mapping checks passed ({checks} cases).");

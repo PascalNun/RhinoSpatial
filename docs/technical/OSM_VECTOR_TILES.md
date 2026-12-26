@@ -1,13 +1,14 @@
 # OSM context from vector tiles
 
-This page is for a contributor planning or reviewing a change of the `Load OSM`
-data source from Overpass API queries to pre-rendered vector tiles. It records
-the current behavior that must be preserved, the proposed architecture, and the
-open decisions. Nothing here is implemented yet.
+This page is for a contributor reviewing the `Load OSM` vector-tile source and
+its geometry/output contracts. It records the implemented architecture, the
+behavior that must be preserved, measured evidence, and the remaining limits.
+The original Overpass geometry loader has been retired; the optional building
+attribute-enrichment query described below remains a separate hybrid path.
 
-## Why change the source
+## Why the source changed
 
-The current loader posts Overpass QL queries to two hardcoded public instances
+The former loader posted Overpass QL queries to two hardcoded public instances
 (`overpass-api.de`, `overpass.private.coffee`). Public Overpass instances are
 best-effort: they return capacity errors (HTTP 502), rate limits, or HTML error
 pages with HTTP 200 when their backend is down. In live probes of a dense
@@ -25,12 +26,15 @@ OSM context in RhinoSpatial is an orientation fallback behind official
 sources, so days-old data is acceptable. Users who need fresher data can use
 official WFS/OGC API sources through the existing vector loaders.
 
-## Current behavior that must be preserved
+## Former Overpass behavior used as the compatibility baseline
 
-The component contract is stable: GUID `e46bdb4f-3dd1-4cc8-bb32-83076f2a30b3`,
-seven inputs (`OSM URL`, `Spatial Context`, `Buildings`, `Road`, `Water`,
-`Green`, `Rail`) and six outputs (`Buildings`, `Road`, `Water`, `Green`,
-`Rail`, `Status`). Buildings and Road default to on; the rest default to off.
+The component keeps GUID `e46bdb4f-3dd1-4cc8-bb32-83076f2a30b3` and the
+original seven inputs (`OSM URL`, `Spatial Context`, `Buildings`, `Road`,
+`Water`, `Green`, `Rail`) and six outputs (`Buildings`, `Road`, `Water`,
+`Green`, `Rail`, `Status`) at their existing indices. Buildings and Road
+default to on; the other source categories default to off. Appended inputs
+`Plan Curves` and `Attribute Tree`, and appended outputs `Plan Curves` and
+`Attributes`, are default off/empty and do not renumber the original contract.
 
 The loader produces an `OsmDataSet` (Core `Models.cs`): five feature lists plus
 metrics, status note, and unavailable/cached category lists. Each feature
@@ -63,21 +67,21 @@ counts, data versus geometry times, reused or unavailable categories, and
 skipped-feature diagnostics; cancellation applies between geometry operations;
 a two-minute overall deadline covers loading and geometry.
 
-## Proposed architecture
+## Implemented architecture
 
-Replace the data source, keep the contract. A new tile client in
-`RhinoSpatial.Core` fetches vector tiles, decodes them, maps layers and
-attributes to the five categories, and emits the same `OsmDataSet` the output
-builder consumes today. `LoadOsmComponent` keeps its GUID, ports, and output
-semantics; only the client behind `LoadDataAsync` changes.
+The data source changed while the `OsmDataSet` contract remained intact. The
+tile client in `RhinoSpatial.Core` fetches vector tiles, decodes them, maps
+layers and attributes to the five categories, and emits the same `OsmDataSet`
+the output builder consumes. `LoadOsmComponent` keeps its GUID and original
+port indices; the appended plan and attribute outputs are optional additions.
 
 ```mermaid
 flowchart LR
-    A["Load OSM component"] --> B["Tile client (new)"]
+    A["Load OSM component"] --> B["Tile client"]
     B --> C["Tile fetch: bounded parallel HTTPS, disk + memory cache"]
     C --> D["MVT decode + tile-to-WGS84 math"]
     D --> E["Category mapping to OsmDataSet tags"]
-    E --> F["OsmGeometryProcessor + RhinoSpatialOsmOutputBuilder (unchanged)"]
+    E --> F["Bounded geometry processing + Rhino output builder"]
 ```
 
 Key consequences:
@@ -109,7 +113,7 @@ the docs and `Status`.
 | --- | --- | --- | --- |
 | Buildings | `building` (z13-z14) | `render_height` -> `height` (0 or missing keeps the 4 m default); `render_min_height` -> `min_height`; feature id present on all features | `hide_3d=true` features skipped for now; a future toggle may include them |
 | Roads | `transportation` lines, class in motorway/trunk/primary/secondary/tertiary/minor/service, `ramp=1` -> `_link` variants | class -> `highway` tag so today's width defaults apply; no `lanes` attribute exists, so widths use today's class defaults (also today's behavior for ways without the tag) | `brunnel=tunnel` or negative `layer` excluded (below grade, decision 9); positive layers stay at grade (decision 11) |
-| Water | `water` polygons, class in lake/pond/river/canal/reservoir | class -> `natural`/`water` keys; `intermittent=1` -> exclusion; `brunnel=tunnel` -> exclusion; `id` attribute present | `swimming_pool` class excluded (not in today's filter) |
+| Water | `water` polygons, class in lake/pond/river/canal/reservoir; `ocean` uses a separate bounded coastal pass | class -> `natural`/`water` keys; `intermittent=1` -> exclusion; `brunnel=tunnel` -> exclusion; `id` attribute present | `swimming_pool` class excluded; ocean is clipped before checked intersection/union and never uses building orphan-hole promotion |
 | Green | `landcover` class=grass (all subclasses) or class=wood | class/subclass -> `landuse`/`leisure`/`natural` keys | all grass subclasses included (deliberately broader than today's filter: scrub/garden/flowerbed now count as green) |
 | Rail | `transportation` class=rail, subclass in rail/light_rail/tram/narrow_gauge | subclass -> `railway` tag; `brunnel=tunnel` -> exclusion | subway dropped for now (parity with today's effective output); a future toggle may include it |
 
@@ -158,15 +162,78 @@ residual.
 Otherwise the original feature is retained for the normal diagnostic and the
 status names the rejected repair. Ordinary courtyards remain intact.
 
-At output time, a source-valid building or green-area ring that becomes
-invalid after projection gets one conservative fallback: an NTS zero-buffer
-must return one polygon, with no new holes and no area change beyond numerical
-tolerance. The comparison uses the projected vertices before Rhino's
-short-segment cleanup, so cleanup cannot hide area loss; non-finite areas are
-rejected. The repaired ring is used for ownership and Brep creation, and the
-repair is reported as a remark. Invalid source rings, multi-part repairs, and
-area-changing repairs retain the existing skip diagnostic. Native Rhino Brep
-validation remains necessary for this output-stage path.
+At output time, the complete projected shell-and-hole polygon is validated,
+not just its individual rings. If projection makes a contacting hole cross its
+shell by a numerical ulp, the first fallback shrinks only the contacting holes
+with bounded, increasing offsets. The shell and every unaffected hole remain
+unchanged; the hole count must stay identical, each repaired hole must remain
+inside its original hole, and total area may change only within `1e-5` relative
+tolerance. Outside/overlap residuals are limited to `1e-8` relative to the
+original hole, and no individual hole may lose more than 2% of its area. A zero-buffer is a last resort and is rejected when it creates
+multiple parts, changes the hole count, or exceeds the same area guard. Valid
+footprints keep the original Rhino curve path. Post-union water regions get the
+same guarded retry when Rhino rejects their planar boundaries. Invalid shells
+can reach the guarded zero-buffer fallback even when holes are present; the
+fallback still has to preserve the hole count, area and output limits. Repair
+hole-pair candidates use envelope indexes, cancellation and the same
+comparison/operation budgets as other topology work, and limit exceptions are
+not swallowed. Successful repairs are remarks; unsafe repairs retain the skip
+diagnostic. Native Rhino Brep validation remains necessary for this output-stage
+path.
+
+### Coastal water and output contracts
+
+`class=ocean` is mapped to `natural=water` and `water=ocean`, but it does not
+enter the building-oriented deduplication or inner-ring repair path. Each valid
+source part is preflighted, clipped to the study box through the checked
+`OsmGeometryProcessor.Intersection` operation, and grouped by intersecting
+envelopes. Each group is united with the existing component/chunk/operation/
+output budgets. The resulting polygons retain their own exterior and interior
+rings, so land holes and nested water islands are not filled or promoted.
+Invalid fragments are counted in `Status`; an over-budget connected region
+throws a limit instead of emitting raw fragments for a second unbounded union.
+Provenance is determined for each emitted part, not for the whole envelope
+group. A part with one known contributor retains that contributor's provider
+batch ID and tags, including selection-created fragments and disjoint nested
+islands. A genuine multi-contributor part uses `SourceType=tile-stitched`;
+its metadata says `merged-stitched` and omits `ProviderId` rather than
+inventing one identity. Its numeric `Id` is only the internal zero sentinel.
+Contributor keys include tile and feature ordinal, so equal provider IDs on
+different tiles do not collapse into one identity. Raw clipping input has an
+independent cumulative input budget; emitted fragments and final features use
+the remaining study budgets, making acceptance independent of candidate order.
+The status distinguishes groups that joined into one region from groups that
+remained separate parts. Adjacent-tile, selection-cut, full-tile, hole/island,
+invalid-fragment, provenance and budget fixtures are in
+`osm-tile-mapping-check` (27 cases).
+
+Map helpers can report a selection on an adjacent world copy, such as
+`-216.531386` instead of `143.468614`. OSM normalizes both longitude endpoints
+together by whole 360-degree turns before tile enumeration, clipping and
+enrichment; it never clamps the endpoints independently. The browser map
+helper publishes the same normalized interval for every projected bbox. Before
+output transformation, OSM compares equivalent branches with the resolved
+context and shifts mapped geometry only when another branch is a substantially
+better match, keeping the placement origin aligned for geographic and projected
+contexts. Ordinary intervals and equivalent world-copy intervals therefore
+select the same tiles and geometry. A selection that genuinely crosses the antimeridian
+still needs two tile/clipping ranges and is rejected with an explicit
+diagnostic. The ocean pass does not join the extreme-east and extreme-west
+tiles as though they were adjacent, so coastal support must not be described
+as continuous worldwide coverage until wrapped context bounds, tile
+enumeration and CRS wrapping are designed together.
+
+The appended `Plan Curves` output transforms mapped source outer/inner rings
+and road/rail centerlines to one shared plan Z. It is a flat 2D representation,
+not terrain-following geometry and not a plan-surface mode, and it is computed
+independently of the road/water Brep caches. Final geometry receives curated
+`RhinoSpatial.OSM.*` user strings after model-unit conversion. The optional
+`Attributes` tree uses the same records and addresses each item by output
+index, geometry path and item ordinal. Provider IDs are labeled as provider
+batch IDs, never OSM way IDs; merged road/water outputs carry region-level
+provenance only. The normal bake path is followed by a copy of these strings
+to baked object attributes. Native bake/save/reopen and legacy-definition
+checks remain required.
 
 ### Attribute enrichment (hybrid, decided 2026-12-23)
 
@@ -198,7 +265,7 @@ footprints stay tile-only. If no cached ways match, or the failure is not a
 timeout, the original tile-only fallback and reason remain. Measured cost: 0.3 s
 for a small selection (895 ways with geometry), 46-52 s for a large one (5,213
 ways) — large selections usually exhaust the budget and fall back. Sandbox suite:
-`osm-enrichment-check` (21 cases). Failures are reported with their reason
+`osm-enrichment-check` (22 cases). Failures are reported with their reason
 (HTTP status, timeout, unreachable host), enrichment time appears separately
 in `Status`, building skip messages include the footprint location (provider
 ids are batch labels shared by many footprints), and a failed query is

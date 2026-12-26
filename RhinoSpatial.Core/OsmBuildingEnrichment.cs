@@ -34,6 +34,7 @@ public static class OsmBuildingEnrichment
     /// </summary>
     public static string BuildQuery(BoundingBox2D box)
     {
+        box = OsmLongitudeInterval.Normalize(box);
         string F(double value) => value.ToString("R", CultureInfo.InvariantCulture);
         // Overpass bbox order is south,west,north,east.
         var bbox = string.Join(",", F(box.MinY), F(box.MinX), F(box.MaxY), F(box.MaxX));

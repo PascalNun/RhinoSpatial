@@ -228,6 +228,68 @@ internal static class OsmTileChecks
             Need(threw, "Pathological nesting should hit the explicit ring comparison budget.");
         });
 
+        Check("World-copy longitudes normalize across tiles, queries and CRS placement", () =>
+        {
+            var reported = new BoundingBox2D(-216.531386, -5.509288, -216.488299, -5.479215);
+            var normalized = OsmLongitudeInterval.Normalize(reported);
+            bool Near(double left, double right) => Math.Abs(left - right) < 1e-9;
+            Need(Near(normalized.MinX, 143.468614) && Near(normalized.MaxX, 143.511701),
+                $"The reported world-copy interval normalized incorrectly: {normalized}.");
+            Need(Near(normalized.MaxX - normalized.MinX, reported.MaxX - reported.MinX) &&
+                 normalized.MinY == reported.MinY && normalized.MaxY == reported.MaxY,
+                "Longitude normalization changed the interval width or latitude.");
+            var tiles = TileMath.TilesCovering(reported, 14);
+            Need(tiles.Count == 9 && tiles.All(tile => tile.X is >= 14721 and <= 14723),
+                $"The reported interval selected the wrong tile columns: {string.Join(";", tiles)}.");
+            Need(TileMath.LongitudeToTileX(reported.MinX, 14) == TileMath.LongitudeToTileX(normalized.MinX, 14),
+                "Equivalent longitudes selected different tile columns.");
+            var ordinary = new BoundingBox2D(13.400, 52.520, 13.405, 52.525);
+            Need(OsmLongitudeInterval.Normalize(ordinary) == ordinary, "An ordinary interval changed.");
+            var positiveWorldCopy = new BoundingBox2D(373.400, 52.520, 373.405, 52.525);
+            var positiveNormalized = OsmLongitudeInterval.Normalize(positiveWorldCopy);
+            Need(Near(positiveNormalized.MinX, ordinary.MinX) && Near(positiveNormalized.MaxX, ordinary.MaxX),
+                "A positive world-copy interval did not normalize to its ordinary equivalent.");
+            Need(SpatialReferenceTransform.TryTransformXY("EPSG:4326", "EPSG:3857",
+                    normalized.MinX, normalized.MinY, out var projectedX, out _),
+                "The normalized longitude could not be projected.");
+            Need(Math.Abs(projectedX - 15970853.014) < 0.2,
+                $"The normalized interval no longer aligns with the reported context: {projectedX:R}.");
+            SpatialContext2D Context(string srs, BoundingBox2D box) => new(
+                srs, box, box, box, new Coordinate2D(box.MinX, box.MinY), false,
+                new Dictionary<string, BoundingBox2D> { [srs] = box });
+            var reportedProjected = new BoundingBox2D(15970853.014, -614238.405, 15975649.437, -610875.175);
+            Need(OsmLongitudeInterval.ResolveOutputShift(Context("EPSG:3857", reportedProjected), reported, normalized) == 0.0,
+                "The reported projected context was moved to another longitude branch.");
+            Need(OsmLongitudeInterval.ResolveOutputShift(Context("EPSG:4326", reported), reported, normalized) == -360.0,
+                "A geographic world-copy context did not align its output placement origin.");
+            Need(OsmLongitudeInterval.ResolveOutputShift(Context("EPSG:4326", normalized), normalized, normalized) == 0.0,
+                "An ordinary geographic context acquired an output shift.");
+            var secondReported = new BoundingBox2D(-210.896301, -35.311833, -210.850296, -35.283953);
+            var secondNormalized = OsmLongitudeInterval.Normalize(secondReported);
+            Need(Near(secondNormalized.MinX, 149.103699) && Near(secondNormalized.MaxX, 149.149704) &&
+                 TileMath.TilesCovering(secondReported, 14).All(tile => tile.X is >= 14977 and <= 14979),
+                "The second reported world-copy context did not normalize to its real tiles.");
+            var secondProjected = new BoundingBox2D(16598147.818, -4206339.221, 16603269.099, -4202536.479);
+            Need(OsmLongitudeInterval.ResolveOutputShift(Context("EPSG:3857", secondProjected), secondReported, secondNormalized) == 0.0,
+                "The second reported projected context acquired an incorrect output shift.");
+            var sourceData = new OsmDataSet(
+                new List<OsmAreaFeature>
+                {
+                    new(1, new List<LinearRing> { new(new List<Coordinate2D> { new(143.0, 1.0) }) },
+                        new List<LinearRing>(), new Dictionary<string, string?>())
+                },
+                new List<OsmLinearFeature>(), new List<OsmAreaFeature>(),
+                new List<OsmAreaFeature>(), new List<OsmLinearFeature>());
+            var shiftedData = OsmLongitudeInterval.ShiftGeometry(sourceData, -360.0);
+            Need(shiftedData.Buildings[0].OuterRings[0].Points[0].X == -217.0 &&
+                 ReferenceEquals(OsmLongitudeInterval.ShiftGeometry(sourceData, 0.0), sourceData),
+                "Output branch shifting changed ordinary data or missed the requested shift.");
+            var wrapped = false;
+            try { OsmLongitudeInterval.Normalize(new BoundingBox2D(179, -1, -179, 1)); }
+            catch (ServiceLimitException ex) { wrapped = ex.Message.Contains("antimeridian", StringComparison.Ordinal); }
+            Need(wrapped, "A true antimeridian-crossing interval was not rejected explicitly.");
+        });
+
         Console.WriteLine($"OSM tile checks passed ({checks} cases).");
     }
 

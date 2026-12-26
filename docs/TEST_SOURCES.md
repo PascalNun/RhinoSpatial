@@ -143,7 +143,7 @@ follow the catalogue. For current build and test commands, use
 
 | ID | Region | Source | URL | Current Use |
 | --- | --- | --- | --- | --- |
-| `osm-default` | Global planet, regenerated on the provider schedule | Built-in OpenFreeMap vector tiles (TileJSON discovery, no API key) | `https://tiles.openfreemap.org/planet` | Curated Buildings / Road / Water / Green / Rail contextual outputs from pre-rendered tiles; build-stamped immutable URLs with disk + memory cache. Recorded Berlin fixtures in `sandbox/fixtures/osm-tiles` back the offline suites; the sandbox `osm-tile-bench` command measures live stage timings (cold/warm loads, mapping, decode) against this source. |
+| `osm-default` | Global planet, regenerated on the provider schedule | Built-in OpenFreeMap vector tiles (TileJSON discovery, no API key) | `https://tiles.openfreemap.org/planet` | Curated Buildings / Road / Water / Green / Rail contextual outputs from pre-rendered tiles, including bounded assembled-ocean clipping and stitching; optional shared-Z Plan Curves and curated geometry attributes. Build-stamped immutable URLs use disk + memory cache. Recorded Berlin fixtures in `sandbox/fixtures/osm-tiles` plus synthetic coastal fixtures back the offline suites; the sandbox `osm-tile-bench` command measures live stage timings (cold/warm loads, mapping, decode) against this source. |
 
 ### Google 3D Tiles Viewer
 
