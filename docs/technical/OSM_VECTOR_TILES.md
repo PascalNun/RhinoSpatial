@@ -181,6 +181,93 @@ not swallowed. Successful repairs are remarks; unsafe repairs retain the skip
 diagnostic. Native Rhino Brep validation remains necessary for this output-stage
 path.
 
+### Road topology and numerical recovery
+
+Road shaping retains the continuous path for ordinary groups: complete road
+regions are merged in balanced batches, eligible enclosed blocks use the
+existing block-wise path, and other geometry goes through the four checked
+buffer passes. A large hole-rich component can instead go directly to bounded
+tiling. At the default policy this means at least 64 holes, more than 16,384
+points in the component, and more than 4,096 points in its exterior ring. The
+whole merged input must fit the operation budget, and every geometry, coordinate,
+chunk and comparison limit must be at least its production default. An operation
+or output limit from a continuous **road buffer** can also retry through tiling;
+study-wide, shape and comparison failures remain hard limits. Reduced custom
+policies never use this fallback.
+
+Tiling covers the **whole merged geometry**, including a `MultiPolygon`; nearby
+components are not shaped independently and returned as an overlapping
+collection. It starts with a 4 x 4 grid, subdivides to depth 6, and visits at
+most 256 tiles. The halo is `4 * (cleanup + smoothing) + 0.01` in projected map
+units, allowing for mitred influence across the four buffer passes. Each tile
+keeps its original clip, cleaned result and smoothed result. Tile-local buffer
+pairs are strict: an empty intermediate stays empty instead of rescuing only
+that clip. Cleaned and smoothed leaf outputs are flattened and assembled
+separately, so empty-pair fallback is decided for the whole layer, not for one
+tile. Original clips are reused only when the whole cleanup pair needs its
+fallback. Every clip, buffer and crop retains operation/output checks,
+cancellation and a cumulative clipping-input budget.
+
+Assembly always performs its union, validity, area and cancellation checks,
+even for one root. The untouched production policy has a separate whole-assembly
+input allowance of `4 * MaximumOperationCoordinates` and output allowance of
+`4 * MaximumOutputCoordinates`; these do not raise the per-operation buffer cap.
+Every customized policy uses its literal operation and output caps instead.
+Assembly rejects an area residual above `max(1e-7, inputArea * 1e-7)`. Empty
+intermediates follow the explicit whole-pair fallback; failures never publish
+partial, unshaped or over-budget output. Assembly also enforces the configured
+shape cap; source-batch chunking and whole-assembly accounting are separate
+budgets.
+
+The accepted approximation bound is explicit in `OsmGeometryTolerance`: at most
+`0.01` projected map units of vertex-to-segment deviation in either direction
+and at most `1e-5` relative symmetric-difference area. The recorded real-crop
+regression checks both limits, while the internal assembly area guard remains
+stricter at `1e-7`. This is an acceptance bound verified by recorded
+regressions and probes, **not** a continuous-reference comparison recomputed for
+every load. `Status` therefore calls the path approximate and prints the accepted
+limits instead of implying bit-identical geometry.
+
+The legacy binary overlay can also reject nearly coincident nodes during a
+pairwise union. `UnionPair` retries only that `TopologyException` with
+`UnaryUnionOp.Union`, under the same input, output and cancellation checks;
+budget errors and other invalid geometry still propagate. `Status` names bounded
+road tiling and numerical union retries as informational details, not as an
+orange warning by themselves.
+
+The plan cache stores the road-block, tiled-group and union-retry counts with
+its surfaces. A cache hit restores those per-layer counts into the new processor,
+so a second solve keeps the same approximate-path disclosure and accepted limits
+instead of silently presenting cached geometry as continuous. The managed suite
+checks recovery-count restoration and validation; the actual two-solve Grasshopper
+`Status` check remains a native Rhino acceptance item.
+
+`osm-geometry-check` now has 35 cases. They cover continuous equivalence for
+single and multipart tiled fixtures, multipart interaction preservation, the
+whole-geometry empty-buffer counterexample, cancellation, reduced budgets,
+custom assembly caps, single-root assembly, recovery-count restoration and the
+accepted numerical tolerance.
+A recorded four-polygon numerical-union fixture in `sandbox/fixtures/osm-union-*.wkt`
+proves the binary failure, direct unary equivalence, component/hole counts and
+negative error paths. `sandbox/fixtures/osm-road-tolerance-*.wkt` records the
+real maximum-deviation crop and its continuous reference. Four reported live-tile bounding boxes also completed through the managed
+road pipeline. The former large-road budget case produced 324,457 points in 14
+valid parts in about 4.8 s; its continuous reference took about 19.4 s. Their
+net area difference was 0.0363 square map units (relative `2.2e-8`), while a
+4 x 4 per-tile symmetric-difference check totaled 6.2255 square units (relative
+`3.8e-6`). The 649,638 vertex samples checked in both directions (stride 1,
+including duplicate ring closures) had maximum deviation `0.00345` map units and
+none exceeded `0.01`; these measurements are within the
+accepted `1e-5` relative-area and `0.01` vertex-deviation limits. Large-area
+tiling is explicitly approximate, not bit-identical. The former
+non-noded-union case produced 324,525 points in 15 valid parts in about 17.5 s
+versus 47.2 s continuously; its net area difference was 0.0233 square units
+(relative `1.1e-8`). A separate multipart preservation case remained exactly
+equal to its continuous reference (166,484 points, 10 parts, zero
+symmetric-difference area). These are managed NTS measurements with the probe's
+Rhino-like short-segment cleanup, not native Rhino acceptance; the native point
+count and planar-Brep result still need to be checked in Rhino.
+
 ### Coastal water and output contracts
 
 `class=ocean` is mapped to `natural=water` and `water=ocean`, but it does not

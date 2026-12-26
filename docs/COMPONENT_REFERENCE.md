@@ -576,7 +576,7 @@ Available outputs are:
 
 The original input and output indices are unchanged. The two inputs and two outputs are appended for compatibility with existing definitions.
 
-Read `Status` before using the result. It leads with the per-category counts, the source and the data/geometry times, and appends raw request metrics only when something needs attention. It identifies missing categories or older cached data when a source was unavailable.
+Read `Status` before using the result. It leads with the per-category counts, the source and the data/geometry times, and appends raw request metrics when something needs attention or an explicit geometry recovery path was used. It identifies missing categories or older cached data when a source was unavailable.
 
 Final geometry carries curated `RhinoSpatial.OSM.*` user strings, including category, source type, effective building height and truthful provider-batch identifiers where available. Provider IDs are not OSM way IDs. Merged road and water regions are labeled as merged regions rather than being attributed to an arbitrary source way. Multi-contributor ocean outputs are marked `tile-stitched` and `merged-stitched`, and omit a provider ID; outputs with one known contributor retain it. The optional `Attributes` tree exposes the same records as `key=value` text, with output index, geometry path and item ordinal in each branch. The bake path copies these strings to baked object attributes as well.
 
@@ -595,13 +595,25 @@ When buildings are enabled, the loader also runs one optional attribute query fo
 Everything is clipped exactly to the selected area: a feature that touches the boundary is cut there, and features whose geometry never enters the area are left out. The tile provider batches many buildings with identical attributes into single tile features, so the loader works on individual footprints: each building outline becomes its own feature, and copies of the same footprint that tiles deliver more than once (across tile borders or within one tile) are reunited geometrically before output. One invalid outline can therefore only affect its own building, and the building count in `Status` names individual buildings. Line fragments are merged per road. The loader picks zoom 13–14 within a budget of 64 tiles per load; larger areas hit a clear limit instead of a timeout. Network loading and geometry processing have separate two-minute budgets, and timeout messages name the stage that exceeded its limit.
 
 Roads and water are merged in groups that can affect one another. Road cleanup
-and smoothing still apply. Each water feature keeps its own holes, so a pond on
-an island remains visible. Buildings and green areas retain courtyards and
-openings. If projection makes a complete shell-and-hole footprint invalid, a
-bounded repair first shrinks only contacting holes; it must preserve the shell,
-hole count and area within a small numerical tolerance. A post-union water
-region gets the same guarded retry before Rhino creates its planar Brep.
-Warnings include examples of features that could not be converted.
+and smoothing still apply. Large hole-rich road networks can use explicitly
+approximate bounded tiles when the continuous buffer would exceed its operation
+budget; the tiles shape the whole merged network rather than shaping nearby
+components independently. The accepted limits are 0.01 projected map units of
+vertex deviation and 1e-5 relative area residual, checked by recorded
+regressions. A numerical non-noded-intersection failure in the legacy binary
+union gets one unary-overlay retry with the same geometry budgets. `Status`
+names the approximate tiling path and its accepted limits as details, not as
+warnings by themselves; it does not claim a fresh continuous comparison on
+every load. Cached plan reuse carries the recovery counts into `Status`, so a
+later solve retains the same disclosure. Cancellation and
+reduced custom limits still stop the operation rather than returning partial
+geometry; customized assembly limits are not raised. Each water feature keeps its own holes, so a pond on an island remains
+visible. Buildings and green areas retain courtyards and openings. If projection
+makes a complete shell-and-hole footprint invalid, a bounded repair first
+shrinks only contacting holes; it must preserve the shell, hole count and area
+within a small numerical tolerance. A post-union water region gets the same
+guarded retry before Rhino creates its planar Brep. Warnings include examples
+of features that could not be converted.
 
 Ocean stitching uses checked intersection and union budgets, with separate
 input-work and emitted-output allowances. An over-budget connected coastal

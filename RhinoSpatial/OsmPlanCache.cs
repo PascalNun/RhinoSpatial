@@ -20,6 +20,9 @@ internal sealed class OsmPlanCache
     private Brep[] _surfaces = Array.Empty<Brep>();
     private double _z;
     private long _coordinates;
+    private int _roadBlocks;
+    private int _roadTiledGroups;
+    private int _unionRetries;
 
     internal static Key? Describe(SpatialContext2D context, double tolerance, OsmGeometryPolicy policy,
         IEnumerable<double> shape, CancellationToken token)
@@ -46,6 +49,7 @@ internal sealed class OsmPlanCache
                 !_key.Shape.AsSpan().SequenceEqual(key.Shape)) return false;
 
             processor.AccountReusedLayer(_coordinates);
+            processor.AccountRecovery(_roadBlocks, _roadTiledGroups, _unionRetries);
             for (int i = 0; i < _surfaces.Length; i++)
             {
                 token.ThrowIfCancellationRequested();
@@ -58,7 +62,8 @@ internal sealed class OsmPlanCache
         }
     }
 
-    internal void Store(Key key, double z, long coordinates, GH_Structure<IGH_GeometricGoo> tree, CancellationToken token)
+    internal void Store(Key key, double z, long coordinates, GH_Structure<IGH_GeometricGoo> tree,
+        int roadBlocks, int roadTiledGroups, int unionRetries, CancellationToken token)
     {
         // Only complete plans with one surface per consecutive branch are eligible.
         if (tree.DataCount is 0 or > 4096 || tree.DataCount != tree.PathCount) return;
@@ -82,6 +87,9 @@ internal sealed class OsmPlanCache
                 _key = key;
                 _coordinates = coordinates;
                 _z = z;
+                _roadBlocks = roadBlocks;
+                _roadTiledGroups = roadTiledGroups;
+                _unionRetries = unionRetries;
             }
         }
         finally

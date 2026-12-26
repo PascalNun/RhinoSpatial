@@ -474,12 +474,15 @@ namespace RhinoSpatial
                 $" geometry: {timer.ElapsedMilliseconds} ms; {totalFeatureCount} source features.";
             var topologyNote = $" Topology groups: {topology.Statistics.Groups}; operations: {topology.Statistics.UnionOperations + topology.Statistics.BufferOperations + topology.Statistics.DifferenceOperations + topology.Statistics.IntersectionOperations}; peak input: {topology.Statistics.PeakOperationInputCoordinates} points; topology: {topology.Statistics.TopologyMilliseconds:0} ms.";
             if (topology.Statistics.RoadBlocks > 0) topologyNote += $" Processed {topology.Statistics.RoadBlocks} enclosed road blocks separately.";
+            if (topology.Statistics.RoadTiledGroups > 0) topologyNote += FormattableString.Invariant($" Used approximate bounded tiling for {topology.Statistics.RoadTiledGroups} road group(s); accepted tolerance: {OsmGeometryTolerance.MaximumVertexDeviationMapUnits:0.##} map units vertex deviation and {OsmGeometryTolerance.MaximumRelativeAreaResidual:E1} relative area residual.");
+            if (topology.Statistics.UnionRetries > 0) topologyNote += $" Retried {topology.Statistics.UnionRetries} numerical union(s) with unary overlay.";
             if (topology.Statistics.ReusedLayers > 0) topologyNote += $" Reused {topology.Statistics.ReusedLayers} plan layer(s) at the current elevation.";
             var geometryNote = geometryFailures == 0 ? "" : $" Skipped {geometryFailures} OSM feature(s) during geometry conversion: {string.Join("; ", geometryNotes)}.";
-            var hasWarnings = geometryFailures > 0 || dataSet.UnavailableCategories.Count > 0 ||
-                dataSet.CachedCategories.Count > 0 || !string.IsNullOrWhiteSpace(dataSet.StatusNote);
-            // Raw metrics only accompany warnings; the plain summary leads otherwise.
-            var detailNote = hasWarnings
+            var hasDetails = geometryFailures > 0 || dataSet.UnavailableCategories.Count > 0 ||
+                dataSet.CachedCategories.Count > 0 || !string.IsNullOrWhiteSpace(dataSet.StatusNote) ||
+                topology.Statistics.RoadTiledGroups > 0 || topology.Statistics.UnionRetries > 0;
+            // Raw metrics accompany warnings and explicit recovery paths; the plain summary leads otherwise.
+            var detailNote = hasDetails
                 ? $" HTTP requests: {metrics.HttpRequestsStarted}; response data: {metrics.ResponseBytes / 1024.0:0.#} KiB; parse: {metrics.ParseMilliseconds} ms." + topologyNote
                 : "";
             return new SolveResults

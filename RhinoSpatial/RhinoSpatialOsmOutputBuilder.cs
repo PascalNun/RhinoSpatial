@@ -126,6 +126,9 @@ namespace RhinoSpatial
             var key = cache is null ? null : OsmPlanCache.Describe(spatialContext, tolerance, processor.Policy, RoadShape(roads), token);
             if (key != null && cache!.TryCopy(key, planZ, processor, tree, token)) return tree;
             var initialCount = processor.Statistics.InputCoordinates;
+            var initialRoadBlocks = processor.Statistics.RoadBlocks;
+            var initialRoadTiledGroups = processor.Statistics.RoadTiledGroups;
+            var initialUnionRetries = processor.Statistics.UnionRetries;
             void Failure(string message)
             {
                 key = null;
@@ -185,7 +188,10 @@ namespace RhinoSpatial
                 AppendPlanGeometry(tree, merged, processor.Policy, planZ, tolerance, holeAreaThreshold, ref pathIndex, "road", Failure, token);
             }
 
-            if (key != null) cache!.Store(key, planZ, processor.Statistics.InputCoordinates - initialCount, tree, token);
+            if (key != null) cache!.Store(key, planZ, processor.Statistics.InputCoordinates - initialCount, tree,
+                processor.Statistics.RoadBlocks - initialRoadBlocks,
+                processor.Statistics.RoadTiledGroups - initialRoadTiledGroups,
+                processor.Statistics.UnionRetries - initialUnionRetries, token);
             return tree;
         }
 
@@ -210,6 +216,9 @@ namespace RhinoSpatial
             var key = cache is null ? null : OsmPlanCache.Describe(spatialContext, tolerance, processor.Policy, WaterShape(waterAreas), token);
             if (key != null && cache!.TryCopy(key, planZ, processor, tree, token)) return tree;
             var initialCount = processor.Statistics.InputCoordinates;
+            var initialRoadBlocks = processor.Statistics.RoadBlocks;
+            var initialRoadTiledGroups = processor.Statistics.RoadTiledGroups;
+            var initialUnionRetries = processor.Statistics.UnionRetries;
             void Failure(string message)
             {
                 key = null;
@@ -296,7 +305,10 @@ namespace RhinoSpatial
                 AppendPlanGeometry(tree, merged, processor.Policy, planZ, tolerance, 0, ref pathIndex, "water", Failure, token, remark);
             }
 
-            if (key != null) cache!.Store(key, planZ, processor.Statistics.InputCoordinates - initialCount, tree, token);
+            if (key != null) cache!.Store(key, planZ, processor.Statistics.InputCoordinates - initialCount, tree,
+                processor.Statistics.RoadBlocks - initialRoadBlocks,
+                processor.Statistics.RoadTiledGroups - initialRoadTiledGroups,
+                processor.Statistics.UnionRetries - initialUnionRetries, token);
             return tree;
         }
 

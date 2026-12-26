@@ -4,6 +4,7 @@ using NetTopologySuite.IO;
 using NetTopologySuite.Operation.Buffer;
 using NetTopologySuite.Operation.Union;
 using RhinoSpatial.Core;
+using System.Reflection;
 
 namespace RhinoSpatial.Sandbox;
 
@@ -22,6 +23,37 @@ internal static class OsmGeometryChecks
     { try { run(); } catch (ServiceLimitException) { return; } throw new Exception("Geometry limit was bypassed"); }
     private static void Canceled(Action run)
     { try { run(); } catch (OperationCanceledException) { return; } throw new Exception("Geometry cancellation was ignored"); }
+
+    // Exercise the private assembly boundary without a million-point fixture.
+    private static Geometry InvokeAssembly(OsmGeometryProcessor processor, Geometry region,
+        IReadOnlyList<Geometry> outputs, CancellationToken token = default)
+    {
+        var method = typeof(OsmGeometryProcessor).GetMethod("AssembleRoadTiles", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        try { return (Geometry)method.Invoke(processor, new object[] { region, outputs, token })!; }
+        catch (TargetInvocationException ex) when (ex.InnerException is not null) { throw ex.InnerException; }
+    }
+
+    private static ServiceLimitException AssemblyError(OsmGeometryProcessor processor, Geometry region,
+        IReadOnlyList<Geometry> outputs)
+    {
+        try { InvokeAssembly(processor, region, outputs); }
+        catch (ServiceLimitException ex) { return ex; }
+        throw new Exception("The road tile assembly limit was bypassed");
+    }
+
+    private static (int Polygons, int Holes) Topology(Geometry geometry)
+    {
+        if (geometry is Polygon polygon) return (1, polygon.NumInteriorRings);
+        if (geometry is not GeometryCollection collection) return (0, 0);
+        var parts = 0; var holes = 0;
+        for (var index = 0; index < collection.NumGeometries; index++)
+        {
+            var child = Topology(collection.GetGeometryN(index));
+            parts += child.Polygons; holes += child.Holes;
+        }
+        return (parts, holes);
+    }
+
     private static void Equal(Geometry actual, Geometry expected)
     {
         Need(actual.IsValid && expected.IsValid, "Invalid comparison geometry");
@@ -47,6 +79,36 @@ internal static class OsmGeometryChecks
         return roads;
     }
 
+    private static NetTopologySuite.Geometries.LinearRing DenseBox(double x, double y, double width, double height, int segments)
+    {
+        var points = new List<Coordinate>();
+        void Edge(Coordinate start, Coordinate end)
+        {
+            for (var i = 0; i < segments; i++)
+            {
+                var t = (double)i / segments;
+                points.Add(new Coordinate(start.X + (end.X - start.X) * t, start.Y + (end.Y - start.Y) * t));
+            }
+        }
+        var lowerLeft = new Coordinate(x, y);
+        var lowerRight = new Coordinate(x + width, y);
+        var upperRight = new Coordinate(x + width, y + height);
+        var upperLeft = new Coordinate(x, y + height);
+        Edge(lowerLeft, lowerRight); Edge(lowerRight, upperRight);
+        Edge(upperRight, upperLeft); Edge(upperLeft, lowerLeft);
+        points.Add(points[0]);
+        return Factory.CreateLinearRing(points.ToArray());
+    }
+
+    private static Polygon DenseRoadRegion(double offsetX = 0, double offsetY = 0)
+    {
+        var shell = DenseBox(offsetX, offsetY, 400, 400, 1100);
+        var holes = Enumerable.Range(0, 64)
+            .Select(i => DenseBox(offsetX + 20 + i % 8 * 45, offsetY + 20 + i / 8 * 45, 12, 12, 50))
+            .ToArray();
+        return Factory.CreatePolygon(shell, holes);
+    }
+
     private static bool ComparePlans(Geometry a, Geometry b) =>
         a.IsValid && b.IsValid && a.Normalized().EqualsExact(b.Normalized(), 1e-8);
 
@@ -58,6 +120,21 @@ internal static class OsmGeometryChecks
         var contracted = BufferOp.Buffer(expanded, -cleanup, clean);
         var eroded = BufferOp.Buffer(contracted, -smoothing, smooth);
         return eroded.IsEmpty ? contracted : BufferOp.Buffer(eroded, smoothing, smooth);
+    }
+
+    private static Geometry ContinuousRoadWithFallback(Geometry input, double cleanup, double smoothing)
+    {
+        var clean = new BufferParameters { QuadrantSegments = 16, MitreLimit = 2 };
+        var smooth = new BufferParameters { QuadrantSegments = 36, MitreLimit = 2 };
+        Geometry Pair(Geometry source, double distance, BufferParameters parameters)
+        {
+            if (distance == 0 || source.IsEmpty) return source;
+            var first = BufferOp.Buffer(source, distance, parameters);
+            if (first.IsEmpty) return source;
+            var second = BufferOp.Buffer(first, -distance, parameters);
+            return second.IsEmpty ? source : second;
+        }
+        return Pair(Pair(input, cleanup, clean), -smoothing, smooth);
     }
 
     public static void ProbeRoads()
@@ -87,6 +164,23 @@ internal static class OsmGeometryChecks
             Limit(() => processor.Partition(new Geometry[] { Box(0, 0) }));
             Limit(() => processor.AccountReusedLayer(5));
             Need(processor.Statistics.InputCoordinates == 5 && processor.Statistics.ReusedLayers == 1, "Wrong reuse count");
+        });
+        Check("Recovery counts restore into a fresh processor", () =>
+        {
+            var cached = new OsmGeometryProcessor();
+            cached.AccountRecovery(2, 3, 4);
+            var restored = new OsmGeometryProcessor();
+            restored.AccountRecovery(cached.Statistics.RoadBlocks, cached.Statistics.RoadTiledGroups,
+                cached.Statistics.UnionRetries);
+            Need(restored.Statistics.RoadBlocks == 2 && restored.Statistics.RoadTiledGroups == 3 &&
+                restored.Statistics.UnionRetries == 4, "Recovery counts were not restored");
+            restored.AccountRecovery(1, 1, 1);
+            Need(restored.Statistics.RoadBlocks == 3 && restored.Statistics.RoadTiledGroups == 4 &&
+                restored.Statistics.UnionRetries == 5, "Recovery counts did not accumulate");
+            var rejected = false;
+            try { restored.AccountRecovery(-1, 0, 0); }
+            catch (ArgumentOutOfRangeException) { rejected = true; }
+            Need(rejected, "Negative recovery counts were accepted");
         });
         Check("Overlapping, touching and disjoint regions match global union",()=>
         {
@@ -154,6 +248,123 @@ internal static class OsmGeometryChecks
             Need(processor.Statistics.RoadBlocks == 0 && ComparePlans(actual, ContinuousRoad(region, 1.68, 2.45)),
                 "Overlapping blocks were treated as separate holes");
         });
+        Check("Multipart roads retain continuous interactions", () =>
+        {
+            Geometry[] roads = { Box(0, 0, 10, 10), Box(11, 0, 10, 10) };
+            var processor = new OsmGeometryProcessor();
+            var actual = processor.BuildRoadPlan(roads, 1.68, 2.45);
+            var expected = ContinuousRoad(UnaryUnionOp.Union(roads), 1.68, 2.45);
+            Equal(actual, expected);
+        });
+        Check("Large road tiles match the continuous outline", () =>
+        {
+            var region = DenseRoadRegion();
+            var processor = new OsmGeometryProcessor();
+            var actual = processor.BuildRoadPlan(new Geometry[] { region }, .5, .75);
+            var expected = ContinuousRoad(region, .5, .75);
+            Need(processor.Statistics.IntersectionOperations >= 16 && processor.Statistics.RoadBlocks == 0 &&
+                processor.Statistics.RoadTiledGroups == 1, "The large road region did not exercise bounded tiling");
+            Equal(actual, expected);
+        });
+        Check("Multipart road tiling matches the continuous outline", () =>
+        {
+            Geometry[] roads = { DenseRoadRegion(), DenseRoadRegion(405, 0) };
+            var processor = new OsmGeometryProcessor();
+            var actual = processor.BuildRoadPlan(roads, .5, .75);
+            var expected = ContinuousRoad(UnaryUnionOp.Union(roads), .5, .75);
+            Need(processor.Statistics.IntersectionOperations >= 32 && processor.Statistics.RoadTiledGroups == 1,
+                "The multipart road region did not exercise tiling");
+            Need(actual.IsValid && expected.IsValid, "Invalid multipart tiling comparison geometry");
+            var difference = actual.SymmetricDifference(expected);
+            Need(difference.Area <= Math.Max(1e-8, expected.Area * 1e-7),
+                $"Multipart tiling changed the continuous outline by {difference.Area:R} square units");
+        });
+        Check("Tiling applies empty-buffer fallback to the whole geometry", () =>
+        {
+            Geometry[] roads = { DenseRoadRegion(), Box(10000, 10000, .01, .01) };
+            var merged = UnaryUnionOp.Union(roads);
+            var processor = new OsmGeometryProcessor();
+            var actual = processor.BuildRoadPlan(roads, .5, .75);
+            var expected = ContinuousRoadWithFallback(merged, .5, .75);
+            Need(processor.Statistics.RoadTiledGroups == 1, "The fallback counterexample did not exercise tiling");
+            Need(Topology(actual) == Topology(expected) && actual.NumGeometries == 1,
+                "A tile-local empty buffer retained a part that the whole operation dropped");
+            Equal(actual, expected);
+        });
+        Check("Recorded road tiling stays within accepted numerical tolerance", () =>
+        {
+            var reader = new WKTReader();
+            var actual = reader.Read(File.ReadAllText(Path.Combine("sandbox", "fixtures", "osm-road-tolerance-left.wkt")));
+            var expected = reader.Read(File.ReadAllText(Path.Combine("sandbox", "fixtures", "osm-road-tolerance-right.wkt")));
+            Need(actual.IsValid && expected.IsValid && Topology(actual) == Topology(expected),
+                "The recorded tolerance crop changed validity or topology");
+            var forward = OsmGeometryTolerance.MeasureVertexDeviation(actual, expected);
+            var reverse = OsmGeometryTolerance.MeasureVertexDeviation(expected, actual);
+            Need(forward <= OsmGeometryTolerance.MaximumVertexDeviationMapUnits &&
+                reverse <= OsmGeometryTolerance.MaximumVertexDeviationMapUnits,
+                $"Road tiling exceeded its vertex tolerance: {forward:R}/{reverse:R}");
+            var residual = OsmGeometryTolerance.RelativeAreaResidual(actual, expected);
+            Need(residual <= OsmGeometryTolerance.MaximumRelativeAreaResidual,
+                $"Road tiling exceeded its area tolerance: {residual:R}");
+        });
+        Check("Cancellation stops road tiling without returning partial tiles", () =>
+        {
+            using var cancel = new CancellationTokenSource();
+            var intersections = 0;
+            var processor = new OsmGeometryProcessor(progress: text =>
+            {
+                if (text.Contains("intersection", StringComparison.Ordinal) && ++intersections == 3)
+                    cancel.Cancel();
+            });
+            var region = DenseRoadRegion();
+            Canceled(() => processor.BuildRoadPlan(new Geometry[] { region }, .5, .75, cancel.Token));
+            Need(processor.Statistics.IntersectionOperations == 2 && region.IsValid,
+                "Cancellation did not stop the tile sequence cleanly");
+        });
+        Check("Road tiling cannot bypass reduced custom budgets", () =>
+        {
+            var processor = new OsmGeometryProcessor(new() { MaximumComponentCoordinates = 16000 });
+            Limit(() => processor.BuildRoadPlan(new Geometry[] { DenseRoadRegion() }, .5, .75));
+            var comparison = new OsmGeometryProcessor(new() { MaximumEnvelopeComparisons = 1 });
+            var comparisonResult = comparison.BuildRoadPlan(new Geometry[] { DenseRoadRegion() }, .5, .75);
+            Need(comparisonResult.IsValid && comparison.Statistics.RoadTiledGroups == 0,
+                "A reduced comparison budget enabled tiling");
+            var shapes = new OsmGeometryProcessor(new() { MaximumGeometries = 3 });
+            Limit(() => shapes.BuildRoadPlan(new Geometry[] { Box(0, 0), Box(3, 0), Box(6, 0), Box(9, 0) }, 1, 2));
+            Need(shapes.Statistics.RoadTiledGroups == 0, "A reduced shape budget enabled tiling");
+        });
+        Check("Road tile assembly enforces custom caps and single-root safeguards", () =>
+        {
+            var region = Box(0, 0, 30, 30);
+            var shapeError = AssemblyError(new OsmGeometryProcessor(new() { MaximumGeometries = 1 }),
+                region, new Geometry[] { Box(0, 0), Box(10, 0) });
+            Need(shapeError.Message.Contains("shape budget", StringComparison.Ordinal),
+                "The assembly shape cap was not enforced");
+            var inputError = AssemblyError(new OsmGeometryProcessor(new()
+            {
+                MaximumComponentCoordinates = 10, MaximumOperationCoordinates = 10,
+                MaximumOutputCoordinates = 100, MaximumInputCoordinates = 1000,
+                UnionChunkCoordinates = 5
+            }), region, new Geometry[] { Box(0, 0), Box(10, 0), Box(20, 0) });
+            Need(inputError.Message.Contains("input coordinate budget", StringComparison.Ordinal) &&
+                inputError.Message.Contains("15 > 10", StringComparison.Ordinal), "The assembly input cap was not enforced");
+            var outputError = AssemblyError(new OsmGeometryProcessor(new()
+            {
+                MaximumComponentCoordinates = 100, MaximumOperationCoordinates = 100,
+                MaximumOutputCoordinates = 8, MaximumInputCoordinates = 1000,
+                UnionChunkCoordinates = 5
+            }), region, new Geometry[] { Box(0, 0), Box(10, 0) });
+            Need(outputError.Message.Contains("output coordinate budget", StringComparison.Ordinal) &&
+                outputError.Message.Contains("10 > 8", StringComparison.Ordinal), "The assembly output cap was not enforced");
+
+            var nested = Factory.CreateGeometryCollection(new Geometry[] { Box(0, 0), Box(10, 0) });
+            var processor = new OsmGeometryProcessor();
+            var assembled = InvokeAssembly(processor, region, new Geometry[] { nested });
+            Equal(assembled, UnaryUnionOp.Union(new Geometry[] { nested }));
+            using var cancel = new CancellationTokenSource();
+            cancel.Cancel();
+            Canceled(() => InvokeAssembly(processor, region, new Geometry[] { nested }, cancel.Token));
+        });
         Check("Cancel during a road block and retry from unchanged input", () =>
         {
             using var cancel = new CancellationTokenSource();
@@ -175,6 +386,38 @@ internal static class OsmGeometryChecks
             Limit(() => processor.BuildRoadPlan(shapes, 1, 2));
             Limit(() => new OsmGeometryProcessor(new() { MaximumInputCoordinates = 1000 })
                 .BuildRoadPlan(Grid(9, new OsmGeometryProcessor()), 1.68, 2.45));
+        });
+        Check("Nearly coincident union nodes use the guarded unary retry", () =>
+        {
+            var reader = new WKTReader();
+            var left = reader.Read(File.ReadAllText(Path.Combine("sandbox", "fixtures", "osm-union-left.wkt")));
+            var right = reader.Read(File.ReadAllText(Path.Combine("sandbox", "fixtures", "osm-union-right.wkt")));
+            try { left.Union(right); throw new Exception("The recorded binary union no longer reproduces its topology failure"); }
+            catch (TopologyException) { }
+            var expected = UnaryUnionOp.Union(new[] { left, right });
+            var processor = new OsmGeometryProcessor(new() { UnionChunkCoordinates = 600 });
+            var result = processor.Union(new[] { left, right });
+            Need(result.IsValid && result.NumPoints == 1240 && Math.Abs(result.Area - 63764.5147260807) < 1e-6,
+                "The unary union retry changed the recorded geometry");
+            Need(Topology(result) == Topology(expected), "The unary retry changed component or hole counts");
+            Equal(result, expected);
+            Need(processor.Statistics.UnionOperations == 4 && processor.Statistics.UnionRetries == 1,
+                "The binary topology retry was not exercised");
+            var limited = new OsmGeometryProcessor(new()
+            {
+                MaximumComponentCoordinates = 1300, MaximumOperationCoordinates = 1300,
+                MaximumOutputCoordinates = 1000, UnionChunkCoordinates = 600
+            });
+            Limit(() => limited.Union(new[] { left, right }));
+            var invalid = Factory.CreatePolygon(new[]
+            {
+                new Coordinate(0, 0), new Coordinate(2, 2), new Coordinate(0, 2),
+                new Coordinate(2, 0), new Coordinate(0, 0)
+            });
+            var invalidProcessor = new OsmGeometryProcessor(new() { UnionChunkCoordinates = 600 });
+            try { invalidProcessor.Union(new Geometry[] { invalid, right }); throw new Exception("Invalid union input was accepted"); }
+            catch (InvalidDataException) { }
+            Need(invalidProcessor.Statistics.UnionRetries == 0, "A non-topology input error triggered the unary retry");
         });
         Check("Balanced chunks preserve a connected union",()=>
         {
