@@ -41,10 +41,23 @@ namespace RhinoSpatial
             public string Status { get; init; } = string.Empty;
 
             public GH_RuntimeMessageLevel? MessageLevel { get; init; }
+
+            internal SolveTimings Timings { get; set; } = new();
+        }
+
+        internal sealed class SolveTimings
+        {
+            internal long InputMilliseconds { get; set; }
+            internal long ComputeMilliseconds { get; set; }
+            internal long MetadataMilliseconds { get; set; }
+            internal long OutputMilliseconds { get; set; }
+            internal long TotalMilliseconds => InputMilliseconds + ComputeMilliseconds + OutputMilliseconds;
         }
 
         private sealed class RequestData
         {
+            internal SolveTimings Timings { get; } = new();
+
             public string BaseUrl { get; init; } = string.Empty;
 
             public SpatialContext2D SpatialContext { get; init; } = null!;
@@ -114,12 +127,14 @@ namespace RhinoSpatial
 
         protected override void SolveInstance(IGH_DataAccess dataAccess)
         {
+            var inputTimer = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 if (!TryGetRequestData(dataAccess, out var requestData))
                 {
                     return;
                 }
+                requestData.Timings.InputMilliseconds = inputTimer.ElapsedMilliseconds;
 
                 if (InPreSolve)
                 {
@@ -138,11 +153,13 @@ namespace RhinoSpatial
 
                 if (CancelToken.IsCancellationRequested) return;
 
-                if (!string.IsNullOrWhiteSpace(result.Status) && result.MessageLevel.HasValue)
+                var timings = result.Timings;
+                if (!ReferenceEquals(timings, requestData.Timings))
                 {
-                    AddRuntimeMessage(result.MessageLevel.Value, result.Status);
+                    timings.InputMilliseconds += requestData.Timings.InputMilliseconds;
                 }
 
+                var outputTimer = System.Diagnostics.Stopwatch.StartNew();
                 var scale = RhinoSpatialModelUnits.OutputScale(requestData.SpatialContext);
                 var buildings = RhinoSpatialModelUnits.Tree(result.Buildings, scale);
                 var roads = RhinoSpatialModelUnits.Tree(result.Roads, scale);
@@ -156,9 +173,16 @@ namespace RhinoSpatial
                 dataAccess.SetDataTree(2, water);
                 dataAccess.SetDataTree(3, green);
                 dataAccess.SetDataTree(4, rail);
-                dataAccess.SetData(5, result.Status);
                 dataAccess.SetDataTree(6, planCurves);
                 dataAccess.SetDataTree(7, result.Attributes);
+                timings.OutputMilliseconds = outputTimer.ElapsedMilliseconds;
+                var outputNote = $"output: {timings.OutputMilliseconds} ms; measured total: {timings.TotalMilliseconds} ms.";
+                var status = string.IsNullOrWhiteSpace(result.Status) ? outputNote : $"{result.Status} {outputNote}";
+                if (!string.IsNullOrWhiteSpace(status) && result.MessageLevel.HasValue)
+                {
+                    AddRuntimeMessage(result.MessageLevel.Value, status);
+                }
+                dataAccess.SetData(5, status);
             }
             catch (Exception ex)
             {
@@ -453,10 +477,13 @@ namespace RhinoSpatial
             var planCurveTree = requestData.IncludePlanCurves
                 ? RhinoSpatialOsmOutputBuilder.BuildPlanCurveTree(dataSet, requestData.SpatialContext, token, ReportGeometry)
                 : new GH_Structure<GH_Curve>();
+            var geometryMilliseconds = timer.ElapsedMilliseconds;
+            var metadataTimer = System.Diagnostics.Stopwatch.StartNew();
             var metadata = RhinoSpatialOsmMetadata.CreateRecords(dataSet, buildingTree, roadTree, waterTree, greenTree, railTree, planCurveTree);
             var attributeTree = requestData.IncludeAttributeTree
                 ? RhinoSpatialOsmMetadata.BuildAttributeTree(metadata)
                 : new GH_Structure<GH_String>();
+            requestData.Timings.MetadataMilliseconds = metadataTimer.ElapsedMilliseconds;
 
             if (geometryRemarkCount > 0)
             {
@@ -477,7 +504,7 @@ namespace RhinoSpatial
             var sourceNote = $"Source: {HostOf(load.TemplateUrl)}, z{load.Zoom}, {load.Tiles.Count} tile(s)";
             var timingNote = $" Data: {dataMilliseconds} ms;" +
                 (enrichmentMilliseconds > 0 ? $" Enrichment: {enrichmentMilliseconds} ms;" : "") +
-                $" geometry: {timer.ElapsedMilliseconds} ms; {totalFeatureCount} source features.";
+                $" geometry: {geometryMilliseconds} ms; metadata: {requestData.Timings.MetadataMilliseconds} ms; {totalFeatureCount} source features.";
             var topologyNote = $" Topology groups: {topology.Statistics.Groups}; operations: {topology.Statistics.UnionOperations + topology.Statistics.BufferOperations + topology.Statistics.DifferenceOperations + topology.Statistics.IntersectionOperations}; peak input: {topology.Statistics.PeakOperationInputCoordinates} points; topology: {topology.Statistics.TopologyMilliseconds:0} ms.";
             if (topology.Statistics.RoadBlocks > 0) topologyNote += $" Processed {topology.Statistics.RoadBlocks} enclosed road blocks separately.";
             if (topology.Statistics.RoadTiledGroups > 0) topologyNote += FormattableString.Invariant($" Used approximate bounded tiling for {topology.Statistics.RoadTiledGroups} road group(s); accepted tolerance: {OsmGeometryTolerance.MaximumVertexDeviationMapUnits:0.##} map units vertex deviation and {OsmGeometryTolerance.MaximumRelativeAreaResidual:E1} relative area residual.");
@@ -510,6 +537,7 @@ namespace RhinoSpatial
 
         private SolveResults ComputeSafe(RequestData requestData, CancellationToken token)
         {
+            var computeTimer = System.Diagnostics.Stopwatch.StartNew();
             var version = Interlocked.Increment(ref _progressVersion);
             var active = 1;
             var progressSync = new object();
@@ -530,11 +558,20 @@ namespace RhinoSpatial
             }
             try
             {
-                return Compute(requestData, token, Progress);
+                var result = Compute(requestData, token, Progress);
+                requestData.Timings.ComputeMilliseconds = computeTimer.ElapsedMilliseconds;
+                result.Timings = requestData.Timings;
+                return result;
             }
             catch (Exception ex)
             {
-                return new SolveResults { Status = ex.Message, MessageLevel = GH_RuntimeMessageLevel.Error };
+                requestData.Timings.ComputeMilliseconds = computeTimer.ElapsedMilliseconds;
+                return new SolveResults
+                {
+                    Status = ex.Message,
+                    MessageLevel = GH_RuntimeMessageLevel.Error,
+                    Timings = requestData.Timings
+                };
             }
             finally
             {

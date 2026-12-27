@@ -66,6 +66,14 @@ dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- low-co
 git diff --check
 ```
 
+For repeatable managed OSM measurements, pass a WGS84 bounding box as `minX minY maxX maxY` (longitude/latitude) and an optional positive iteration count:
+
+```sh
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-tile-bench 13.400 52.520 13.405 52.525 5
+```
+
+With no arguments, the benchmark keeps its three built-in scenarios and runs the isolated fixture decode check. It reports first-run and repeated min/median/max timings for mapping and the source-coordinate topology proxy, plus cumulative mapping allocations separately from the retained process managed total after forced garbage collection (not a mapping-only size). These measurements exclude Rhino output conversion and viewport drawing; use the Rhino validation checks for those stages.
+
 [CI](.github/workflows/validate.yml) runs the build and suites on macOS and Windows. Changes to geometry, preview, materials, UI or saved definitions also need the relevant [Rhino checks](examples/VALIDATION.md). Describe the checks actually performed and any remaining limits when submitting work.
 
 For documentation-only changes, review wording, release labels, links, anchors and example paths. Do not present a documentation check as a runtime test.
