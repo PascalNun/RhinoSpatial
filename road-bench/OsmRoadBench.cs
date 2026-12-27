@@ -11,7 +11,9 @@ namespace RhinoSpatial.RoadBench;
 /// Measures the shared projected OSM road pipeline. This is a development
 /// benchmark, not a pass/fail suite. One shared processor preserves production-wide
 /// budgets; group timers and operation counts are deltas, while peak coordinates
-/// are cumulative. Rhino's native projector and planar Brep construction are
+/// are cumulative. Road-stage wall timers are mutually exclusive; topology and
+/// coverage substeps are inclusive and are never added to those stages.
+/// Rhino's native projector and planar Brep construction are
 /// separate from the managed measurements reported here.
 /// </summary>
 internal static class OsmRoadBench
@@ -136,17 +138,17 @@ internal static class OsmRoadBench
 
             var failures = 0;
             var incomplete = 0;
-            Geometry? baseline = null;
+            IReadOnlyList<Geometry>? baselinePlans = null;
             for (var iteration = 0; iteration < iterations; iteration++)
             {
                 var result = RunIteration(label, iteration, data, context);
                 failures += result.CalculationFailures + result.ComparisonFailures;
                 incomplete += result.IncompleteComparisons;
-                if (result.Geometry is null) continue;
-                if (baseline is null) baseline = result.Geometry;
+                if (result.Plans is null) continue;
+                if (baselinePlans is null) baselinePlans = result.Plans;
                 else
                 {
-                    var comparison = Compare("repeat", result.Geometry, baseline, label, iteration);
+                    var comparison = CompareRepeatPlans(label, iteration, result.Plans, baselinePlans);
                     if (comparison.IsFailure) failures++;
                     if (!comparison.IsComplete) incomplete++;
                 }
@@ -199,6 +201,7 @@ internal static class OsmRoadBench
                     group, parameters.Cleanup, parameters.Smoothing), reports);
                 var delta = StatisticsSnapshot.Capture(processor.Statistics) - before;
                 Console.WriteLine($"    group={index} shapes={group.Count} inputPoints={inputPoints} {delta}");
+                if (delta.HasDetails) Console.WriteLine($"    {delta.Details()}");
                 if (plan is null)
                 {
                     calculationFailures++;
@@ -234,14 +237,14 @@ internal static class OsmRoadBench
                 Console.WriteLine($"    iteration has {calculationFailures} failed or skipped calculation(s), {comparisonFailures} failed comparison(s) and {incompleteComparisons} incomplete comparison(s); partial groups are not published as a complete result");
                 return new IterationResult(null, calculationFailures, comparisonFailures, incompleteComparisons);
             }
-            var geometry = plans.Count == 0
-                ? new GeometryFactory().CreateGeometryCollection()
-                : plans.Count == 1 ? plans[0] : plans[0].Factory.CreateGeometryCollection(plans.ToArray());
-            var metrics = GeometryMetrics.Capture(geometry);
+            // Retain the per-group plans so later iterations compare corresponding groups
+            // individually; overlay operations reject an aggregate GeometryCollection, so
+            // aggregate metrics are summed from the per-group plans instead of overlaid.
+            var metrics = GeometryMetrics.Aggregate(plans);
             Console.WriteLine($"    complete managed result {metrics}");
             if (comparisonFailures > 0 || incompleteComparisons > 0)
                 Console.WriteLine($"    iteration completed with {comparisonFailures} failed and {incompleteComparisons} incomplete comparison(s); failed or skipped metrics are not passes");
-            return new IterationResult(geometry, calculationFailures, comparisonFailures, incompleteComparisons);
+            return new IterationResult(plans, calculationFailures, comparisonFailures, incompleteComparisons);
         }
         finally
         {
@@ -294,6 +297,40 @@ internal static class OsmRoadBench
         var outcome = failed ? "failed" : complete ? "passed" : "incomplete";
         Console.WriteLine($"    COMPARISON {name} scenario={label} iteration={iteration} areaRelative={areaResidual:R} valid={actualMetrics.Valid}/{expectedMetrics.Valid} parts={actualMetrics.Parts}/{expectedMetrics.Parts} holes={actualMetrics.Holes}/{expectedMetrics.Holes} forward={Format(forward.Value)} reverse={Format(reverse.Value)} symmetric={Format(symmetric)} evaluatedWithin={within} complete={complete} topologyMatch={topologyMatches} outcome={outcome}");
         Console.WriteLine($"      comparison scope: {forward.Note}; {reverse.Note}; symmetric={symmetricNote}; elapsed={watch.Elapsed.TotalMilliseconds:0.##}ms allocated={MiB(GC.GetTotalAllocatedBytes(true) - allocatedBefore):0.##}MiB");
+        return new ComparisonReport(failed, complete);
+    }
+
+    /// <summary>
+    /// Compares one iteration's per-group plans against the retained baseline plans.
+    /// Corresponding groups are compared individually because overlay operations do not
+    /// support an aggregate GeometryCollection. A differing group count or any failed
+    /// per-group comparison is a failure; skipped metrics stay incomplete, never passes.
+    /// Aggregate metrics are reported separately as per-group sums, without overlaying
+    /// an aggregate GeometryCollection.
+    /// </summary>
+    private static ComparisonReport CompareRepeatPlans(string label, int iteration, IReadOnlyList<Geometry> actual, IReadOnlyList<Geometry> baseline)
+    {
+        var actualMetrics = GeometryMetrics.Aggregate(actual);
+        var baselineMetrics = GeometryMetrics.Aggregate(baseline);
+        Console.WriteLine($"    AGGREGATE repeat scenario={label} iteration={iteration} groups={actual.Count}/{baseline.Count} actual [{actualMetrics}] baseline [{baselineMetrics}] metrics=per-group sums, no aggregate overlay");
+        if (actual.Count != baseline.Count)
+        {
+            Console.WriteLine($"    COMPARISON repeat scenario={label} iteration={iteration} outcome=failed: group count {actual.Count} differs from baseline group count {baseline.Count}; corresponding per-group plans cannot be paired");
+            return new ComparisonReport(true, false);
+        }
+        if (actual.Count == 0)
+        {
+            Console.WriteLine($"    COMPARISON repeat scenario={label} iteration={iteration} outcome=incomplete: no per-group plans were produced, so every repeat metric is skipped");
+            return new ComparisonReport(false, false);
+        }
+        var failed = false;
+        var complete = true;
+        for (var index = 0; index < actual.Count; index++)
+        {
+            var comparison = Compare($"repeat group={index}", actual[index], baseline[index], label, iteration);
+            if (comparison.IsFailure) failed = true;
+            if (!comparison.IsComplete) complete = false;
+        }
         return new ComparisonReport(failed, complete);
     }
 
@@ -383,7 +420,7 @@ internal static class OsmRoadBench
 
     private sealed record StageReport(string Name, double ElapsedMilliseconds, long AllocatedBytes, Exception? Error, bool Comparison);
     private sealed record ScenarioResult(int Failures, int IncompleteComparisons);
-    private sealed record IterationResult(Geometry? Geometry, int CalculationFailures, int ComparisonFailures, int IncompleteComparisons);
+    private sealed record IterationResult(IReadOnlyList<Geometry>? Plans, int CalculationFailures, int ComparisonFailures, int IncompleteComparisons);
     private sealed record ComparisonReport(bool IsFailure, bool IsComplete);
     private sealed record DeviationReport(double? Value, bool Failed, string Note);
 
@@ -404,30 +441,74 @@ internal static class OsmRoadBench
             Visit(geometry);
             return new GeometryMetrics(geometry.IsValid, parts, holes, geometry.NumPoints, maxPart, geometry.Area);
         }
+        /// <summary>Sums per-group metrics into aggregate repeat metrics without building or overlaying an aggregate GeometryCollection.</summary>
+        public static GeometryMetrics Aggregate(IReadOnlyList<Geometry> plans)
+        {
+            var valid = true; var parts = 0; var holes = 0; var points = 0; var maxPart = 0; var area = 0.0;
+            foreach (var plan in plans)
+            {
+                var metrics = Capture(plan);
+                valid &= metrics.Valid;
+                parts += metrics.Parts;
+                holes += metrics.Holes;
+                points += metrics.Points;
+                maxPart = Math.Max(maxPart, metrics.MaxPartPoints);
+                area += metrics.Area;
+            }
+            return new GeometryMetrics(valid, parts, holes, points, maxPart, area);
+        }
         public override string ToString() => FormattableString.Invariant($"valid={Valid} parts={Parts} holes={Holes} points={Points} maxPartPoints={MaxPartPoints} area={Area:R}");
     }
 
     private sealed record StatisticsSnapshot(
         double Union, double Clip, double Cleanup, double Smoothing, double Assembly, double Topology,
+        double CoverageBoundary, double CoverageNesting, double ApproximationMilliseconds,
         int UnionOperations, int BufferOperations, int IntersectionOperations,
-        long PeakInput, long PeakOutput, int EarlyGroups, int TiledGroups)
+        int CoverageAssemblies, int CoverageFallbacks, int EarlyGroups, int TiledGroups,
+        long PeakInput, long PeakOutput, long EnvelopeComparisons,
+        long CleanupInput, long CleanupOutput, long SmoothingInput, long SmoothingOutput,
+        long ApproximationRemoved, double ApproximationAreaUsed, double ApproximationMaxDeviation,
+        long PeakValidation, long PeakManagedIndex, double SnapDeviation)
     {
         public static StatisticsSnapshot Capture(OsmGeometryStatistics statistics) => new(
             statistics.RoadUnionMilliseconds, statistics.RoadClipMilliseconds,
             statistics.RoadCleanupMilliseconds, statistics.RoadSmoothingMilliseconds,
             statistics.RoadAssemblyMilliseconds, statistics.TopologyMilliseconds,
+            statistics.RoadCoverageBoundaryMilliseconds, statistics.RoadCoverageNestingMilliseconds,
+            statistics.RoadApproximationMilliseconds,
             statistics.UnionOperations, statistics.BufferOperations, statistics.IntersectionOperations,
+            statistics.RoadCoverageAssemblies, statistics.RoadCoverageFallbacks,
+            statistics.RoadEarlySubdivisionGroups, statistics.RoadTiledGroups,
             statistics.PeakOperationInputCoordinates, statistics.PeakOperationOutputCoordinates,
-            statistics.RoadEarlySubdivisionGroups, statistics.RoadTiledGroups);
+            statistics.EnvelopeComparisons,
+            statistics.RoadCleanupInputCoordinates, statistics.RoadCleanupOutputCoordinates,
+            statistics.RoadSmoothingInputCoordinates, statistics.RoadSmoothingOutputCoordinates,
+            statistics.RoadApproximationRemovedCoordinates, statistics.RoadApproximationAreaUsed,
+            statistics.RoadApproximationMaxVertexDeviation, statistics.PeakValidationCoordinates,
+            statistics.PeakManagedIndexEntries, statistics.RoadCoverageSnapMaxVertexDeviation);
         public static StatisticsSnapshot operator -(StatisticsSnapshot left, StatisticsSnapshot right) => new(
             left.Union - right.Union, left.Clip - right.Clip, left.Cleanup - right.Cleanup,
             left.Smoothing - right.Smoothing, left.Assembly - right.Assembly, left.Topology - right.Topology,
+            left.CoverageBoundary - right.CoverageBoundary, left.CoverageNesting - right.CoverageNesting,
+            left.ApproximationMilliseconds - right.ApproximationMilliseconds,
             left.UnionOperations - right.UnionOperations, left.BufferOperations - right.BufferOperations,
             left.IntersectionOperations - right.IntersectionOperations,
+            left.CoverageAssemblies - right.CoverageAssemblies, left.CoverageFallbacks - right.CoverageFallbacks,
+            left.EarlyGroups - right.EarlyGroups, left.TiledGroups - right.TiledGroups,
             Math.Max(left.PeakInput, right.PeakInput), Math.Max(left.PeakOutput, right.PeakOutput),
-            left.EarlyGroups - right.EarlyGroups, left.TiledGroups - right.TiledGroups);
+            left.EnvelopeComparisons - right.EnvelopeComparisons,
+            left.CleanupInput - right.CleanupInput, left.CleanupOutput - right.CleanupOutput,
+            left.SmoothingInput - right.SmoothingInput, left.SmoothingOutput - right.SmoothingOutput,
+            left.ApproximationRemoved - right.ApproximationRemoved,
+            left.ApproximationAreaUsed - right.ApproximationAreaUsed,
+            Math.Max(left.ApproximationMaxDeviation, right.ApproximationMaxDeviation),
+            Math.Max(left.PeakValidation, right.PeakValidation), Math.Max(left.PeakManagedIndex, right.PeakManagedIndex),
+            Math.Max(left.SnapDeviation, right.SnapDeviation));
         public override string ToString() => FormattableString.Invariant(
-            $"union={Union:0.##}ms clip={Clip:0.##}ms cleanup={Cleanup:0.##}ms smoothing={Smoothing:0.##}ms assembly={Assembly:0.##}ms topology={Topology:0.##}ms operations=u{UnionOperations}/b{BufferOperations}/i{IntersectionOperations} peakSoFar={PeakInput}/{PeakOutput} early={EarlyGroups} tiled={TiledGroups}");
+            $"stageWall union={Union:0.##}ms clip={Clip:0.##}ms cleanup={Cleanup:0.##}ms smoothing={Smoothing:0.##}ms assembly={Assembly:0.##}ms topologyTotal(inclusive; never added to stages)={Topology:0.##}ms operations=u{UnionOperations}/b{BufferOperations}/i{IntersectionOperations} peakOperationSoFar={PeakInput}/{PeakOutput} early={EarlyGroups} tiled={TiledGroups}");
+        public string Details() => FormattableString.Invariant(
+            $"coverage=ok{CoverageAssemblies}/fallback{CoverageFallbacks} assemblySubsteps(inclusive; nesting includes InteriorPoint topology) boundary={CoverageBoundary:0.##}ms nesting={CoverageNesting:0.##}ms approximation={ApproximationMilliseconds:0.##}ms coordinates=cleanup:{CleanupInput}/{CleanupOutput},smoothing:{SmoothingInput}/{SmoothingOutput} removed={ApproximationRemoved} areaUsed={ApproximationAreaUsed:R} maxDeviationSoFar={ApproximationMaxDeviation:R} snapDeviationSoFar={SnapDeviation:R} validationSoFar={PeakValidation} indexEntriesSoFar={PeakManagedIndex} envelope={EnvelopeComparisons}");
+        public bool HasDetails => CoverageAssemblies != 0 || CoverageFallbacks != 0 || CleanupInput != 0 || SmoothingInput != 0;
     }
 
     private sealed class SampleFilter : ICoordinateSequenceFilter

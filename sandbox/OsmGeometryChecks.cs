@@ -23,6 +23,18 @@ internal static class OsmGeometryChecks
     { try { run(); } catch (ServiceLimitException) { return; } throw new Exception("Geometry limit was bypassed"); }
     private static void Canceled(Action run)
     { try { run(); } catch (OperationCanceledException) { return; } throw new Exception("Geometry cancellation was ignored"); }
+    private static void CoverageFallback(Action run)
+    {
+        try { run(); }
+        catch (Exception ex) when (ex.GetType().Name == "RoadCoverageFallbackException") { return; }
+        throw new Exception("Ambiguous road coverage did not use the guarded fallback");
+    }
+    private static void CoverageResource(Action run)
+    {
+        try { run(); }
+        catch (Exception ex) when (ex.GetType().Name == "RoadCoverageResourceException") { return; }
+        throw new Exception("Road coverage resource exhaustion did not use the guarded fallback");
+    }
 
     // Exercise the private assembly boundary without a million-point fixture.
     private static Geometry InvokeAssembly(OsmGeometryProcessor processor, Geometry region,
@@ -45,6 +57,17 @@ internal static class OsmGeometryChecks
     {
         var method = typeof(OsmGeometryProcessor).GetMethod("AssembleDefaultRoadBatches", BindingFlags.NonPublic | BindingFlags.Instance)!;
         try { return (Geometry)method.Invoke(processor, new object[] { outputs, CancellationToken.None })!; }
+        catch (TargetInvocationException ex) when (ex.InnerException is not null) { throw ex.InnerException; }
+    }
+
+    private static Geometry InvokeRoadCoverage(OsmGeometryProcessor processor, IReadOnlyList<Geometry> outputs,
+        long outputLimit, CancellationToken token = default)
+    {
+        var method = typeof(OsmGeometryProcessor).GetMethod("AssembleDefaultRoadCoverage", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        try
+        {
+            return (Geometry)method.Invoke(processor, new object[] { outputs, outputs.Sum(geometry => geometry.Area), outputLimit, token })!;
+        }
         catch (TargetInvocationException ex) when (ex.InnerException is not null) { throw ex.InnerException; }
     }
 
@@ -793,6 +816,127 @@ internal static class OsmGeometryChecks
             try { OsmPolygonRepair.RepairComplete(source, 0.001, token: cancel.Token); }
             catch (OperationCanceledException) { canceled = true; }
             Need(canceled, "The complete repair ignored cancellation.");
+        });
+        Check("Road coverage dissolves segmented shared edges and preserves nested islands", () =>
+        {
+            var left = Factory.CreatePolygon(new[]
+            {
+                new Coordinate(0, 0), new Coordinate(2, 0), new Coordinate(2, 2),
+                new Coordinate(0, 2), new Coordinate(0, 0)
+            });
+            var right = Factory.CreatePolygon(new[]
+            {
+                new Coordinate(2, 0), new Coordinate(4, 0), new Coordinate(4, 2),
+                new Coordinate(2, 2), new Coordinate(2, 1), new Coordinate(2, 0)
+            });
+            Geometry[] outputs = { left, right, Courtyard(10, 0), Box(14, 4, 2, 2) };
+            var reference = UnaryUnionOp.Union(outputs);
+            var actual = InvokeRoadCoverage(new OsmGeometryProcessor(), outputs, 1000000);
+            Need(actual.IsValid && Topology(actual) == Topology(reference) &&
+                actual.SymmetricDifference(reference).Area < 1e-8,
+                "Segmented coverage seams or nested island ownership changed");
+        });
+        Check("Road approximation preserves former shared edges and narrow openings", () =>
+        {
+            Geometry[] adjacent =
+            {
+                Factory.CreatePolygon(DenseBox(0, 0, 10, 10, 100)),
+                Factory.CreatePolygon(DenseBox(10, 0, 10, 10, 50))
+            };
+            var reference = UnaryUnionOp.Union(adjacent);
+            var assembled = InvokeRoadCoverage(new OsmGeometryProcessor(), adjacent, 80);
+            Need(assembled.IsValid && assembled.NumPoints <= 80 && Topology(assembled) == Topology(reference) &&
+                assembled.SymmetricDifference(reference).Area < 1e-8,
+                "Approximation opened a former shared edge or exceeded its output cap");
+
+            Geometry[] separated =
+            {
+                Factory.CreatePolygon(DenseBox(0, 0, 10, 10, 50)),
+                Factory.CreatePolygon(DenseBox(10.005, 0, 10, 10, 50))
+            };
+            var narrow = InvokeRoadCoverage(new OsmGeometryProcessor(), separated, 200);
+            Need(narrow.IsValid && Topology(narrow) == (2, 0) && narrow.NumPoints <= 200,
+                "Approximation changed the narrow-opening topology");
+            var first = (Polygon)narrow.GetGeometryN(0); var second = (Polygon)narrow.GetGeometryN(1);
+            Need(Math.Abs(first.Distance(second) - 0.005) < 1e-8,
+                "Approximation closed or widened the narrow opening");
+        });
+        Check("Road coverage rejects ambiguous overlaps and impossible output caps", () =>
+        {
+            Geometry[] overlapping = { Box(0, 0, 2, 2), Box(1, 0, 2, 2) };
+            CoverageFallback(() => InvokeRoadCoverage(new OsmGeometryProcessor(), overlapping, 1000000));
+            Geometry[] crossing = { Box(-2, -.5, 4, 1), Box(-.5, -2, 1, 4) };
+            CoverageFallback(() => InvokeRoadCoverage(new OsmGeometryProcessor(), crossing, 1000000));
+            CoverageResource(() => InvokeRoadCoverage(new OsmGeometryProcessor(new() { MaximumInputCoordinates = 10 }),
+                new Geometry[] { Factory.CreatePolygon(DenseBox(0, 0, 10, 10, 10)) }, 1000000));
+            Limit(() => InvokeRoadCoverage(new OsmGeometryProcessor(), new Geometry[] { DenseRoadRegion() }, 3));
+            using var cancel = new CancellationTokenSource(); cancel.Cancel();
+            Canceled(() => InvokeRoadCoverage(new OsmGeometryProcessor(), new Geometry[] { Box(0, 0) }, 1000000, cancel.Token));
+        });
+        Check("Road coverage repeats retain geometry and accounting", () =>
+        {
+            Geometry[] outputs = { Factory.CreatePolygon(DenseBox(0, 0, 10, 10, 40)), Box(20, 0, 2, 2) };
+            var processor = new OsmGeometryProcessor();
+            var first = InvokeRoadCoverage(processor, outputs, 100);
+            var firstPoints = first.NumPoints; var firstArea = first.Area;
+            var second = InvokeRoadCoverage(processor, outputs, 100);
+            Need(firstPoints == second.NumPoints && firstArea == second.Area &&
+                first.EqualsExact(second, 1e-12) &&
+                processor.Statistics.RoadCoverageAssemblies == 2 && processor.Statistics.RoadCoverageFallbacks == 0,
+                "Road coverage repeats changed geometry or accounting");
+        });
+        Check("Default hierarchical routing declares managed indexes and validation peaks", () =>
+        {
+            var outputs = Enumerable.Range(0, 120)
+                .Select(index => (Geometry)Factory.CreatePolygon(DenseBox(index * 20, 0, 10, 10, 1100)))
+                .ToArray();
+            var inputPoints = outputs.Sum(geometry => (long)geometry.NumPoints);
+            Need(inputPoints > 524288 && inputPoints <= 2000000, "The hierarchical fixture missed its input band");
+            var processor = new OsmGeometryProcessor();
+            var actual = InvokeAssembly(processor, Box(-10, -10, 3000, 30), outputs);
+            Need(actual.IsValid && Topology(actual) == (120, 0) && Math.Abs(actual.Area - 12000) < 1e-7,
+                "Hierarchical coverage changed disjoint road geometry");
+            Need(processor.Statistics.RoadCoverageAssemblies == 1 && processor.Statistics.RoadCoverageFallbacks == 0 &&
+                processor.Statistics.PeakManagedIndexEntries > 524288 &&
+                processor.Statistics.PeakManagedIndexEntries <= 2000000 &&
+                processor.Statistics.PeakOperationInputCoordinates <= 524288 &&
+                processor.Statistics.PeakValidationCoordinates <= 1048576,
+                "Hierarchical routing lost its call, index or validation accounting");
+        });
+        Check("Snap-rounding seams stay inside their disclosed deviation bound", () =>
+        {
+            var edge = 0.0000005;
+            var shifted = Math.BitIncrement(edge);
+            Geometry[] outputs =
+            {
+                Factory.CreatePolygon(new[] { new Coordinate(-1, 0), new Coordinate(edge, 0), new Coordinate(edge, 1), new Coordinate(-1, 1), new Coordinate(-1, 0) }),
+                Factory.CreatePolygon(new[] { new Coordinate(shifted, 0), new Coordinate(1, 0), new Coordinate(1, 1), new Coordinate(shifted, 1), new Coordinate(shifted, .5), new Coordinate(shifted, 0) })
+            };
+            var processor = new OsmGeometryProcessor();
+            var fallback = false;
+            try
+            {
+                var actual = InvokeRoadCoverage(processor, outputs, 1000000);
+                var reference = UnaryUnionOp.Union(outputs);
+                Need(actual.IsValid && processor.Statistics.RoadCoverageSnapMaxVertexDeviation <= 0.000001 &&
+                    OsmGeometryTolerance.MeasureVertexDeviation(actual, reference) <= OsmGeometryTolerance.MaximumVertexDeviationMapUnits &&
+                    OsmGeometryTolerance.MeasureVertexDeviation(reference, actual) <= OsmGeometryTolerance.MaximumVertexDeviationMapUnits &&
+                    OsmGeometryTolerance.RelativeAreaResidual(actual, reference) <= OsmGeometryTolerance.MaximumRelativeAreaResidual,
+                    "A snap-rounding seam exceeded its disclosed geometry bound");
+            }
+            catch (Exception ex) when (ex.GetType().Name == "RoadCoverageFallbackException") { fallback = true; }
+            Need(fallback || processor.Statistics.RoadCoverageAssemblies == 1,
+                "A snap-rounding seam neither assembled within tolerance nor used the fallback");
+        });
+        Check("Cancellation stops inside the road approximation queue", () =>
+        {
+            var dense = Factory.CreatePolygon(DenseBox(0, 0, 10000, 10000, 25000));
+            using var cancel = new CancellationTokenSource();
+            var processor = new OsmGeometryProcessor(progress: text =>
+            {
+                if (text.Contains("road approximation", StringComparison.Ordinal)) cancel.Cancel();
+            });
+            Canceled(() => InvokeRoadCoverage(processor, new Geometry[] { dense }, 1000, cancel.Token));
         });
         Console.WriteLine("OSM geometry checks passed: "+count+".");
     }

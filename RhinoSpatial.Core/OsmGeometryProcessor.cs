@@ -52,6 +52,21 @@ public sealed class OsmGeometryStatistics
     public double RoadSmoothingMilliseconds { get; internal set; }
     public double RoadAssemblyMilliseconds { get; internal set; }
     public int RoadEarlySubdivisionGroups { get; internal set; }
+    public int RoadCoverageAssemblies { get; internal set; }
+    public int RoadCoverageFallbacks { get; internal set; }
+    public long RoadApproximationRemovedCoordinates { get; internal set; }
+    public double RoadApproximationAreaUsed { get; internal set; }
+    public double RoadApproximationMaxVertexDeviation { get; internal set; }
+    public double RoadCoverageSnapMaxVertexDeviation { get; internal set; }
+    public double RoadCoverageBoundaryMilliseconds { get; internal set; }
+    public double RoadCoverageNestingMilliseconds { get; internal set; }
+    public double RoadApproximationMilliseconds { get; internal set; }
+    public long RoadCleanupInputCoordinates { get; internal set; }
+    public long RoadCleanupOutputCoordinates { get; internal set; }
+    public long RoadSmoothingInputCoordinates { get; internal set; }
+    public long RoadSmoothingOutputCoordinates { get; internal set; }
+    public long PeakValidationCoordinates { get; internal set; }
+    public long PeakManagedIndexEntries { get; internal set; }
 }
 
 /// <summary>
@@ -59,7 +74,7 @@ public sealed class OsmGeometryStatistics
 /// checks complexity before/after each NTS operation and checks cancellation between calls.
 /// A topology-library call already in progress cannot be interrupted.
 /// </summary>
-public sealed class OsmGeometryProcessor
+public sealed partial class OsmGeometryProcessor
 {
     public OsmGeometryPolicy Policy { get; }
     public OsmGeometryStatistics Statistics { get; } = new();
@@ -586,6 +601,7 @@ public sealed class OsmGeometryProcessor
             var clip = Box(expanded);
             Geometry? clipped = null;
             var subdivide = false;
+            var unionMillisecondsBefore = Statistics.RoadUnionMilliseconds;
             var clipTimer = Stopwatch.StartNew();
             try { clipped = ClipSource(expanded, clip); }
             catch (RoadSubdivisionRequired)
@@ -598,7 +614,11 @@ public sealed class OsmGeometryProcessor
             {
                 subdivide = true;
             }
-            finally { Statistics.RoadClipMilliseconds += clipTimer.Elapsed.TotalMilliseconds; }
+            finally
+            {
+                var nestedUnion = Statistics.RoadUnionMilliseconds - unionMillisecondsBefore;
+                Statistics.RoadClipMilliseconds += Math.Max(0, clipTimer.Elapsed.TotalMilliseconds - nestedUnion);
+            }
             if (subdivide) return TileChildren(core, depth);
             if (clipped is null || clipped.IsEmpty) return null;
             if (clipped.NumPoints > Policy.MaximumOperationCoordinates && depth < MaximumTiledRoadDepth)
@@ -653,10 +673,14 @@ public sealed class OsmGeometryProcessor
 
         if (ambiguousEmpty) return CompleteFallback();
 
+        Statistics.RoadCleanupInputCoordinates += cleanedOutputs.Sum(geometry => (long)geometry.NumPoints);
         var cleaned = Assemble(cleanedOutputs);
+        Statistics.RoadCleanupOutputCoordinates += cleaned.NumPoints;
         if (!cleaned.IsEmpty)
         {
+            Statistics.RoadSmoothingInputCoordinates += smoothedOutputs.Sum(geometry => (long)geometry.NumPoints);
             var smoothed = Assemble(smoothedOutputs);
+            Statistics.RoadSmoothingOutputCoordinates += smoothed.NumPoints;
             if (!smoothed.IsEmpty)
             {
                 Statistics.RoadTiledGroups++;
@@ -737,9 +761,19 @@ public sealed class OsmGeometryProcessor
         var inputArea = outputs.Sum(geometry => geometry.Area);
         token.ThrowIfCancellationRequested();
         Geometry assembled;
+        var areaValidated = false;
         if (hierarchical)
         {
-            assembled = AssembleDefaultRoadBatches(outputs, token);
+            try
+            {
+                assembled = AssembleDefaultRoadCoverage(outputs, inputArea, outputLimit, token);
+                areaValidated = true;
+            }
+            catch (Exception ex) when (ex is RoadCoverageFallbackException or RoadCoverageResourceException)
+            {
+                Statistics.RoadCoverageFallbacks++;
+                assembled = AssembleDefaultRoadBatches(outputs, token);
+            }
         }
         else
         {
@@ -760,11 +794,17 @@ public sealed class OsmGeometryProcessor
             throw new ServiceLimitException($"Road tile assembly exceeds its aggregate output coordinate budget ({assembled.NumPoints} > {outputLimit} points). No partial or partitioned geometry was returned. Select a smaller area.");
         if (!assembled.IsEmpty && assembled.GetType() == typeof(GeometryCollection))
             throw new InvalidDataException("Road tile assembly did not resolve to one valid planar geometry. No unmerged collection was returned.");
-        ValidateInput(assembled, token, (int)Math.Min(int.MaxValue, outputLimit), "OSM road tile assembly");
+        if (!areaValidated)
+            ValidateInput(assembled, token, (int)Math.Min(int.MaxValue, outputLimit), "OSM road tile assembly");
+        else
+            token.ThrowIfCancellationRequested();
         Statistics.PeakOperationOutputCoordinates = Math.Max(Statistics.PeakOperationOutputCoordinates, assembled.NumPoints);
-        var areaResidual = Math.Abs(assembled.Area - inputArea);
-        if (!double.IsFinite(areaResidual) || areaResidual > Math.Max(1e-7, Math.Abs(inputArea) * 1e-7))
-            throw new InvalidDataException("Road tile assembly changed the total road area beyond its numerical tolerance.");
+        if (!areaValidated)
+        {
+            var areaResidual = Math.Abs(assembled.Area - inputArea);
+            if (!double.IsFinite(areaResidual) || areaResidual > Math.Max(1e-7, Math.Abs(inputArea) * 1e-7))
+                throw new InvalidDataException("Road tile assembly changed the total road area beyond its numerical tolerance.");
+        }
         token.ThrowIfCancellationRequested();
         return assembled;
     }
@@ -1018,6 +1058,7 @@ public sealed class OsmGeometryProcessor
                 (label == "OSM road buffer" ? "Reduce the connected road group or select a smaller area." : "Select a smaller area."));
         var filter = new FiniteCoordinates(token); geometry.Apply(filter);
         token.ThrowIfCancellationRequested();
+        Statistics.PeakValidationCoordinates = Math.Max(Statistics.PeakValidationCoordinates, geometry.NumPoints);
         if (!geometry.IsValid) throw new InvalidDataException("OSM topology operations require valid input geometry.");
         token.ThrowIfCancellationRequested();
     }
