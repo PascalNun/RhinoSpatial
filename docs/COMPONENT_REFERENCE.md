@@ -597,19 +597,22 @@ Only consistent, explicitly negative `layer`/`level` values authorize undergroun
 Everything is clipped exactly to the selected area: a feature that touches the boundary is cut there, and features whose geometry never enters the area are left out. The tile provider batches many buildings with identical attributes into single tile features, so the loader works on individual footprints: each building outline becomes its own feature, and copies of the same footprint that tiles deliver more than once (across tile borders or within one tile) are reunited geometrically before output. One invalid outline can therefore only affect its own building, and the building count in `Status` names individual buildings. Line fragments are merged per road. Invalid or non-finite road/rail lines are omitted with a category-specific diagnostic, and the affected category is marked incomplete so a partial plan is not reused as complete. The loader picks zoom 13–14 within a budget of 64 tiles per load; the count is checked before tile-list allocation or HTTP requests, and larger areas hit a clear limit. Network loading and geometry processing have separate two-minute budgets, and timeout messages name the stage that exceeded its limit.
 
 Roads and water are merged in groups that can affect one another. Road cleanup
-and smoothing still apply. Large hole-rich road networks can use explicitly
-approximate bounded tiles when the continuous buffer would exceed its operation
-budget; the tiles shape the whole merged network rather than shaping nearby
-components independently. The accepted limits are 0.01 projected map units of
-vertex deviation and 1e-5 relative area residual, checked by recorded
-regressions. A numerical non-noded-intersection failure in the legacy binary
-union gets one unary-overlay retry with the same geometry budgets. `Status`
-names the approximate tiling path and its accepted limits as details, not as
-warnings by themselves; it does not claim a fresh continuous comparison on
-every load. Cached plan reuse carries the recovery counts into `Status`, so a
-later solve retains the same disclosure. Cancellation and
-reduced custom limits still stop the operation rather than returning partial
-geometry; customized assembly limits are not raised. Each water feature keeps its own holes, so a pond on an island remains
+and smoothing still apply. Large connected road groups can use explicitly
+approximate bounded tiles before the first union when their input exceeds the
+operation budget; hole-rich merged networks can also use tiling after a
+continuous buffer limit. Tiles include a shaping halo and are reassembled in
+bounded batches. The accepted limits are 0.01 projected map units of vertex
+deviation and 1e-5 relative area residual, checked by recorded regressions.
+Every final road plan must still merge to one valid planar geometry within the
+aggregate assembly output allowance. If it cannot, the component reports the
+limit and returns no partial, unmerged or over-budget plan. A numerical
+non-noded-intersection failure in the legacy binary union gets one unary-overlay
+retry with the same geometry budgets. `Status` names the approximate tiling path
+and its accepted limits as details, not as warnings by themselves; it does not
+claim a fresh continuous comparison on every load. Cached plan reuse carries the
+recovery counts into `Status`, so a later solve retains the same disclosure.
+Cancellation and reduced custom limits still stop the operation rather than
+returning partial geometry; customized assembly limits are not raised. Each water feature keeps its own holes, so a pond on an island remains
 visible. Buildings and green areas retain courtyards and openings. If projection
 makes a complete shell-and-hole footprint invalid, a bounded repair first
 shrinks only contacting holes; it must preserve the shell, hole count and area

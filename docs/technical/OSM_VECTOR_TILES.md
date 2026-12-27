@@ -192,104 +192,133 @@ path.
 
 ### Road topology and numerical recovery
 
-Road shaping retains the continuous path for ordinary groups: complete road
-regions are merged in balanced batches, eligible enclosed blocks use the
-existing block-wise path, and other geometry goes through the four checked
-buffer passes. A large hole-rich component can instead go directly to bounded
-tiling. At the default policy this means at least 64 holes, more than 16,384
-points in the component, and more than 4,096 points in its exterior ring. The
-whole merged input must fit the operation budget, and every geometry, coordinate,
-chunk and comparison limit must be at least its production default. An operation
-or output limit from a continuous **road buffer** can also retry through tiling;
-study-wide, shape and comparison failures remain hard limits. Reduced custom
-policies never use this fallback.
+`OsmRoadPipeline` owns the shared road-width parsing, shaping-parameter
+resolution, projection orchestration, initial buffering and coordinate
+accounting. Rhino supplies its native centerline projector; the standalone road
+benchmark supplies an explicitly Rhino-free managed projector. The initial
+buffer uses `width / 2`, flat caps, round joins, 18 quadrant segments and mitre
+limit 2. Cleanup uses 16 quadrant segments and smoothing uses 36; both use
+mitre limit 2. Existing width and cleanup/smoothing formulas are unchanged.
 
-Tiling covers the **whole merged geometry**, including a `MultiPolygon`; nearby
-components are not shaped independently and returned as an overlapping
-collection. It starts with a 4 x 4 grid, subdivides to depth 6, and visits at
-most 256 tiles. The halo is `4 * (cleanup + smoothing) + 0.01` in projected map
-units, allowing for mitred influence across the four buffer passes. Each tile
-keeps its original clip, cleaned result and smoothed result. Tile-local buffer
-pairs are strict: an empty intermediate stays empty instead of rescuing only
-that clip. Cleaned and smoothed leaf outputs are flattened and assembled
-separately, so empty-pair fallback is decided for the whole layer, not for one
-tile. Original clips are reused only when the whole cleanup pair needs its
-fallback. Every clip, buffer and crop retains operation/output checks,
-cancellation and a cumulative clipping-input budget.
+Ordinary groups retain the continuous path: complete buffered regions are
+merged in bounded batches, eligible enclosed blocks use the block-wise path,
+and other geometry goes through the four checked buffer passes. A large
+hole-rich merged component can still go directly to bounded tiling. At the
+default policy this means at least 64 holes, more than 16,384 component points
+and more than 4,096 exterior-ring points. A continuous road-buffer operation or
+output limit can also retry through tiling. Reduced custom policies never use
+this recovery.
 
-Assembly always performs its union, validity, area and cancellation checks,
-even for one root. The untouched production policy has a separate whole-assembly
-input allowance of `4 * MaximumOperationCoordinates` and output allowance of
-`4 * MaximumOutputCoordinates`; these do not raise the per-operation buffer cap.
-Every customized policy uses its literal operation and output caps instead.
-Assembly rejects an area residual above `max(1e-7, inputArea * 1e-7)`. Empty
-intermediates follow the explicit whole-pair fallback; failures never publish
-partial, unshaped or over-budget output. Assembly also enforces the configured
-shape cap; source-batch chunking and whole-assembly accounting are separate
-budgets.
+Before the first union, a default-capable group with non-zero shaping and more
+than `MaximumOperationCoordinates` input points now subdivides its original
+buffered contributors. This avoids the former large initial-union failure.
+Early tiling and merged-region tiling both start with a 4 x 4 grid, subdivide to
+depth 6 and visit at most 256 tiles. The halo is
+`4 * (cleanup + smoothing) + 0.01` projected map units. Every clip, union,
+buffer and crop retains its operation/output checks, cancellation and cumulative
+input accounting. Cleaned and smoothed outputs are assembled separately in
+spatially ordered bounded batches.
 
-The accepted approximation bound is explicit in `OsmGeometryTolerance`: at most
-`0.01` projected map units of vertex-to-segment deviation in either direction
-and at most `1e-5` relative symmetric-difference area. The recorded real-crop
-regression checks both limits, while the internal assembly area guard remains
-stricter at `1e-7`. This is an acceptance bound verified by recorded
-regressions and probes, **not** a continuous-reference comparison recomputed for
-every load. `Status` therefore calls the path approximate and prints the accepted
-limits instead of implying bit-identical geometry.
+Tile-local buffer pairs are strict. Any accepted tile with an empty cleaned or
+smoothed stage marks the layer ambiguous. Early source tiling rejects that
+ambiguity before assembly and never substitutes raw source clips or a nonempty
+surviving subset. Merged-region tiling retries the actual continuous whole-region
+fallback when that complete input is available, rather than publishing the
+survivors. Recursive subdivision and assembly sit outside the retry catches, so
+a child failure does not re-enter the same tile and duplicate outputs.
 
-The legacy binary overlay can also reject nearly coincident nodes during a
-pairwise union. `UnionPair` retries only that `TopologyException` with
-`UnaryUnionOp.Union`, under the same input, output and cancellation checks;
-budget errors and other invalid geometry still propagate. `Status` names bounded
-road tiling and numerical union retries as informational details, not as an
-orange warning by themselves.
+The untouched production policy has a whole-assembly input allowance of
+`4 * MaximumOperationCoordinates` (524,288 points) and aggregate output
+allowance of `4 * MaximumOutputCoordinates` (1,048,576 points). Custom policies
+retain their literal caps. Normal topology calls keep their existing operation
+and output caps; these assembly allowances are the established assembly-specific
+boundaries. Every `BuildRoadPlan` result, including block-wise and tiled paths,
+must satisfy the aggregate output allowance. Empty geometry is the zero-feature
+sentinel. A valid `MultiPolygon` is the accepted merged multipart representation;
+a nonempty unmerged `GeometryCollection`, overlapping parts, partial output or a
+no-progress assembly is rejected. Assembly also checks validity, cancellation,
+the shape cap and an area residual no greater than `max(1e-7, inputArea * 1e-7)`.
+A large study that cannot merge within these limits fails explicitly; it is not
+published as a collection to bypass the aggregate cap.
 
-The plan cache stores the road-block, tiled-group and union-retry counts with
-its surfaces. A cache hit restores those per-layer counts into the new processor,
-so a second solve keeps the same approximate-path disclosure and accepted limits
-instead of silently presenting cached geometry as continuous. The managed suite
-checks recovery-count restoration and validation; the actual two-solve Grasshopper
-`Status` check remains a native Rhino acceptance item.
+The accepted approximation bound remains `0.01` projected map units of
+vertex-to-segment deviation in either direction and `1e-5` relative area
+residual. Recorded regressions and bounded benchmark comparisons check these
+limits; they are not recomputed continuously for every load. `Status` retains
+the existing approximate-tiling disclosure and tolerance text. The legacy
+binary overlay gets one guarded unary retry only for its recorded
+`TopologyException` case, under the same budgets. Plan-cache hits restore the
+road-block, tiled-group and union-retry counts used by that disclosure.
 
-Private tile intersections use `IntersectionKnownValid` only for checked
-operation outputs and validated boxes constructed by the tiler. This avoids
-repeating full input validity and finite-coordinate scans on the large left-hand
-geometry while preserving the overlay order, every coordinate budget,
-cancellation checks and output validation. Public `Intersection` calls still
-validate arbitrary caller input; non-finite, overflowing, and degenerate tile
-bounds fail explicitly, and each small right-hand tile box is validated before
-the overlay. In a paired cached-road probe, the normalized geometry hash, area
-(`1650528.7465116128`), 324,457 points and 14
-parts were identical before and after this change. One paired shaping run moved
-from about 4.8 s to 4.5 s; repeated timings varied, so this is local evidence,
-not a guaranteed speedup or a removal of the underlying road overlays.
+#### Managed road benchmark
 
-`osm-geometry-check` now has 36 cases. They cover continuous equivalence for
-single and multipart tiled fixtures, multipart interaction preservation, the
-whole-geometry empty-buffer counterexample, cancellation, reduced budgets,
-custom assembly caps, single-root assembly, recovery-count restoration,
-invalid tile bounds, public intersection validation and the accepted numerical
-tolerance.
-A recorded four-polygon numerical-union fixture in `sandbox/fixtures/osm-union-*.wkt`
-proves the binary failure, direct unary equivalence, component/hole counts and
-negative error paths. `sandbox/fixtures/osm-road-tolerance-*.wkt` records the
-real maximum-deviation crop and its continuous reference. Four reported live-tile bounding boxes also completed through the managed
-road pipeline. The former large-road budget case produced 324,457 points in 14
-valid parts in about 4.8 s; its continuous reference took about 19.4 s. Their
-net area difference was 0.0363 square map units (relative `2.2e-8`), while a
-4 x 4 per-tile symmetric-difference check totaled 6.2255 square units (relative
-`3.8e-6`). The 649,638 vertex samples checked in both directions (stride 1,
-including duplicate ring closures) had maximum deviation `0.00345` map units and
-none exceeded `0.01`; these measurements are within the
-accepted `1e-5` relative-area and `0.01` vertex-deviation limits. Large-area
-tiling is explicitly approximate, not bit-identical. The former
-non-noded-union case produced 324,525 points in 15 valid parts in about 17.5 s
-versus 47.2 s continuously; its net area difference was 0.0233 square units
-(relative `1.1e-8`). A separate multipart preservation case remained exactly
-equal to its continuous reference (166,484 points, 10 parts, zero
-symmetric-difference area). These are managed NTS measurements with the probe's
-Rhino-like short-segment cleanup, not native Rhino acceptance; the native point
-count and planar-Brep result still need to be checked in Rhino.
+Run the projected road pipeline through its separate .NET 10 host:
+
+```sh
+dotnet run --project road-bench/RhinoSpatial.RoadBench.csproj -c Release --no-build -- osm-road-bench 13.389 52.511 13.411 52.525 2
+```
+
+With no bounding box, the command runs small, medium, large and countryside
+scenarios twice. Its NTS 2.6 binary is byte-identical to the plugin's NTS
+binary; the older sandbox uses a different NTS runtime and is not interchangeable
+with this host. The benchmark uses a localized EPSG:3857 context and 0.01 map
+unit tolerance. It measures projection, initial buffer, partitioning and each
+`BuildRoadPlan` group with one shared processor, preserving production-wide
+input and comparison budgets. Timers and operation counts are per-group deltas;
+`peakSoFar` coordinates are cumulative. Topology time overlaps the other
+operation timers and must not be added to them. Allocations are cumulative GC
+allocations, not retained road-only memory. A reported geometry-dropping skip
+suppresses the complete managed result. Rhino's native projector, planar Brep
+creation, metadata, model-unit conversion and viewport work are excluded.
+
+The largest group receives a same-merge continuous reference only when its
+input is at most 20,000 points. Full symmetric difference is limited to 10,000
+points; vertex checks sample at most 2,000 vertices against targets up to
+2,000,000 points. Every comparison prints an `outcome` of `passed`, `failed` or
+`incomplete`; skipped metrics make the outcome incomplete, not passed. The final
+line reports failure and incomplete counts separately, and only actual failures
+set exit code 1. Actual group failures are reported separately from comparison
+failures, and partial groups are never published as a complete benchmark result.
+
+Recorded managed measurements follow (first iteration unless labeled repeat).
+Times are milliseconds; group allocations are cumulative MiB.
+
+| Scenario | Tiles / roads | Projection | Initial buffer | Partition | Largest group | Group allocations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Small `13.400 52.520 13.405 52.525` | 4 / 83 | 2.06 | 35.05 | 6.08 | 99.07 | 14.70 |
+| Medium `13.389 52.511 13.411 52.525` | 4 / 705 | 2.69 | 81.77 | 15.39 | 1,624.07 | 168.17 |
+| Medium repeated iteration | 4 / 705 | 0.87 | 25.47 | 14.66 | 716.40 | 162.73 |
+| Large `13.360 52.490 13.440 52.550` | 24 / 13,103 | 17.24 | 916.97 | 277.84 | 27,093.11, failed | 7,081.64 |
+| Countryside `13.800 52.100 13.850 52.150` | 15 / 58 | 1.80 | 31.94 | 4.71 | 88.58 | 12.10 |
+
+Small and countryside matched their continuous references with zero area
+residual, zero sampled deviation, zero full symmetric difference and identical
+validity, part and hole counts; their comparison outcome is `passed`. Medium
+also had zero area residual and sampled deviation with identical 29 parts and
+110 holes in the largest group, but its outcome is `incomplete` because the full
+symmetric check was skipped at 55,014 points. The repeated medium aggregate had
+identical 40 parts and 110 holes with zero area residual and sampled deviation;
+its outcome is also `incomplete` for the same reason.
+Complete managed outputs contained 6,167 small, 57,258 medium and 7,682
+countryside points. Retained process managed totals after forced GC were 15.28,
+23.80 and 3.34 MiB respectively; these are process totals, not road-only sizes.
+
+The large regression entered early subdivision (`early=1`) but failed during
+assembly with 1,232,627 points in three unmerged parts. Its group timers were
+3,458.21 ms union, 4,072.92 ms clipping, 4,171.04 ms cleanup, 7,623.80 ms
+smoothing and 9,817.00 ms assembly. No continuous comparison or complete
+aggregate was produced. This is a current explicit limitation, not a passing
+large-area result. The dense Grid100 probe likewise stops at 1,965,158 points
+against the 1,048,576 aggregate allowance.
+
+`osm-geometry-check` has 40 cases. Alongside the earlier continuous, multipart,
+fallback, cancellation and recorded-tolerance checks, they cover early
+subdivision before union, crossings exactly on tile boundaries, mixed-width
+neighboring chains, openings, zero-distance exact unions, cancellation and fresh
+retry, ambiguous early fallback, unmerged-collection rejection, singleton input
+caps and the aggregate cap across block-wise assembly. Native Rhino projection,
+planar-Brep, cached-status and legacy-definition checks remain separate acceptance
+items.
 
 ### Coastal water and output contracts
 

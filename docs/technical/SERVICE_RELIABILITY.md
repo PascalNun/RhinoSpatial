@@ -99,16 +99,23 @@ two-minute budgets, and timeout messages name the stage.
 Road and water regions are partitioned into spatial groups before union. The
 grouping includes the possible outward reach of subsequent road cleanup and
 smoothing, so nearby regions that can interact stay together. Union proceeds in
-balanced chunks. Union and buffer operations have input and output limits.
-Disconnected groups do not require one final whole-study union.
+balanced or spatially ordered bounded batches. Union and buffer operations have
+input and output limits. Disconnected groups do not require one final
+whole-study union.
 
-Large connected road groups merge in batches of whole shapes before smoothing.
-No tile boundary cuts through the result. For a single polygon with at least
-64 openings, each offset moves the outside and the openings in opposite
-directions. After every step, each opening must remain inside the outside
-boundary and clear of every other opening. If boundaries touch, split or
-disappear, processing restarts from the merged polygon as a whole, subject
-to the same [operation limits](../../examples/RELIABILITY_WORKFLOWS.md#limits-and-cache-behavior).
+Large connected road groups with non-zero shaping can subdivide their original
+buffered contributors before the first union when the group exceeds the
+operation budget. Hole-rich merged regions can also use bounded tiling after a
+continuous buffer limit. Tiles include a cleanup/smoothing halo and are
+reassembled in bounded batches. Every final road plan must resolve to one valid
+planar geometry within the aggregate assembly output allowance; unmerged
+collections, partial fallbacks and over-budget results fail explicitly rather
+than being published. For a single polygon with at least 64 openings, each
+offset moves the outside and the openings in opposite directions. After every
+step, each opening must remain inside the outside boundary and clear of every
+other opening. If boundaries touch, split or disappear, processing restarts
+from the merged polygon as a whole, subject to the same
+[operation limits](../../examples/RELIABILITY_WORKFLOWS.md#limits-and-cache-behavior).
 
 For roads and water, each closed polyline can define one edge of a planar
 Rhino surface. The builder checks validity and loop count. If this fails,

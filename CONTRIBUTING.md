@@ -74,6 +74,14 @@ dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- osm-ti
 
 With no arguments, the benchmark keeps its three built-in scenarios and runs the isolated fixture decode check. It reports first-run and repeated min/median/max timings for mapping and the source-coordinate topology proxy, plus cumulative mapping allocations separately from the retained process managed total after forced garbage collection (not a mapping-only size). These measurements exclude Rhino output conversion and viewport drawing; use the Rhino validation checks for those stages.
 
+Measure the actual projected road pipeline through its separate .NET 10 / NTS 2.6 host:
+
+```sh
+dotnet run --project road-bench/RhinoSpatial.RoadBench.csproj -c Release --no-build -- osm-road-bench 13.389 52.511 13.411 52.525 2
+```
+
+The road host uses the same NTS binary as the plugin; do not substitute the older sandbox runtime. With no bounding box it runs small, medium, large and countryside scenarios twice. It reports projection, initial buffer, partitioning and independent per-group union, clipping, cleanup, smoothing, assembly and topology measurements, plus cumulative allocations and failed calculations. Continuous references and repeated-result comparisons have explicit point caps and `passed`/`failed`/`incomplete` outcomes; skipped metrics are incomplete, not passes, and failure/incomplete counts are reported separately. The context is localized EPSG:3857 with managed Rhino-free projection, so native Rhino projection, planar Breps, metadata and viewport work still need the Rhino checks. The current large regression exits 1 at its aggregate assembly budget rather than publishing partial or partitioned geometry. See [OSM road topology](docs/technical/OSM_VECTOR_TILES.md#managed-road-benchmark) for comparison limits and recorded measurements.
+
 [CI](.github/workflows/validate.yml) runs the build and suites on macOS and Windows. Changes to geometry, preview, materials, UI or saved definitions also need the relevant [Rhino checks](examples/VALIDATION.md). Describe the checks actually performed and any remaining limits when submitting work.
 
 For documentation-only changes, review wording, release labels, links, anchors and example paths. Do not present a documentation check as a runtime test.

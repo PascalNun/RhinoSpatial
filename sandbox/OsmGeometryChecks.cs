@@ -41,6 +41,36 @@ internal static class OsmGeometryChecks
         throw new Exception("The road tile assembly limit was bypassed");
     }
 
+    private static Geometry InvokeRoadBatchAssembly(OsmGeometryProcessor processor, IReadOnlyList<Geometry> outputs)
+    {
+        var method = typeof(OsmGeometryProcessor).GetMethod("AssembleDefaultRoadBatches", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        try { return (Geometry)method.Invoke(processor, new object[] { outputs, CancellationToken.None })!; }
+        catch (TargetInvocationException ex) when (ex.InnerException is not null) { throw ex.InnerException; }
+    }
+
+    private static Geometry InvokeRoadPlanValidation(OsmGeometryProcessor processor, Geometry geometry)
+    {
+        var method = typeof(OsmGeometryProcessor).GetMethod("ValidateRoadPlanResult", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        try { return (Geometry)method.Invoke(processor, new object[] { geometry, CancellationToken.None })!; }
+        catch (TargetInvocationException ex) when (ex.InnerException is not null) { throw ex.InnerException; }
+    }
+
+    private static Geometry InvokeEarlyRoadTiling(OsmGeometryProcessor processor, IReadOnlyList<Geometry> group,
+        double cleanup, double smoothing)
+    {
+        var method = typeof(OsmGeometryProcessor).GetMethod("ShapeRoadTiled", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        try { return (Geometry)method.Invoke(processor, new object[] { group[0], cleanup, smoothing, CancellationToken.None, group })!; }
+        catch (TargetInvocationException ex) when (ex.InnerException is not null) { throw ex.InnerException; }
+    }
+
+    private static Geometry SampleGeometry(Geometry geometry, int maximum)
+    {
+        var coordinates = geometry.Coordinates;
+        var stride = Math.Max(1, (int)Math.Ceiling(coordinates.Length / (double)maximum));
+        return Factory.CreateMultiPoint(coordinates.Where((_, index) => index % stride == 0)
+            .Select(coordinate => Factory.CreatePoint(coordinate)).ToArray());
+    }
+
     private static (int Polygons, int Holes) Topology(Geometry geometry)
     {
         if (geometry is Polygon polygon) return (1, polygon.NumInteriorRings);
@@ -75,6 +105,37 @@ internal static class OsmGeometryChecks
             var start = new Coordinate(60 * x, 60 * y);
             foreach (var end in new[] { new Coordinate(start.X + 60, start.Y), new Coordinate(start.X, start.Y + 60) })
                 roads.Add(processor.Buffer(Factory.CreateLineString(new[] { start, end }), 3.5, width));
+        }
+        return roads;
+    }
+
+    private static List<Geometry> DenseCenteredRoadGrid(int segments, OsmGeometryProcessor processor)
+    {
+        var roads = new List<Geometry>(6);
+        var parameters = new BufferParameters { EndCapStyle = EndCapStyle.Flat, QuadrantSegments = 18, MitreLimit = 2, SimplifyFactor = 0 };
+        var widths = new[] { 3.5, 5.0, 7.0 };
+        for (var index = -1; index <= 1; index++)
+        {
+            var offset = 60 * index;
+            var width = widths[index + 1] / 2;
+            foreach (var (start, end) in new[]
+                     {
+                         (new Coordinate(-100, offset), new Coordinate(100, offset)),
+                         (new Coordinate(offset, -100), new Coordinate(offset, 100))
+                     })
+            {
+                var points = Enumerable.Range(0, segments + 1).Select(i =>
+                {
+                    var t = i / (double)segments;
+                    // Zero at endpoints and every grid intersection; non-collinear
+                    // samples survive the initial buffer instead of being collapsed.
+                    var wave = 0.05 * Math.Sin(2 * Math.PI * t) * Math.Sin(20 * Math.PI * t);
+                    return new Coordinate(
+                        start.X + (end.X - start.X) * t + (start.Y == end.Y ? 0 : wave),
+                        start.Y + (end.Y - start.Y) * t + (start.Y == end.Y ? wave : 0));
+                }).ToArray();
+                roads.Add(processor.Buffer(Factory.CreateLineString(points), width, parameters));
+            }
         }
         return roads;
     }
@@ -290,6 +351,147 @@ internal static class OsmGeometryChecks
             Need(Topology(actual) == Topology(expected) && actual.NumGeometries == 1,
                 "A tile-local empty buffer retained a part that the whole operation dropped");
             Equal(actual, expected);
+        });
+        Check("Road assembly rejects unmerged collections and singleton budget bypasses", () =>
+        {
+            var processor = new OsmGeometryProcessor(new()
+            {
+                MaximumComponentCoordinates = 10, MaximumOperationCoordinates = 10,
+                MaximumOutputCoordinates = 100, MaximumInputCoordinates = 1000,
+                UnionChunkCoordinates = 5
+            });
+            var left = Factory.CreatePolygon(new[]
+            {
+                new Coordinate(0, 0), new Coordinate(1, 0), new Coordinate(2, 0),
+                new Coordinate(2, 2), new Coordinate(0, 2), new Coordinate(0, 0)
+            });
+            var right = (Geometry)left.Copy();
+            try
+            {
+                InvokeRoadBatchAssembly(processor, new[] { left, right });
+                throw new Exception("An unmerged overlapping collection was returned");
+            }
+            catch (ServiceLimitException ex)
+            {
+                Need(ex.Message.Contains("cannot reduce", StringComparison.Ordinal) &&
+                    ex.Message.Contains("No unmerged collection", StringComparison.Ordinal),
+                    "The no-progress assembly failure was not explicit");
+            }
+            var nested = Factory.CreateGeometryCollection(new[] { left, right });
+            try
+            {
+                InvokeRoadBatchAssembly(processor, new Geometry[] { nested });
+                throw new Exception("A singleton exceeded its aggregate input budget");
+            }
+            catch (ServiceLimitException ex)
+            {
+                Need(ex.Message.Contains("input coordinate budget", StringComparison.Ordinal) &&
+                    ex.Message.Contains("12 > 10", StringComparison.Ordinal),
+                    "The singleton input cap was not enforced");
+            }
+            try
+            {
+                InvokeRoadPlanValidation(new OsmGeometryProcessor(), nested);
+                throw new Exception("An unmerged road-plan collection was accepted");
+            }
+            catch (InvalidDataException ex)
+            {
+                Need(ex.Message.Contains("No unmerged collection", StringComparison.Ordinal),
+                    "The road-plan collection rejection was not explicit");
+            }
+            var invalid = Factory.CreatePolygon(new[]
+            {
+                new Coordinate(0, 0), new Coordinate(2, 2), new Coordinate(0, 2),
+                new Coordinate(2, 0), new Coordinate(0, 0)
+            });
+            var invalidProcessor = new OsmGeometryProcessor();
+            try
+            {
+                InvokeAssembly(invalidProcessor, Box(0, 0), new Geometry[] { invalid });
+                throw new Exception("Invalid assembly input reached topology");
+            }
+            catch (InvalidDataException)
+            {
+                Need(invalidProcessor.Statistics.UnionOperations == 0,
+                    "Invalid assembly input was not rejected before union");
+            }
+        });
+        Check("Road plan aggregate cap covers block-wise assembly", () =>
+        {
+            var baseline = new OsmGeometryProcessor();
+            var roads = Grid(9, baseline);
+            var group = baseline.Partition(roads, 4.13).Single();
+            var complete = baseline.BuildRoadPlan(group, 1.68, 2.45);
+            var merged = baseline.MergeRoadGroup(group);
+            Need(complete.NumPoints > merged.NumPoints, "The block fixture did not amplify its output coordinates");
+            var limited = new OsmGeometryProcessor(new() { MaximumOutputCoordinates = complete.NumPoints - 1 });
+            try
+            {
+                limited.BuildRoadPlan(group, 1.68, 2.45);
+                throw new Exception("The block-wise path bypassed the aggregate output cap");
+            }
+            catch (ServiceLimitException ex)
+            {
+                Need(ex.Message.Contains("aggregate output coordinate budget", StringComparison.Ordinal) &&
+                    limited.Statistics.RoadBlocks == 64,
+                    "The aggregate cap did not guard the completed block-wise plan");
+            }
+        });
+        Check("Early road tiling rejects ambiguous and mixed empty-pair fallbacks", () =>
+        {
+            void Reject(Geometry[] group)
+            {
+                try
+                {
+                    InvokeEarlyRoadTiling(new OsmGeometryProcessor(), group, .1, 2);
+                    throw new Exception("Early tiling returned an incomplete or unshaped fallback");
+                }
+                catch (InvalidDataException ex)
+                {
+                    Need(ex.Message.Contains("No partial or unshaped geometry", StringComparison.Ordinal),
+                        "The early fallback failure was not explicit");
+                }
+            }
+            Reject(new Geometry[] { Box(0, 0, 1, 1), Box(100, 100, 1, 1) });
+            Reject(new Geometry[] { Box(0, 0, 10, 10), Box(100, 100, .01, .01) });
+        });
+        Check("Early road subdivision preserves crossings, openings and zero-distance exactness", () =>
+        {
+            var preparation = new OsmGeometryProcessor();
+            var roads = DenseCenteredRoadGrid(12000, preparation);
+            Need(roads.Sum(road => (long)road.NumPoints) > new OsmGeometryPolicy().MaximumOperationCoordinates,
+                "The early-subdivision fixture did not exceed the operation budget");
+            using var cancel = new CancellationTokenSource();
+            var intersections = 0;
+            var canceled = new OsmGeometryProcessor(progress: text =>
+            {
+                if (text.Contains("intersection", StringComparison.Ordinal) && ++intersections == 3)
+                    cancel.Cancel();
+            });
+            Canceled(() => canceled.BuildRoadPlan(roads, 1.68, 2.45, cancel.Token));
+
+            var processor = new OsmGeometryProcessor();
+            var actual = processor.BuildRoadPlan(roads, 1.68, 2.45);
+            Need(processor.Statistics.RoadEarlySubdivisionGroups == 1,
+                "The connected dense grid did not use early subdivision");
+            var merged = UnaryUnionOp.Union(roads);
+            var expected = ContinuousRoadWithFallback(merged, 1.68, 2.45);
+            Need(actual.IsValid && expected.IsValid && Topology(actual) == Topology(expected),
+                "Early subdivision changed road parts or openings");
+            var areaResidual = Math.Abs(actual.Area - expected.Area) / Math.Max(actual.Area, expected.Area);
+            var forward = OsmGeometryTolerance.MeasureVertexDeviation(SampleGeometry(actual, 256), expected);
+            var reverse = OsmGeometryTolerance.MeasureVertexDeviation(SampleGeometry(expected, 256), actual);
+            Need(areaResidual <= OsmGeometryTolerance.MaximumRelativeAreaResidual &&
+                forward <= OsmGeometryTolerance.MaximumVertexDeviationMapUnits &&
+                reverse <= OsmGeometryTolerance.MaximumVertexDeviationMapUnits,
+                $"Early subdivision exceeded its geometry tolerance: area={areaResidual:R}, vertices={forward:R}/{reverse:R}");
+
+            var zero = new OsmGeometryProcessor().BuildRoadPlan(roads, 0, 0);
+            var zeroAreaResidual = Math.Abs(zero.Area - merged.Area) / Math.Max(zero.Area, merged.Area);
+            Need(zero.IsValid && Topology(zero) == Topology(merged) && zeroAreaResidual <= 1e-7 &&
+                OsmGeometryTolerance.MeasureVertexDeviation(SampleGeometry(zero, 256), merged) <= 1e-8 &&
+                OsmGeometryTolerance.MeasureVertexDeviation(SampleGeometry(merged, 256), zero) <= 1e-8,
+                "Zero-distance processing did not retain the exact merged road geometry");
         });
         Check("Recorded road tiling stays within accepted numerical tolerance", () =>
         {

@@ -4,11 +4,9 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using Grasshopper.Kernel.Data;
 using Grasshopper.Kernel.Types;
 using NetTopologySuite.Geometries;
-using NetTopologySuite.Operation.Buffer;
 using NetTopologySuite.Index.Strtree;
 using Rhino;
 using Rhino.Geometry;
@@ -26,7 +24,6 @@ namespace RhinoSpatial
     {
         private const double VertexTolerance = 0.001;
         private const double DefaultBuildingHeight = 4.0;
-        private const double DefaultRoadLaneWidth = 3.25;
 
         public static GH_Structure<GH_Brep> BuildBuildingTree(IReadOnlyList<OsmAreaFeature> buildings, SpatialContext2D spatialContext, CancellationToken token = default, Action<string>? report = null, Action<string>? remark = null)
         {
@@ -90,6 +87,17 @@ namespace RhinoSpatial
             }
         }
 
+        private static bool ProjectRoadCenterLine(OsmLinearFeature road, SpatialContext2D spatialContext,
+            double z, SpatialReferenceTransform.XYTransform transform, out IReadOnlyList<Coordinate2D> points)
+        {
+            points = Array.Empty<Coordinate2D>();
+            if (!RhinoSpatialContextTools.TryTransformPolyline(road.CenterLine.Points, spatialContext,
+                    "EPSG:4326", z, false, out var centerLine, transform))
+                return false;
+            points = centerLine.Select(point => new Coordinate2D(point.X, point.Y)).ToArray();
+            return true;
+        }
+
         private static IEnumerable<double> WaterShape(IReadOnlyList<OsmAreaFeature> areas)
         {
             foreach (var area in areas)
@@ -117,9 +125,6 @@ namespace RhinoSpatial
             var tree = new GH_Structure<IGH_GeometricGoo>();
             var tolerance = RhinoDoc.ActiveDoc?.ModelAbsoluteTolerance ?? 0.01;
             var planZ = ResolveSharedLinearPlanElevation(roads, spatialContext);
-            var roadRegions = new List<NtsGeometry>();
-            var collectedWidths = new List<double>();
-            long coordinates = 0;
             if (roads.Count > processor.Policy.MaximumGeometries)
                 throw new ServiceLimitException("OSM roads exceed the shape budget. Select a smaller area.");
 
@@ -136,56 +141,20 @@ namespace RhinoSpatial
             }
 
             if (roads.Count == 0) return tree;
-            if (!SpatialReferenceTransform.TryCreateXYTransform("EPSG:4326", spatialContext.ResolvedSrs, out var transform))
-                throw new InvalidOperationException("OSM roads require a supported project coordinate system.");
+            OsmCenterLineProjector projector = (OsmLinearFeature road, SpatialContext2D context,
+                SpatialReferenceTransform.XYTransform transform, out IReadOnlyList<Coordinate2D> points) =>
+                ProjectRoadCenterLine(road, context, planZ, transform, out points);
+            var preparation = OsmRoadPipeline.Prepare(roads, spatialContext, tolerance, processor, projector, Failure, token);
+            if (preparation.Regions.Count == 0) return tree;
 
-            for (var featureIndex = 0; featureIndex < roads.Count; featureIndex++)
-            {
-                token.ThrowIfCancellationRequested();
-                var road = roads[featureIndex];
-                if (road.CenterLine.Points.Count > processor.Policy.MaximumOperationCoordinates)
-                    throw new ServiceLimitException($"An OSM road centerline exceeds the coordinate budget ({road.CenterLine.Points.Count} > {processor.Policy.MaximumOperationCoordinates} points). Reduce the connected road group or select a smaller area.");
-                if (!RhinoSpatialContextTools.TryTransformPolyline(road.CenterLine.Points, spatialContext, "EPSG:4326", planZ, false, out var centerLine, transform))
-                {
-                    Failure($"road {road.SourceType}/{road.Id}: the centerline could not be placed.");
-                    continue;
-                }
-
-                var width = ResolveRoadWidth(road.Tags);
-                try
-                {
-                    if (!TryCreateBufferedLineRegion(centerLine, width, processor, token, out var roadRegion))
-                        throw new InvalidDataException("The centerline could not form a road region.");
-                    foreach (var polygon in Polygons(roadRegion))
-                    {
-                        coordinates += polygon.NumPoints;
-                        processor.CheckTotalCoordinates(processor.Statistics.InputCoordinates + coordinates);
-                        if (roadRegions.Count >= processor.Policy.MaximumGeometries)
-                            throw new ServiceLimitException("OSM roads exceed the shape budget. Select a smaller area.");
-                        roadRegions.Add(polygon);
-                    }
-                    collectedWidths.Add(width);
-                }
-                catch (Exception ex) when (ex is InvalidDataException or ArgumentException)
-                { Failure($"road {road.SourceType}/{road.Id}: {ex.Message}"); }
-            }
-
-            if (roadRegions.Count == 0)
-            {
-                return tree;
-            }
-
-            var representativeWidth = ResolveRepresentativeRoadWidth(collectedWidths, tolerance);
-            var holeAreaThreshold = ResolveRoadHoleAreaThreshold(representativeWidth, tolerance);
-            var cleanup = ResolveRoadCleanupDistance(representativeWidth, tolerance);
-            var smoothing = ResolveRoadSmoothingDistance(representativeWidth, tolerance);
-            var groups = processor.Partition(roadRegions, cleanup + smoothing, token);
+            var parameters = preparation.Parameters;
+            var groups = processor.Partition(preparation.Regions, parameters.Cleanup + parameters.Smoothing, token);
             var pathIndex = 0;
             foreach (var group in groups)
             {
                 token.ThrowIfCancellationRequested();
-                var merged = processor.BuildRoadPlan(group, cleanup, smoothing, token);
-                AppendPlanGeometry(tree, merged, processor.Policy, planZ, tolerance, holeAreaThreshold, ref pathIndex, "road", Failure, token);
+                var merged = processor.BuildRoadPlan(group, parameters.Cleanup, parameters.Smoothing, token);
+                AppendPlanGeometry(tree, merged, processor.Policy, planZ, tolerance, parameters.HoleAreaThreshold, ref pathIndex, "road", Failure, token);
             }
 
             if (key != null) cache!.Store(key, planZ, processor.Statistics.InputCoordinates - initialCount, tree,
@@ -665,35 +634,6 @@ namespace RhinoSpatial
             return translatedPolyline.ToPolylineCurve();
         }
 
-        private static bool TryCreateBufferedLineRegion(Polyline centerLine, double width, OsmGeometryProcessor processor, CancellationToken token, out NtsGeometry roadRegion)
-        {
-            roadRegion = null!;
-
-            if (centerLine.Count > processor.Policy.MaximumOperationCoordinates)
-                throw new ServiceLimitException($"An OSM road centerline exceeds the coordinate budget ({centerLine.Count} > {processor.Policy.MaximumOperationCoordinates} points). Reduce the connected road group or select a smaller area.");
-            if (!TryCreateLineString(centerLine, out var lineString))
-            {
-                return false;
-            }
-
-            var bufferParameters = new BufferParameters
-            {
-                EndCapStyle = EndCapStyle.Flat,
-                JoinStyle = JoinStyle.Round,
-                QuadrantSegments = 18,
-                MitreLimit = 2.0
-            };
-
-            var candidate = processor.Buffer(lineString, width * 0.5, bufferParameters, token, category: "road");
-            if (candidate is null || candidate.IsEmpty)
-            {
-                return false;
-            }
-
-            roadRegion = candidate;
-            return true;
-        }
-
         private static bool TryCreatePolygonRegion(Polyline polyline, out NtsGeometry polygonRegion)
         {
             polygonRegion = null!;
@@ -785,28 +725,6 @@ namespace RhinoSpatial
             {
                 return false;
             }
-        }
-
-        private static bool TryCreateLineString(Polyline polyline, out NtsLineString lineString)
-        {
-            lineString = null!;
-
-            if (polyline.Count < 2)
-            {
-                return false;
-            }
-
-            var coordinates = polyline
-                .Select(point => new Coordinate(point.X, point.Y))
-                .ToArray();
-
-            if (coordinates.Length < 2)
-            {
-                return false;
-            }
-
-            lineString = new NtsLineString(coordinates);
-            return lineString.IsValid && !lineString.IsEmpty;
         }
 
         private static IEnumerable<NtsPolygon> Polygons(NtsGeometry geometry)
@@ -962,60 +880,22 @@ namespace RhinoSpatial
             return false;
         }
 
-        private static double ResolveRoadCleanupDistance(double representativeWidth, double tolerance)
-        {
-            var unclampedDistance = representativeWidth * 0.24;
-            return Math.Max(0.9, Math.Max(tolerance * 6.0, Math.Min(unclampedDistance, 6.0)));
-        }
-
-        private static double ResolveRepresentativeRoadWidth(IReadOnlyList<double> widths, double tolerance)
-        {
-            if (widths.Count == 0)
-            {
-                return Math.Max(6.0, tolerance * 10.0);
-            }
-
-            var sortedWidths = widths
-                .Where(width => width > tolerance)
-                .OrderBy(width => width)
-                .ToArray();
-
-            if (sortedWidths.Length == 0)
-            {
-                return Math.Max(6.0, tolerance * 10.0);
-            }
-
-            return sortedWidths[sortedWidths.Length / 2];
-        }
-
-        private static double ResolveRoadSmoothingDistance(double representativeWidth, double tolerance)
-        {
-            var unclampedDistance = representativeWidth * 0.35;
-            return Math.Max(2.0, Math.Max(tolerance * 4.0, Math.Min(unclampedDistance, 10.0)));
-        }
-
-        private static double ResolveRoadHoleAreaThreshold(double representativeWidth, double tolerance)
-        {
-            var unclampedArea = representativeWidth * representativeWidth * 1.5;
-            return Math.Max(20.0, Math.Max(tolerance * tolerance * 100.0, Math.Min(unclampedArea, 180.0)));
-        }
-
         private static bool ShouldKeepRoadHole(NtsLineString interiorRing, double holeAreaThreshold) =>
             holeAreaThreshold <= 0 || NetTopologySuite.Algorithm.Area.OfRing(interiorRing.CoordinateSequence) >= holeAreaThreshold;
 
         internal static double ResolveBuildingHeight(IReadOnlyDictionary<string, string?> tags)
         {
-            if (TryGetTagLength(tags, "height", out var heightMeters))
+            if (OsmTagParsing.TryGetLength(tags, "height", out var heightMeters))
             {
                 return Math.Max(heightMeters, DefaultBuildingHeight);
             }
 
-            if (TryGetTagLength(tags, "building:height", out var buildingHeightMeters))
+            if (OsmTagParsing.TryGetLength(tags, "building:height", out var buildingHeightMeters))
             {
                 return Math.Max(buildingHeightMeters, DefaultBuildingHeight);
             }
 
-            if (TryGetTagDouble(tags, "building:levels", out var levels))
+            if (OsmTagParsing.TryGetDouble(tags, "building:levels", out var levels))
             {
                 return Math.Max(levels * 3.0, DefaultBuildingHeight);
             }
@@ -1025,12 +905,12 @@ namespace RhinoSpatial
 
         internal static double ResolveBuildingMinHeight(IReadOnlyDictionary<string, string?> tags)
         {
-            if (TryGetTagLength(tags, "min_height", out var minHeightMeters))
+            if (OsmTagParsing.TryGetLength(tags, "min_height", out var minHeightMeters))
             {
                 return Math.Max(0.0, minHeightMeters);
             }
 
-            if (TryGetTagDouble(tags, "min_level", out var genericMinLevels))
+            if (OsmTagParsing.TryGetDouble(tags, "min_level", out var genericMinLevels))
             {
                 return Math.Max(0.0, genericMinLevels * 3.0);
             }
@@ -1038,96 +918,8 @@ namespace RhinoSpatial
             return 0.0;
         }
 
-        internal static double ResolveRoadWidth(IReadOnlyDictionary<string, string?> tags)
-        {
-            if (TryGetTagLength(tags, "width", out var widthMeters))
-            {
-                return Math.Max(widthMeters, 4.0);
-            }
+        internal static double ResolveRoadWidth(IReadOnlyDictionary<string, string?> tags) =>
+            OsmRoadPipeline.ResolveWidth(tags);
 
-            if (TryGetTagDouble(tags, "lanes", out var lanes))
-            {
-                return Math.Max(lanes * DefaultRoadLaneWidth, 6.0);
-            }
-
-            if (!tags.TryGetValue("highway", out var highwayType) || string.IsNullOrWhiteSpace(highwayType))
-            {
-                return 8.0;
-            }
-
-            return highwayType switch
-            {
-                "motorway" => 18.0,
-                "trunk" => 16.0,
-                "primary" => 14.0,
-                "secondary" => 12.0,
-                "tertiary" => 10.0,
-                "motorway_link" => 10.0,
-                "trunk_link" => 9.0,
-                "primary_link" => 8.0,
-                "secondary_link" => 7.0,
-                "tertiary_link" => 6.0,
-                "residential" => 7.0,
-                "service" => 5.0,
-                "unclassified" => 6.5,
-                _ => 8.0
-            };
-        }
-
-        private static bool TryGetTagLength(IReadOnlyDictionary<string, string?> tags, string key, out double meters)
-        {
-            meters = 0.0;
-
-            if (!tags.TryGetValue(key, out var value) || string.IsNullOrWhiteSpace(value))
-            {
-                return false;
-            }
-
-            var normalized = value.Trim().ToLowerInvariant();
-
-            if (normalized.Contains('\''))
-            {
-                var feetMatch = Regex.Match(normalized, @"(?<feet>\d+(\.\d+)?)\s*'");
-                if (feetMatch.Success &&
-                    double.TryParse(feetMatch.Groups["feet"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var feet))
-                {
-                    meters = feet * 0.3048;
-                    return true;
-                }
-            }
-
-            var match = Regex.Match(normalized, @"-?\d+([.,]\d+)?");
-            if (!match.Success)
-            {
-                return false;
-            }
-
-            var numericText = match.Value.Replace(',', '.');
-            if (!double.TryParse(numericText, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedValue))
-            {
-                return false;
-            }
-
-            if (normalized.Contains("ft"))
-            {
-                meters = parsedValue * 0.3048;
-                return true;
-            }
-
-            meters = parsedValue;
-            return true;
-        }
-
-        private static bool TryGetTagDouble(IReadOnlyDictionary<string, string?> tags, string key, out double value)
-        {
-            value = 0.0;
-
-            if (!tags.TryGetValue(key, out var rawValue) || string.IsNullOrWhiteSpace(rawValue))
-            {
-                return false;
-            }
-
-            return double.TryParse(rawValue.Trim().Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
-        }
     }
 }

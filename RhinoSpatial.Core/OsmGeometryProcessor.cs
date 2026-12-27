@@ -46,6 +46,12 @@ public sealed class OsmGeometryStatistics
     public int PeakOperationOutputCoordinates { get; internal set; }
     public double PartitionMilliseconds { get; internal set; }
     public double TopologyMilliseconds { get; internal set; }
+    public double RoadUnionMilliseconds { get; internal set; }
+    public double RoadClipMilliseconds { get; internal set; }
+    public double RoadCleanupMilliseconds { get; internal set; }
+    public double RoadSmoothingMilliseconds { get; internal set; }
+    public double RoadAssemblyMilliseconds { get; internal set; }
+    public int RoadEarlySubdivisionGroups { get; internal set; }
 }
 
 /// <summary>
@@ -58,6 +64,8 @@ public sealed class OsmGeometryProcessor
     public OsmGeometryPolicy Policy { get; }
     public OsmGeometryStatistics Statistics { get; } = new();
     private readonly Action<string>? _progress;
+    private enum RoadShapeStage { Cleanup, Smoothing }
+    private sealed class RoadSubdivisionRequired : Exception { }
 
     public OsmGeometryProcessor(OsmGeometryPolicy? policy = null, Action<string>? progress = null)
     {
@@ -211,8 +219,14 @@ public sealed class OsmGeometryProcessor
         }
     }
 
-    /// <summary>Merge complete road shapes before smoothing, without introducing tile edges.</summary>
+    /// <summary>Build one bounded planar road plan without publishing partial geometry.</summary>
     public Geometry BuildRoadPlan(IReadOnlyList<Geometry> group, double cleanup, double smoothing, CancellationToken token = default)
+    {
+        var result = BuildRoadPlanCore(group, cleanup, smoothing, token);
+        return ValidateRoadPlanResult(result, token);
+    }
+
+    private Geometry BuildRoadPlanCore(IReadOnlyList<Geometry> group, double cleanup, double smoothing, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!double.IsFinite(cleanup) || cleanup < 0 || !double.IsFinite(smoothing) || smoothing < 0)
@@ -220,27 +234,28 @@ public sealed class OsmGeometryProcessor
         if (group.Count > Policy.MaximumGeometries)
             throw new ServiceLimitException("OSM roads exceed the shape budget. Select a smaller area.");
 
-        // Reduce large inputs in bounded batches. Only their merged boundaries
-        // enter the final union, which still has the normal operation limits.
-        long total = 0, count = 0;
-        var batch = new List<Geometry>();
-        var parts = new List<Geometry>();
+        // Detect an over-budget connected group before doing its first union.
+        // The ordinary path below remains unchanged for smaller studies.
+        long groupCoordinates = 0;
         foreach (var shape in group)
         {
             token.ThrowIfCancellationRequested();
-            total += shape.NumPoints;
-            CheckTotalCoordinates(total);
-            if (count + shape.NumPoints > Policy.MaximumComponentCoordinates && batch.Count > 0)
-            {
-                parts.Add(Union(batch, token));
-                count = 0;
-                batch.Clear();
-            }
-            batch.Add(shape);
-            count += shape.NumPoints;
+            groupCoordinates += shape.NumPoints;
         }
-        parts.Add(Union(batch, token));
-        var merged = MergeBatches(parts, token);
+        if (RoadTilingAllowed && (cleanup > 0 || smoothing > 0) && groupCoordinates > Policy.MaximumOperationCoordinates)
+            return ShapeRoadGroupTiled(group, cleanup, smoothing, token);
+
+        Geometry merged;
+        try
+        {
+            merged = MergeRoadGroupCore(group, token);
+        }
+        catch (ServiceLimitException ex) when (RoadTilingAllowed && (cleanup > 0 || smoothing > 0) && IsOperationLimit(ex))
+        {
+            // The old recovery started only after a complete merged region existed.
+            // Retry from the original buffered polygons when the merge itself was bounded out.
+            return ShapeRoadGroupTiled(group, cleanup, smoothing, token);
+        }
         if (cleanup == 0 && smoothing == 0) return merged;
 
         if (ShouldTileRoad(merged, token))
@@ -259,6 +274,113 @@ public sealed class OsmGeometryProcessor
         {
             return ShapeRoadTiled(merged, cleanup, smoothing, token);
         }
+    }
+
+    private Geometry ValidateRoadPlanResult(Geometry result, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var outputLimit = RoadTileAssemblyOutputLimit;
+        if (result.NumPoints > outputLimit)
+            throw new ServiceLimitException($"OSM road plan exceeds its aggregate output coordinate budget ({result.NumPoints} > {outputLimit} points). No partial or partitioned geometry was returned. Select a smaller area.");
+        if (result.IsEmpty) return result;
+        if (result.GetType() == typeof(GeometryCollection))
+            throw new InvalidDataException("OSM road plan did not resolve to one valid planar geometry. No unmerged collection was returned.");
+        var parts = 0;
+        foreach (var polygon in Polygons(result))
+        {
+            token.ThrowIfCancellationRequested();
+            if (++parts > Policy.MaximumGeometries)
+                throw new ServiceLimitException($"OSM road plan exceeds its shape budget ({parts} > {Policy.MaximumGeometries} parts). Select a smaller area.");
+        }
+        if (parts == 0) throw new InvalidDataException("OSM road plan contains no planar road geometry.");
+        ValidateInput(result, token, (int)Math.Min(int.MaxValue, outputLimit), "OSM road plan");
+        token.ThrowIfCancellationRequested();
+        return result;
+    }
+
+    /// <summary>Merge and validate one road group with the same bounded batches used by BuildRoadPlan.</summary>
+    public Geometry MergeRoadGroup(IReadOnlyList<Geometry> group, CancellationToken token = default)
+    {
+        var result = MergeRoadGroupCore(group, token);
+        return ValidateRoadPlanResult(result, token);
+    }
+
+    private Geometry MergeRoadGroupCore(IReadOnlyList<Geometry> group, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (group.Count > Policy.MaximumGeometries)
+            throw new ServiceLimitException("OSM roads exceed the shape budget. Select a smaller area.");
+        long groupCoordinates = 0;
+        foreach (var shape in group)
+        {
+            token.ThrowIfCancellationRequested();
+            groupCoordinates += shape.NumPoints;
+        }
+        var processingGroup = RoadTilingAllowed && groupCoordinates > Policy.MaximumOperationCoordinates
+            ? SpatialRoadOrder(group)
+            : group;
+
+        // Reduce large inputs in bounded batches. Only their merged boundaries
+        // enter the final union under the applicable operation or assembly limits.
+        long total = 0, count = 0;
+        var batch = new List<Geometry>();
+        var parts = new List<Geometry>();
+        foreach (var shape in processingGroup)
+        {
+            token.ThrowIfCancellationRequested();
+            total += shape.NumPoints;
+            CheckTotalCoordinates(total);
+            if (count + shape.NumPoints > Policy.MaximumComponentCoordinates && batch.Count > 0)
+            {
+                parts.Add(UnionRoad(batch, token));
+                count = 0;
+                batch.Clear();
+            }
+            batch.Add(shape);
+            count += shape.NumPoints;
+        }
+        parts.Add(UnionRoad(batch, token));
+        if (RoadTilingAllowed && groupCoordinates > Policy.MaximumOperationCoordinates)
+        {
+            var timer = Stopwatch.StartNew();
+            try { return AssembleDefaultRoadBatches(parts, token); }
+            finally { Statistics.RoadUnionMilliseconds += timer.Elapsed.TotalMilliseconds; }
+        }
+        return MergeRoadBatches(parts, token);
+    }
+
+    private static IReadOnlyList<Geometry> SpatialRoadOrder(IReadOnlyList<Geometry> group) =>
+        group.OrderBy(shape => (shape.EnvelopeInternal.MinX + shape.EnvelopeInternal.MaxX) / 2)
+            .ThenBy(shape => (shape.EnvelopeInternal.MinY + shape.EnvelopeInternal.MaxY) / 2)
+            .ToArray();
+
+    private Geometry ShapeRoadGroupTiled(IReadOnlyList<Geometry> group, double cleanup, double smoothing, CancellationToken token)
+    {
+        if (group.Count == 0) return new GeometryFactory().CreateGeometryCollection();
+        long total = 0;
+        foreach (var shape in group)
+        {
+            token.ThrowIfCancellationRequested();
+            ValidateInput(shape, token, label: "OSM road union");
+            total += shape.NumPoints;
+            CheckTotalCoordinates(total);
+        }
+        Statistics.RoadEarlySubdivisionGroups++;
+        return ShapeRoadTiled(group[0], cleanup, smoothing, token, group);
+    }
+
+    private Geometry UnionRoad(IReadOnlyList<Geometry> geometries, CancellationToken token)
+    {
+        var timer = Stopwatch.StartNew();
+        try { return Union(geometries, token); }
+        finally { Statistics.RoadUnionMilliseconds += timer.Elapsed.TotalMilliseconds; }
+    }
+
+    private Geometry MergeRoadBatches(List<Geometry> parts, CancellationToken token)
+    {
+        var timer = Stopwatch.StartNew();
+        try { return MergeBatches(parts, token); }
+        finally { Statistics.RoadUnionMilliseconds += timer.Elapsed.TotalMilliseconds; }
     }
 
     private static readonly OsmGeometryPolicy TiledRoadMinimumPolicy = new();
@@ -329,10 +451,12 @@ public sealed class OsmGeometryProcessor
             throw new InvalidDataException("OSM road tiling produced degenerate tile bounds.");
     }
 
-    private Geometry ShapeRoadTiled(Geometry region, double cleanup, double smoothing, CancellationToken token)
+    private Geometry ShapeRoadTiled(Geometry region, double cleanup, double smoothing, CancellationToken token,
+        IReadOnlyList<Geometry>? sourceGroup = null)
     {
-        if (region.IsEmpty) return region;
-        var envelope = region.EnvelopeInternal;
+        if (sourceGroup is null && region.IsEmpty) return region;
+        if (sourceGroup is { Count: 0 }) return region;
+        var envelope = sourceGroup is null ? region.EnvelopeInternal : RoadEnvelope(sourceGroup);
         if (envelope.IsNull || !double.IsFinite(envelope.MinX) || !double.IsFinite(envelope.MinY) ||
             !double.IsFinite(envelope.MaxX) || !double.IsFinite(envelope.MaxY) ||
             !double.IsFinite(envelope.Width) || !double.IsFinite(envelope.Height) ||
@@ -344,9 +468,10 @@ public sealed class OsmGeometryProcessor
             throw new ArgumentOutOfRangeException(nameof(cleanup), "Road tiling requires finite positive cleanup and smoothing distances.");
         var cleanedOutputs = new List<Geometry>();
         var smoothedOutputs = new List<Geometry>();
-        var fallbackTiles = new List<(Envelope Core, Geometry Source)>();
+        var ambiguousEmpty = false;
         var tileCount = 0;
         long clippingInputCoordinates = 0;
+        var sourceIndex = sourceGroup is null ? null : RoadSourceIndex(sourceGroup);
 
         Polygon Box(Envelope bounds)
         {
@@ -371,6 +496,56 @@ public sealed class OsmGeometryProcessor
             outputs.Add(geometry);
         }
 
+        Geometry Assemble(IReadOnlyList<Geometry> outputs) =>
+            AssembleRoadTiles(region, outputs, token);
+
+        Geometry CompleteFallback()
+        {
+            if (sourceGroup is not null)
+                throw new InvalidDataException("Road tiling could not preserve complete cleaned and smoothed coverage. No partial or unshaped geometry was returned.");
+            // Only the complete merged region can prove the existing whole-pair
+            // fallback. A nonempty subset of tile outputs is never a fallback.
+            var fallback = ShapeRoad(region, cleanup, smoothing, token);
+            Statistics.RoadTiledGroups++;
+            return fallback;
+        }
+
+        Geometry ClipSource(Envelope expanded, Polygon clip)
+        {
+            if (sourceGroup is null)
+            {
+                var clipInput = (long)region.NumPoints + clip.NumPoints;
+                if (clippingInputCoordinates + clipInput > Policy.MaximumInputCoordinates)
+                    throw new ServiceLimitException("Road tiling exceeds its cumulative clipping-input budget. Select a smaller area.");
+                clippingInputCoordinates += clipInput;
+                return IntersectionKnownValid(region, clip, token);
+            }
+
+            var clippedParts = new List<Geometry>();
+            long clippedCoordinates = 0;
+            foreach (var index in sourceIndex!.Query(expanded).OrderBy(index => index))
+            {
+                token.ThrowIfCancellationRequested();
+                if (++Statistics.EnvelopeComparisons > Policy.MaximumEnvelopeComparisons)
+                    throw new ServiceLimitException("OSM road tiling exceeds its intersection budget. Select a smaller area.");
+                var shape = sourceGroup[index];
+                if (shape.IsEmpty) continue;
+                var clipInput = (long)shape.NumPoints + clip.NumPoints;
+                if (clippingInputCoordinates + clipInput > Policy.MaximumInputCoordinates)
+                    throw new ServiceLimitException("Road tiling exceeds its cumulative clipping-input budget. Select a smaller area.");
+                clippingInputCoordinates += clipInput;
+                var part = IntersectionKnownValid(shape, clip, token);
+                if (part.IsEmpty) continue;
+                clippedParts.Add(part);
+                clippedCoordinates += part.NumPoints;
+                if (clippedCoordinates > Policy.MaximumComponentCoordinates)
+                    throw new RoadSubdivisionRequired();
+            }
+            return clippedParts.Count == 0
+                ? region.Factory.CreateGeometryCollection()
+                : UnionRoad(clippedParts, token);
+        }
+
         Geometry TileChildren(Envelope core, int depth)
         {
             var middleX = (core.MinX + core.MaxX) / 2;
@@ -382,9 +557,23 @@ public sealed class OsmGeometryProcessor
                 new Envelope(core.MinX, middleX, middleY, core.MaxY),
                 new Envelope(middleX, core.MaxX, middleY, core.MaxY)
             };
+            var cleanedStart = cleanedOutputs.Count;
             var geometries = children.Select(child => Tile(child, depth + 1))
                 .Where(geometry => geometry is { IsEmpty: false }).Cast<Geometry>().ToArray();
-            return region.Factory.CreateGeometryCollection(geometries);
+            if (sourceGroup is null)
+                return region.Factory.CreateGeometryCollection(geometries);
+
+            var cleanedChildren = cleanedOutputs.Skip(cleanedStart).ToArray();
+            if (cleanedChildren.Length > 0)
+            {
+                cleanedOutputs.RemoveRange(cleanedStart, cleanedOutputs.Count - cleanedStart);
+                AddOutput(cleanedOutputs, Assemble(cleanedChildren));
+            }
+            return geometries.Length == 0
+                ? region.Factory.CreateGeometryCollection()
+                : geometries.Length == 1
+                    ? geometries[0]
+                    : Assemble(geometries);
         }
 
         Geometry? Tile(Envelope core, int depth)
@@ -395,37 +584,59 @@ public sealed class OsmGeometryProcessor
             var expanded = new Envelope(core);
             expanded.ExpandBy(halo);
             var clip = Box(expanded);
-            var clipInput = (long)region.NumPoints + clip.NumPoints;
-            if (clippingInputCoordinates + clipInput > Policy.MaximumInputCoordinates)
-                throw new ServiceLimitException("Road tiling exceeds its cumulative clipping-input budget. Select a smaller area.");
-            clippingInputCoordinates += clipInput;
-            Geometry clipped;
-            try { clipped = IntersectionKnownValid(region, clip, token); }
-            catch (ServiceLimitException ex) when (IsOutputLimit(ex) && depth < MaximumTiledRoadDepth)
+            Geometry? clipped = null;
+            var subdivide = false;
+            var clipTimer = Stopwatch.StartNew();
+            try { clipped = ClipSource(expanded, clip); }
+            catch (RoadSubdivisionRequired)
             {
-                return TileChildren(core, depth);
+                if (depth >= MaximumTiledRoadDepth)
+                    throw new ServiceLimitException("Road tiling could not bound a source tile within its coordinate budget. Select a smaller area.");
+                subdivide = true;
             }
-            if (clipped.IsEmpty) return null;
+            catch (ServiceLimitException ex) when ((sourceGroup is null ? IsOutputLimit(ex) : IsOperationLimit(ex)) && depth < MaximumTiledRoadDepth)
+            {
+                subdivide = true;
+            }
+            finally { Statistics.RoadClipMilliseconds += clipTimer.Elapsed.TotalMilliseconds; }
+            if (subdivide) return TileChildren(core, depth);
+            if (clipped is null || clipped.IsEmpty) return null;
             if (clipped.NumPoints > Policy.MaximumOperationCoordinates && depth < MaximumTiledRoadDepth)
                 return TileChildren(core, depth);
+
+            Geometry? smoothedCore = null;
+            subdivide = false;
             try
             {
-                var cleaned = ShapeRoadPairStrict(clipped, cleanup, CleanupParameters, token);
+                var cleaned = ShapeRoadPairStrict(clipped, cleanup, CleanupParameters, RoadShapeStage.Cleanup, token);
                 if (cleaned.NumPoints > Policy.MaximumOperationCoordinates && depth < MaximumTiledRoadDepth)
-                    return TileChildren(core, depth);
-                var cleanedCore = cleaned.IsEmpty ? null : IntersectionKnownValid(cleaned, Box(core), token);
-                var smoothed = ShapeRoadPairStrict(cleaned, -smoothing, SmoothingParameters, token);
-                if (smoothed.NumPoints > Policy.MaximumOperationCoordinates && depth < MaximumTiledRoadDepth)
-                    return TileChildren(core, depth);
-                var smoothedCore = smoothed.IsEmpty ? null : IntersectionKnownValid(smoothed, Box(core), token);
-                fallbackTiles.Add((core, clipped));
-                AddOutput(cleanedOutputs, cleanedCore);
-                return smoothedCore;
+                {
+                    subdivide = true;
+                }
+                else
+                {
+                    var cleanedCore = cleaned.IsEmpty ? null : IntersectionKnownValid(cleaned, Box(core), token);
+                    var smoothed = ShapeRoadPairStrict(cleaned, -smoothing, SmoothingParameters, RoadShapeStage.Smoothing, token);
+                    if (smoothed.NumPoints > Policy.MaximumOperationCoordinates && depth < MaximumTiledRoadDepth)
+                    {
+                        subdivide = true;
+                    }
+                    else
+                    {
+                        // A survivor beside an empty tile does not prove complete coverage.
+                        if (cleaned.IsEmpty || smoothed.IsEmpty) ambiguousEmpty = true;
+                        smoothedCore = smoothed.IsEmpty ? null : IntersectionKnownValid(smoothed, Box(core), token);
+                        AddOutput(cleanedOutputs, cleanedCore);
+                    }
+                }
             }
             catch (ServiceLimitException ex) when (IsOperationLimit(ex) && depth < MaximumTiledRoadDepth)
             {
-                return TileChildren(core, depth);
+                subdivide = true;
             }
+            // Recursive assembly is deliberately outside both try blocks. A
+            // child failure must not re-enter this tile and duplicate its outputs.
+            return subdivide ? TileChildren(core, depth) : smoothedCore;
         }
 
         for (var row = 0; row < 4; row++)
@@ -440,30 +651,36 @@ public sealed class OsmGeometryProcessor
             token.ThrowIfCancellationRequested();
         }
 
-        // Decide empty-pair fallback only after the whole cleaned layer is known.
-        var cleaned = AssembleRoadTiles(region, cleanedOutputs, token);
+        if (ambiguousEmpty) return CompleteFallback();
+
+        var cleaned = Assemble(cleanedOutputs);
         if (!cleaned.IsEmpty)
         {
-            var smoothed = AssembleRoadTiles(region, smoothedOutputs, token);
-            var result = smoothed.IsEmpty ? cleaned : smoothed;
-            Statistics.RoadTiledGroups++;
-            return result;
+            var smoothed = Assemble(smoothedOutputs);
+            if (!smoothed.IsEmpty)
+            {
+                Statistics.RoadTiledGroups++;
+                return smoothed;
+            }
         }
+        return CompleteFallback();
+    }
 
-        // Cleanup fell back to the original whole region. Reuse the cached
-        // clips for the smoothing pair instead of clipping that region again.
-        var fallbackOutputs = new List<Geometry>();
-        foreach (var (core, source) in fallbackTiles)
-        {
-            token.ThrowIfCancellationRequested();
-            var smoothed = ShapeRoadPairStrict(source, -smoothing, SmoothingParameters, token);
-            if (smoothed.IsEmpty) continue;
-            AddOutput(fallbackOutputs, IntersectionKnownValid(smoothed, Box(core), token));
-        }
-        var fallback = AssembleRoadTiles(region, fallbackOutputs, token);
-        var fallbackResult = fallback.IsEmpty ? region : fallback;
-        Statistics.RoadTiledGroups++;
-        return fallbackResult;
+    private static Envelope RoadEnvelope(IReadOnlyList<Geometry> group)
+    {
+        var envelope = new Envelope();
+        foreach (var shape in group)
+            if (!shape.IsEmpty) envelope.ExpandToInclude(shape.EnvelopeInternal);
+        return envelope;
+    }
+
+    private static STRtree<int> RoadSourceIndex(IReadOnlyList<Geometry> group)
+    {
+        var index = new STRtree<int>();
+        for (var i = 0; i < group.Count; i++)
+            if (!group[i].IsEmpty) index.Insert(group[i].EnvelopeInternal, i);
+        index.Build();
+        return index;
     }
 
     // The left input is a checked operation output. The right input is a small
@@ -475,42 +692,74 @@ public sealed class OsmGeometryProcessor
         return Call("intersection", new[] { left, right }, () => left.Intersection(right), token, validated: true);
     }
 
-    private Geometry ShapeRoadPairStrict(Geometry source, double distance, BufferParameters parameters, CancellationToken token)
+    private Geometry ShapeRoadPairStrict(Geometry source, double distance, BufferParameters parameters,
+        RoadShapeStage stage, CancellationToken token)
     {
-        if (distance == 0 || source.IsEmpty) return source;
-        var first = Offset(source, distance, parameters, token);
-        if (first.IsEmpty) return first;
-        return Offset(first, -distance, parameters, token);
+        var timer = Stopwatch.StartNew();
+        try
+        {
+            if (distance == 0 || source.IsEmpty) return source;
+            var first = Offset(source, distance, parameters, token);
+            if (first.IsEmpty) return first;
+            return Offset(first, -distance, parameters, token);
+        }
+        finally { AddRoadShapeMilliseconds(stage, timer.Elapsed.TotalMilliseconds); }
+    }
+
+    private void AddRoadShapeMilliseconds(RoadShapeStage stage, double milliseconds)
+    {
+        if (stage == RoadShapeStage.Cleanup) Statistics.RoadCleanupMilliseconds += milliseconds;
+        else Statistics.RoadSmoothingMilliseconds += milliseconds;
     }
 
     private Geometry AssembleRoadTiles(Geometry region, IReadOnlyList<Geometry> outputs, CancellationToken token)
     {
+        var timer = Stopwatch.StartNew();
+        try { return AssembleRoadTilesCore(region, outputs, token); }
+        finally { Statistics.RoadAssemblyMilliseconds += timer.Elapsed.TotalMilliseconds; }
+    }
+
+    private Geometry AssembleRoadTilesCore(Geometry region, IReadOnlyList<Geometry> outputs, CancellationToken token)
+    {
         token.ThrowIfCancellationRequested();
         if (outputs.Count == 0) return region.Factory.CreateGeometryCollection();
-        if (outputs.Count > Policy.MaximumGeometries)
-            throw new ServiceLimitException($"Road tile assembly exceeds its shape budget ({outputs.Count} > {Policy.MaximumGeometries} parts). Select a smaller area.");
+        var leafCount = outputs.Sum(geometry => AssemblyParts(geometry).Count());
+        if (leafCount > Policy.MaximumGeometries)
+            throw new ServiceLimitException($"Road tile assembly exceeds its shape budget ({leafCount} > {Policy.MaximumGeometries} parts). Select a smaller area.");
         // Only the untouched production coordinate policy receives a separate
         // whole-assembly allowance. Custom policies retain their literal caps.
         var inputLimit = RoadTileAssemblyInputLimit;
         var outputLimit = RoadTileAssemblyOutputLimit;
         var inputCoordinates = outputs.Sum(geometry => (long)geometry.NumPoints);
-        if (inputCoordinates > inputLimit)
+        var hierarchical = UseDefaultRoadTileAssemblyBudget && inputCoordinates > inputLimit;
+        if (inputCoordinates > inputLimit && !hierarchical)
             throw new ServiceLimitException($"Road tile assembly exceeds its input coordinate budget ({inputCoordinates} > {inputLimit} points). Select a smaller area.");
         var inputArea = outputs.Sum(geometry => geometry.Area);
         token.ThrowIfCancellationRequested();
-        var watch = Stopwatch.StartNew();
         Geometry assembled;
-        try { assembled = UnaryUnionOp.Union(outputs); }
-        catch (Exception ex) when (ex is TopologyException or ArgumentException)
+        if (hierarchical)
         {
-            throw new InvalidDataException("Road tile assembly could not preserve valid geometry.", ex);
+            assembled = AssembleDefaultRoadBatches(outputs, token);
         }
-        finally { Statistics.TopologyMilliseconds += watch.Elapsed.TotalMilliseconds; }
-        token.ThrowIfCancellationRequested();
-        Statistics.UnionOperations++;
-        Statistics.PeakOperationInputCoordinates = Math.Max(Statistics.PeakOperationInputCoordinates, inputCoordinates);
+        else
+        {
+            foreach (var geometry in outputs)
+                ValidateInput(geometry, token, (int)Math.Min(int.MaxValue, inputLimit), "OSM road tile assembly input");
+            var watch = Stopwatch.StartNew();
+            try { assembled = UnaryUnionOp.Union(outputs); }
+            catch (Exception ex) when (ex is TopologyException or ArgumentException)
+            {
+                throw new InvalidDataException("Road tile assembly could not preserve valid geometry.", ex);
+            }
+            finally { Statistics.TopologyMilliseconds += watch.Elapsed.TotalMilliseconds; }
+            token.ThrowIfCancellationRequested();
+            Statistics.UnionOperations++;
+            Statistics.PeakOperationInputCoordinates = Math.Max(Statistics.PeakOperationInputCoordinates, inputCoordinates);
+        }
         if (assembled.NumPoints > outputLimit)
-            throw new ServiceLimitException($"Road tile assembly exceeds its output coordinate budget ({assembled.NumPoints} > {outputLimit} points). Select a smaller area.");
+            throw new ServiceLimitException($"Road tile assembly exceeds its aggregate output coordinate budget ({assembled.NumPoints} > {outputLimit} points). No partial or partitioned geometry was returned. Select a smaller area.");
+        if (!assembled.IsEmpty && assembled.GetType() == typeof(GeometryCollection))
+            throw new InvalidDataException("Road tile assembly did not resolve to one valid planar geometry. No unmerged collection was returned.");
         ValidateInput(assembled, token, (int)Math.Min(int.MaxValue, outputLimit), "OSM road tile assembly");
         Statistics.PeakOperationOutputCoordinates = Math.Max(Statistics.PeakOperationOutputCoordinates, assembled.NumPoints);
         var areaResidual = Math.Abs(assembled.Area - inputArea);
@@ -518,6 +767,100 @@ public sealed class OsmGeometryProcessor
             throw new InvalidDataException("Road tile assembly changed the total road area beyond its numerical tolerance.");
         token.ThrowIfCancellationRequested();
         return assembled;
+    }
+
+    private Geometry AssembleDefaultRoadBatches(IReadOnlyList<Geometry> outputs, CancellationToken token)
+    {
+        // This is the existing default assembly allowance, not a raised policy
+        // limit. Source unions and shaping still use MaximumOperationCoordinates.
+        var inputLimit = RoadTileAssemblyInputLimit;
+        var outputLimit = RoadTileAssemblyOutputLimit;
+        var level = outputs.OrderBy(geometry => (geometry.EnvelopeInternal.MinX + geometry.EnvelopeInternal.MaxX) / 2)
+            .ThenBy(geometry => (geometry.EnvelopeInternal.MinY + geometry.EnvelopeInternal.MaxY) / 2)
+            .ToList();
+        foreach (var geometry in level)
+        {
+            token.ThrowIfCancellationRequested();
+            if (geometry.NumPoints > inputLimit)
+                throw new ServiceLimitException($"Road tile assembly exceeds its input coordinate budget ({geometry.NumPoints} > {inputLimit} points). Select a smaller area.");
+            if (geometry.NumPoints > outputLimit)
+                throw new ServiceLimitException($"Road tile assembly exceeds its aggregate output coordinate budget ({geometry.NumPoints} > {outputLimit} points). Select a smaller area.");
+            ValidateInput(geometry, token, (int)Math.Min(int.MaxValue, inputLimit), "OSM road tile assembly");
+        }
+        while (level.Count > 1)
+        {
+            var next = new List<Geometry>();
+            var batch = new List<Geometry>();
+            long batchCoordinates = 0;
+            void Flush()
+            {
+                if (batch.Count == 0) return;
+                next.Add(batch.Count == 1 ? batch[0] : UnionAssemblyBatch(batch, token));
+                batch.Clear();
+                batchCoordinates = 0;
+            }
+            foreach (var geometry in level)
+            {
+                token.ThrowIfCancellationRequested();
+                if (geometry.NumPoints > inputLimit)
+                    throw new ServiceLimitException("Road tile assembly cannot merge an over-budget intermediate within its assembly input budget. Select a smaller area.");
+                if (batch.Count > 0 && batchCoordinates + geometry.NumPoints > inputLimit)
+                    Flush();
+                batch.Add(geometry);
+                batchCoordinates += geometry.NumPoints;
+            }
+            Flush();
+            if (next.Count == level.Count)
+            {
+                var remaining = level.Sum(geometry => (long)geometry.NumPoints);
+                throw new ServiceLimitException($"Road tile assembly cannot reduce the remaining inputs within its assembly input budget ({remaining} points in {level.Count} parts). No unmerged collection was returned. Select a smaller area.");
+            }
+            level = next;
+        }
+        return level[0];
+    }
+
+    private Geometry UnionAssemblyBatch(IReadOnlyList<Geometry> inputs, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var inputLimit = RoadTileAssemblyInputLimit;
+        long coordinates = 0;
+        foreach (var geometry in inputs)
+        {
+            token.ThrowIfCancellationRequested();
+            ValidateInput(geometry, token, (int)Math.Min(int.MaxValue, inputLimit), "OSM road tile assembly");
+            coordinates += geometry.NumPoints;
+            if (coordinates > inputLimit)
+                throw new ServiceLimitException($"Road tile assembly exceeds its input coordinate budget ({coordinates} > {inputLimit} points). Select a smaller area.");
+        }
+        var watch = Stopwatch.StartNew();
+        Geometry assembled;
+        try { assembled = UnaryUnionOp.Union(inputs); }
+        catch (Exception ex) when (ex is TopologyException or ArgumentException)
+        {
+            throw new InvalidDataException("Road tile assembly could not preserve valid geometry.", ex);
+        }
+        finally { Statistics.TopologyMilliseconds += watch.Elapsed.TotalMilliseconds; }
+        token.ThrowIfCancellationRequested();
+        Statistics.UnionOperations++;
+        Statistics.PeakOperationInputCoordinates = Math.Max(Statistics.PeakOperationInputCoordinates, coordinates);
+        var outputLimit = RoadTileAssemblyOutputLimit;
+        if (assembled.NumPoints > outputLimit)
+            throw new ServiceLimitException($"Road tile assembly exceeds its output coordinate budget ({assembled.NumPoints} > {outputLimit} points). Select a smaller area.");
+        ValidateInput(assembled, token, (int)Math.Min(int.MaxValue, outputLimit), "OSM road tile assembly");
+        Statistics.PeakOperationOutputCoordinates = Math.Max(Statistics.PeakOperationOutputCoordinates, assembled.NumPoints);
+        return assembled;
+    }
+
+    private static IEnumerable<Geometry> AssemblyParts(Geometry geometry)
+    {
+        if (geometry is not GeometryCollection collection)
+        {
+            yield return geometry;
+            yield break;
+        }
+        for (var index = 0; index < collection.NumGeometries; index++)
+            foreach (var part in AssemblyParts(collection.GetGeometryN(index))) yield return part;
     }
 
     private static IEnumerable<Polygon> Polygons(Geometry geometry)
@@ -533,16 +876,21 @@ public sealed class OsmGeometryProcessor
 
     private Geometry ShapeRoad(Geometry region, double cleanup, double smoothing, CancellationToken token)
     {
-        Geometry Pair(Geometry source, double distance, BufferParameters parameters)
+        Geometry Pair(Geometry source, double distance, BufferParameters parameters, RoadShapeStage stage)
         {
-            if (distance == 0 || source.IsEmpty) return source;
-            var first = Offset(source, distance, parameters, token);
-            if (first.IsEmpty) return source;
-            var second = Offset(first, -distance, parameters, token);
-            return second.IsEmpty ? source : second;
+            var timer = Stopwatch.StartNew();
+            try
+            {
+                if (distance == 0 || source.IsEmpty) return source;
+                var first = Offset(source, distance, parameters, token);
+                if (first.IsEmpty) return source;
+                var second = Offset(first, -distance, parameters, token);
+                return second.IsEmpty ? source : second;
+            }
+            finally { AddRoadShapeMilliseconds(stage, timer.Elapsed.TotalMilliseconds); }
         }
-        var cleaned = Pair(region, cleanup, CleanupParameters);
-        return Pair(cleaned, -smoothing, SmoothingParameters);
+        var cleaned = Pair(region, cleanup, CleanupParameters, RoadShapeStage.Cleanup);
+        return Pair(cleaned, -smoothing, SmoothingParameters, RoadShapeStage.Smoothing);
     }
 
     // An offset of a polygon shrinks its holes when the outside expands.
@@ -553,11 +901,16 @@ public sealed class OsmGeometryProcessor
         var shell = roads.Factory.CreatePolygon(roads.Shell);
         if (roads.NumInteriorRings > Policy.MaximumGeometries) return null;
         var blocks = roads.Holes.Select(r => roads.Factory.CreatePolygon(r)).ToArray();
-        foreach (var (distance, parameters) in new[] { (cleanup, CleanupParameters), (-cleanup, CleanupParameters),
-                     (-smoothing, SmoothingParameters), (smoothing, SmoothingParameters) })
+        foreach (var (distance, parameters, stage) in new[]
+                 {
+                     (cleanup, CleanupParameters, RoadShapeStage.Cleanup),
+                     (-cleanup, CleanupParameters, RoadShapeStage.Cleanup),
+                     (-smoothing, SmoothingParameters, RoadShapeStage.Smoothing),
+                     (smoothing, SmoothingParameters, RoadShapeStage.Smoothing)
+                 })
         {
             if (distance == 0) continue;
-            if (Offset(shell, distance, parameters, token) is not Polygon { IsEmpty: false, NumInteriorRings: 0 } outer)
+            if (OffsetRoadStage(shell, distance, parameters, stage, token) is not Polygon { IsEmpty: false, NumInteriorRings: 0 } outer)
                 return null;
             shell = outer;
             var boundary = PreparedGeometryFactory.Prepare(shell);
@@ -565,7 +918,7 @@ public sealed class OsmGeometryProcessor
             long points = shell.NumPoints;
             for (int i = 0; i < blocks.Length; i++)
             {
-                if (Offset(blocks[i], -distance, parameters, token) is not Polygon { IsEmpty: false, NumInteriorRings: 0 } block)
+                if (OffsetRoadStage(blocks[i], -distance, parameters, stage, token) is not Polygon { IsEmpty: false, NumInteriorRings: 0 } block)
                     return null;
                 points += block.NumPoints;
                 CheckTotalCoordinates(points);
@@ -595,6 +948,14 @@ public sealed class OsmGeometryProcessor
             holes[i] = (NtsRing)blocks[i].Shell.Reverse();
         }
         return roads.Factory.CreatePolygon(shell.Shell, holes);
+    }
+
+    private Geometry OffsetRoadStage(Geometry input, double distance, BufferParameters parameters,
+        RoadShapeStage stage, CancellationToken token)
+    {
+        var timer = Stopwatch.StartNew();
+        try { return Offset(input, distance, parameters, token); }
+        finally { AddRoadShapeMilliseconds(stage, timer.Elapsed.TotalMilliseconds); }
     }
 
     // Only the validated union and subsequent checked offset results reach here.
