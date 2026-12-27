@@ -88,6 +88,7 @@ public static class OsmTileMapping
         policy ??= new ServiceRequestPolicy();
         var parseTimer = System.Diagnostics.Stopwatch.StartNew();
         var notes = new List<string>();
+        var unavailableCategories = new HashSet<string>(StringComparer.Ordinal);
         var repairedFeatures = 0;
         var undergroundRoads = 0;
         var candidates = new List<PolygonCandidate>();
@@ -130,7 +131,8 @@ public static class OsmTileMapping
                         continue;
                     }
                     var tags = new Dictionary<string, string?>(StringComparer.Ordinal) { ["highway"] = highway };
-                    AddLine(lineGroups, ("road", id), id, tags, tile, layer, feature, options.BoundingBox4326, token);
+                    AddLine(lineGroups, ("road", id), id, tags, tile, layer, feature, options.BoundingBox4326,
+                        notes, unavailableCategories, token);
                 }
                 else
                 {
@@ -139,7 +141,8 @@ public static class OsmTileMapping
                     if (railway is not null && options.IncludeRail && Tag(feature.Tags, "brunnel") != "tunnel")
                     {
                         var tags = new Dictionary<string, string?>(StringComparer.Ordinal) { ["railway"] = railway };
-                        AddLine(lineGroups, ("rail", id), id, tags, tile, layer, feature, options.BoundingBox4326, token);
+                        AddLine(lineGroups, ("rail", id), id, tags, tile, layer, feature, options.BoundingBox4326,
+                            notes, unavailableCategories, token);
                     }
                 }
             }
@@ -234,7 +237,8 @@ public static class OsmTileMapping
         {
             token.ThrowIfCancellationRequested();
             foreach (var points in MergeLines(group.Parts))
-            foreach (var clipped in ClipLineToBox(points, options.BoundingBox4326))
+            foreach (var clipped in ClipLineToBox(points, options.BoundingBox4326, notes,
+                unavailableCategories, category, group.Id))
             {
                 coordinates += clipped.Count;
                 var line = new OsmLinearFeature(group.Id, new LineString(clipped), group.Tags) { SourceType = "tile" };
@@ -257,7 +261,7 @@ public static class OsmTileMapping
         return new OsmDataSet(buildings, roads, water, green, rails)
         {
             StatusNote = string.Join(" ", notes),
-            UnavailableCategories = new List<string>(),
+            UnavailableCategories = unavailableCategories.OrderBy(category => category, StringComparer.Ordinal).ToList(),
             CachedCategories = new List<string>(),
             Metrics = load.Metrics with { ParseMilliseconds = parseTimer.ElapsedMilliseconds }
         };
@@ -488,13 +492,25 @@ public static class OsmTileMapping
 
     private static void AddLine(Dictionary<(string, long), LineGroup> groups, (string, long) key, long id,
         Dictionary<string, string?> tags, OsmTileData tile, MvtLayer layer, MvtFeature feature,
-        BoundingBox2D studyBox, CancellationToken token)
+        BoundingBox2D studyBox, List<string> notes, ISet<string> unavailableCategories, CancellationToken token)
     {
         var parts = new List<List<Coordinate2D>>();
         foreach (var part in feature.Lines)
         {
             token.ThrowIfCancellationRequested();
-            parts.Add(ConvertRing(tile, layer, part));
+            List<Coordinate2D> converted;
+            try { converted = ConvertRing(tile, layer, part); }
+            catch (Exception ex) when (ex is InvalidDataException or ArgumentException or OverflowException)
+            {
+                NoteLineClipFailure(notes, unavailableCategories, key.Item1, id);
+                continue;
+            }
+            if (converted.Count < 2 || converted.Any(point => !double.IsFinite(point.X) || !double.IsFinite(point.Y)))
+            {
+                NoteLineClipFailure(notes, unavailableCategories, key.Item1, id);
+                continue;
+            }
+            parts.Add(converted);
         }
         if (parts.Count == 0) return;
         var envelope = new Envelope();
@@ -1103,18 +1119,38 @@ public static class OsmTileMapping
         return result;
     }
 
-    private static IEnumerable<List<Coordinate2D>> ClipLineToBox(List<Coordinate2D> points, BoundingBox2D box)
+    private static IEnumerable<List<Coordinate2D>> ClipLineToBox(List<Coordinate2D> points, BoundingBox2D box,
+        List<string> notes, ISet<string> unavailableCategories, string category, long id)
     {
+        if (points.Count < 2 || points.Any(point => !double.IsFinite(point.X) || !double.IsFinite(point.Y)))
+        {
+            NoteLineClipFailure(notes, unavailableCategories, category, id);
+            yield break;
+        }
         var envelope = RingEnvelope(points);
         var boxEnvelope = new Envelope(box.MinX, box.MaxX, box.MinY, box.MaxY);
         if (EnvContains(boxEnvelope, envelope)) { yield return points; yield break; }
         if (!boxEnvelope.Intersects(envelope)) yield break;
-        var line = Factory.CreateLineString(points.Select(p => new Coordinate(p.X, p.Y)).ToArray());
         Geometry clipped;
-        try { clipped = line.Intersection(BoxPolygon(box)); }
-        catch (TopologyException) { yield break; }
+        try
+        {
+            var line = Factory.CreateLineString(points.Select(p => new Coordinate(p.X, p.Y)).ToArray());
+            clipped = line.Intersection(BoxPolygon(box));
+        }
+        catch (Exception ex) when (ex is ArgumentException or TopologyException)
+        {
+            NoteLineClipFailure(notes, unavailableCategories, category, id);
+            yield break;
+        }
         foreach (var part in ExtractLines(clipped))
             if (part.Count >= 2) yield return part;
+    }
+
+    private static void NoteLineClipFailure(List<string> notes, ISet<string> unavailableCategories,
+        string category, long id)
+    {
+        notes.Add($"Skipped {category} tile/{id}: the centerline was invalid or could not be clipped to the study area.");
+        unavailableCategories.Add(category);
     }
 
     private static IEnumerable<List<Coordinate2D>> ExtractLines(Geometry geometry)

@@ -14,6 +14,8 @@ public sealed record OsmTileRequestOptions
     public int MaxZoom { get; init; } = 14;
     public int MaxTiles { get; init; } = 64;
     public int MaxTileBytes { get; init; } = 16 * 1024 * 1024;
+    /// <summary>Null uses seven days for explicit sources and no expiry for the built-in immutable tiles.</summary>
+    public TimeSpan? CacheLifetime { get; init; }
 }
 
 public sealed record OsmTileData(int Zoom, int X, int Y, IReadOnlyList<MvtLayer> Layers);
@@ -36,6 +38,7 @@ public sealed class OsmTileClient
 {
     public const string DefaultTileJsonUrl = "https://tiles.openfreemap.org/planet";
     private static readonly TimeSpan TileJsonLifetime = TimeSpan.FromHours(12);
+    private static readonly TimeSpan CustomTileLifetime = TimeSpan.FromDays(7);
     private const int MaxTileJsonBytes = 1024 * 1024;
     private const int MaxParallelFetches = 6;
 
@@ -48,6 +51,7 @@ public sealed class OsmTileClient
     private readonly TileMemoryCache _memory;
     private readonly ConcurrentDictionary<string, TileJsonEntry> _tileJson;
     private readonly TileDiskCache _disk;
+    private readonly Func<DateTimeOffset> _utcNow;
     private readonly SemaphoreSlim _fetchGate = new(MaxParallelFetches, MaxParallelFetches);
 
     private sealed record TileJsonEntry(string TemplateUrl, DateTimeOffset FetchedUtc);
@@ -58,15 +62,17 @@ public sealed class OsmTileClient
         internal long Bytes;
     }
 
-    public OsmTileClient(HttpClient? http = null, ServiceRequestPolicy? policy = null, string? cacheDirectory = null)
+    public OsmTileClient(HttpClient? http = null, ServiceRequestPolicy? policy = null, string? cacheDirectory = null,
+        Func<DateTimeOffset>? utcNow = null)
     {
-        var shared = http is null && policy is null && cacheDirectory is null;
+        var shared = http is null && policy is null && cacheDirectory is null && utcNow is null;
         _http = http ?? SharedHttp;
         _policy = policy ?? new ServiceRequestPolicy();
         _policy.Validate();
-        _memory = shared ? SharedMemory : new TileMemoryCache();
+        _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
+        _memory = shared ? SharedMemory : new TileMemoryCache(_utcNow);
         _tileJson = shared ? SharedTileJson : new ConcurrentDictionary<string, TileJsonEntry>();
-        _disk = new TileDiskCache(cacheDirectory ?? DefaultCacheDirectory());
+        _disk = new TileDiskCache(cacheDirectory ?? DefaultCacheDirectory(), utcNow: _utcNow);
     }
 
     private static string DefaultCacheDirectory() => Path.Combine(
@@ -91,12 +97,16 @@ public sealed class OsmTileClient
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(options.BoundingBox4326);
         if (options.MaxTileBytes <= 0) throw new ArgumentOutOfRangeException(nameof(options), "MaxTileBytes must be positive.");
+        if (options.CacheLifetime is { } configuredLifetime && configuredLifetime <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(options), "CacheLifetime must be positive.");
+        var cacheLifetime = options.CacheLifetime ??
+            (string.IsNullOrWhiteSpace(options.SourceUrl) ? (TimeSpan?)null : CustomTileLifetime);
         var boundingBox = OsmLongitudeInterval.Normalize(options.BoundingBox4326);
-        var templateUrl = await ResolveTemplateAsync(options.SourceUrl, token).ConfigureAwait(false);
         var zoom = TileMath.SelectZoom(boundingBox, options.MinZoom, options.MaxZoom, options.MaxTiles);
-        var tiles = TileMath.TilesCovering(boundingBox, zoom);
-        progress?.Invoke($"OSM tiles: {tiles.Count} tile(s) at z{zoom}");
+        var tiles = TileMath.TilesCovering(boundingBox, zoom, options.MaxTiles);
         var counter = new FetchCounter();
+        var templateUrl = await ResolveTemplateAsync(options.SourceUrl, counter, token).ConfigureAwait(false);
+        progress?.Invoke($"OSM tiles: {tiles.Count} tile(s) at z{zoom}");
         // Decoded layers depend on the filter, so memory entries are keyed by
         // filter signature as well as URL. Null (all layers) and an empty
         // filter must not share entries.
@@ -104,7 +114,7 @@ public sealed class OsmTileClient
             ? "*"
             : string.Join(",", layerFilter.OrderBy(name => name, StringComparer.Ordinal));
         var loaded = await Task.WhenAll(tiles.Select(t => LoadOneAsync(templateUrl, zoom, t.X, t.Y,
-            options.MaxTileBytes, layerFilter, memoryPrefix, progress, counter, token))).ConfigureAwait(false);
+            options.MaxTileBytes, cacheLifetime, layerFilter, memoryPrefix, progress, counter, token))).ConfigureAwait(false);
         return new OsmTileLoadResult(loaded, templateUrl, zoom)
         {
             Metrics = new OsmLoadMetrics { HttpRequestsStarted = counter.Requests, ResponseBytes = counter.Bytes }
@@ -112,32 +122,41 @@ public sealed class OsmTileClient
     }
 
     private async Task<OsmTileData> LoadOneAsync(string templateUrl, int zoom, int x, int y, int maxTileBytes,
-        ISet<string>? layerFilter, string memoryPrefix, Action<string>? progress, FetchCounter counter, CancellationToken token)
+        TimeSpan? cacheLifetime, ISet<string>? layerFilter, string memoryPrefix, Action<string>? progress,
+        FetchCounter counter, CancellationToken token)
     {
         var url = templateUrl.Replace("{z}", zoom.ToString()).Replace("{x}", x.ToString()).Replace("{y}", y.ToString());
         var memoryKey = memoryPrefix + "|" + url;
-        if (_memory.TryGet(memoryKey, out var cached))
+        if (_memory.TryGet(memoryKey, out var cached, cacheLifetime, maxTileBytes))
         {
             progress?.Invoke($"OSM tiles: z{zoom}/{x}/{y} from memory cache");
             return new OsmTileData(zoom, x, y, cached);
         }
-        if (_disk.TryRead(url, maxTileBytes, out var diskBytes))
+        if (_disk.TryRead(url, maxTileBytes, out var diskBytes, out var diskStoredUtc, cacheLifetime))
         {
-            var layers = MvtDecoder.Decode(diskBytes, layerFilter);
-            _memory.Store(memoryKey, layers, diskBytes.Length);
-            progress?.Invoke($"OSM tiles: z{zoom}/{x}/{y} from disk cache");
-            return new OsmTileData(zoom, x, y, layers);
+            try
+            {
+                var layers = MvtDecoder.Decode(diskBytes, layerFilter);
+                _memory.Store(memoryKey, layers, diskBytes.Length, diskStoredUtc);
+                progress?.Invoke($"OSM tiles: z{zoom}/{x}/{y} from disk cache");
+                return new OsmTileData(zoom, x, y, layers);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or OverflowException)
+            {
+                _disk.Delete(url);
+            }
         }
         await _fetchGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
             token.ThrowIfCancellationRequested();
-            if (_memory.TryGet(memoryKey, out var raced))
+            if (_memory.TryGet(memoryKey, out var raced, cacheLifetime, maxTileBytes))
                 return new OsmTileData(zoom, x, y, raced);
             progress?.Invoke($"OSM tiles: fetching z{zoom}/{x}/{y}");
             byte[] bytes;
             try
             {
+                Interlocked.Increment(ref counter.Requests);
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
                 bytes = await ServiceRequests.SendAsync(_http, request, _policy, token, async (response, ct) =>
                 {
@@ -146,6 +165,7 @@ public sealed class OsmTileClient
                     await ServiceRequests.CopyAsync(response.Content, output, maxTileBytes, ct).ConfigureAwait(false);
                     return output.ToArray();
                 }).ConfigureAwait(false);
+                Interlocked.Add(ref counter.Bytes, bytes.Length);
             }
             catch (ServiceLimitException) { throw; }
             catch (TimeoutException ex)
@@ -158,12 +178,10 @@ public sealed class OsmTileClient
             }
             IReadOnlyList<MvtLayer> decoded;
             try { decoded = MvtDecoder.Decode(bytes, layerFilter); }
-            catch (InvalidDataException ex)
+            catch (Exception ex) when (ex is InvalidDataException or OverflowException)
             {
                 throw new InvalidDataException($"OSM tile z{zoom}/{x}/{y}: {ex.Message}", ex);
             }
-            Interlocked.Increment(ref counter.Requests);
-            Interlocked.Add(ref counter.Bytes, bytes.Length);
             _disk.Store(url, bytes);
             _memory.Store(memoryKey, decoded, bytes.Length);
             return new OsmTileData(zoom, x, y, decoded);
@@ -171,23 +189,26 @@ public sealed class OsmTileClient
         finally { _fetchGate.Release(); }
     }
 
-    private async Task<string> ResolveTemplateAsync(string sourceUrl, CancellationToken token)
+    private async Task<string> ResolveTemplateAsync(string sourceUrl, FetchCounter counter, CancellationToken token)
     {
         var source = string.IsNullOrWhiteSpace(sourceUrl) ? DefaultTileJsonUrl : sourceUrl.Trim();
         if (source.Contains("{z}", StringComparison.Ordinal) &&
             source.Contains("{x}", StringComparison.Ordinal) &&
             source.Contains("{y}", StringComparison.Ordinal))
             return source;
-        if (_tileJson.TryGetValue(source, out var entry) && DateTimeOffset.UtcNow - entry.FetchedUtc <= TileJsonLifetime)
+        if (_tileJson.TryGetValue(source, out var entry) && _utcNow() - entry.FetchedUtc <= TileJsonLifetime)
             return entry.TemplateUrl;
         string text;
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, source);
+            Interlocked.Increment(ref counter.Requests);
             text = await ServiceRequests.SendAsync(_http, request, _policy, token, async (response, ct) =>
             {
                 await ServiceRequests.EnsureSuccessAsync(response, ct).ConfigureAwait(false);
-                return (await ServiceRequests.TextWithLengthAsync(response, MaxTileJsonBytes, ct).ConfigureAwait(false)).Text;
+                var content = await ServiceRequests.TextWithLengthAsync(response, MaxTileJsonBytes, ct).ConfigureAwait(false);
+                Interlocked.Add(ref counter.Bytes, content.Bytes);
+                return content.Text;
             }).ConfigureAwait(false);
         }
         catch (ServiceLimitException) { throw; }
@@ -209,7 +230,7 @@ public sealed class OsmTileClient
             !template.Contains("{x}", StringComparison.Ordinal) ||
             !template.Contains("{y}", StringComparison.Ordinal))
             throw new InvalidDataException($"The OSM tile source {source} advertised no usable {{z}}/{{x}}/{{y}} tile template.");
-        _tileJson[source] = new TileJsonEntry(template, DateTimeOffset.UtcNow);
+        _tileJson[source] = new TileJsonEntry(template, _utcNow());
         return template;
     }
 
@@ -217,19 +238,40 @@ public sealed class OsmTileClient
     {
         private sealed record Entry(IReadOnlyList<MvtLayer> Layers, long Bytes, DateTimeOffset StoredUtc);
         private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.Ordinal);
+        private readonly Func<DateTimeOffset> _utcNow;
         private readonly object _sync = new();
+
+        internal TileMemoryCache(Func<DateTimeOffset>? utcNow = null)
+        {
+            _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
+        }
         private long _bytes;
         private const int MaxEntries = 256;
         private const long MaxBytes = 256L * 1024 * 1024;
 
-        internal bool TryGet(string url, out IReadOnlyList<MvtLayer> layers)
+        internal bool TryGet(string url, out IReadOnlyList<MvtLayer> layers, TimeSpan? lifetime, long maxBytes)
         {
-            if (_entries.TryGetValue(url, out var entry)) { layers = entry.Layers; return true; }
+            if (_entries.TryGetValue(url, out var entry))
+            {
+                if (!lifetime.HasValue || _utcNow() - entry.StoredUtc <= lifetime.Value)
+                {
+                    if (entry.Bytes > maxBytes)
+                        throw new ServiceLimitException($"The cached OSM tile exceeds its per-tile byte limit ({entry.Bytes} > {maxBytes} bytes).");
+                    layers = entry.Layers;
+                    return true;
+                }
+                lock (_sync)
+                {
+                    if (_entries.TryGetValue(url, out var current) && ReferenceEquals(current, entry) &&
+                        _entries.TryRemove(url, out var removed))
+                        _bytes -= removed.Bytes;
+                }
+            }
             layers = null!;
             return false;
         }
 
-        internal void Store(string url, IReadOnlyList<MvtLayer> layers, long bytes)
+        internal void Store(string url, IReadOnlyList<MvtLayer> layers, long bytes, DateTimeOffset? storedUtc = null)
         {
             lock (_sync)
             {
@@ -241,7 +283,7 @@ public sealed class OsmTileClient
                 }
                 if (bytes <= MaxBytes)
                 {
-                    _entries[url] = new Entry(layers, bytes, DateTimeOffset.UtcNow);
+                    _entries[url] = new Entry(layers, bytes, storedUtc ?? _utcNow());
                     _bytes += bytes;
                 }
             }

@@ -20,6 +20,10 @@ public sealed record OsmEnrichmentMatch(long WayId, double Coverage, Dictionary<
 /// </summary>
 public static class OsmBuildingEnrichment
 {
+    private static readonly string[] AppliedTagKeys =
+        { "height", "min_height", "building:levels", "roof:levels", "layer", "level" };
+    private static readonly string[] UndergroundTagKeys = { "layer", "level" };
+
     public const string DefaultEndpoint = "https://overpass-api.de/api/interpreter";
 
     /// <summary>Hard budget for the optional enrichment request.</summary>
@@ -45,50 +49,89 @@ public static class OsmBuildingEnrichment
     {
         var ways = new List<OsmEnrichmentWay>();
         using var document = JsonDocument.Parse(json);
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("The enrichment response is not a JSON object.");
+        if (document.RootElement.TryGetProperty("remark", out var remarkElement))
+        {
+            var remark = remarkElement.ValueKind == JsonValueKind.String
+                ? remarkElement.GetString()
+                : remarkElement.GetRawText();
+            if (!string.IsNullOrWhiteSpace(remark))
+                throw new InvalidDataException($"The enrichment service returned an error: {remark}");
+        }
         if (!document.RootElement.TryGetProperty("elements", out var elements) || elements.ValueKind != JsonValueKind.Array)
             throw new InvalidDataException("The enrichment response has no elements array.");
         foreach (var element in elements.EnumerateArray())
         {
-            if (element.ValueKind != JsonValueKind.Object) continue;
+            if (element.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("The enrichment response contains a non-object element.");
             if (!element.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String ||
                 type.GetString() != "way") continue;
-            if (!element.TryGetProperty("geometry", out var geometry) || geometry.ValueKind != JsonValueKind.Array) continue;
+            if (!element.TryGetProperty("geometry", out var geometry)) continue;
+            if (geometry.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException("The enrichment response contains a non-array way geometry.");
             var points = new List<Coordinate2D>();
-            var usable = true;
             foreach (var point in geometry.EnumerateArray())
             {
-                if (!point.TryGetProperty("lon", out var lon) || lon.ValueKind != JsonValueKind.Number ||
+                if (point.ValueKind != JsonValueKind.Object ||
+                    !point.TryGetProperty("lon", out var lon) || lon.ValueKind != JsonValueKind.Number ||
                     !point.TryGetProperty("lat", out var lat) || lat.ValueKind != JsonValueKind.Number)
-                { usable = false; break; }
-                points.Add(new Coordinate2D(lon.GetDouble(), lat.GetDouble()));
+                    throw new InvalidDataException("The enrichment response contains an invalid geometry point.");
+                double longitude, latitude;
+                try { longitude = lon.GetDouble(); latitude = lat.GetDouble(); }
+                catch (Exception ex) when (ex is FormatException or OverflowException)
+                {
+                    throw new InvalidDataException("The enrichment response contains an invalid coordinate number.", ex);
+                }
+                if (!double.IsFinite(longitude) || !double.IsFinite(latitude) ||
+                    longitude < -180.0 || longitude > 180.0 || latitude < -90.0 || latitude > 90.0)
+                    throw new InvalidDataException("The enrichment response contains an out-of-range coordinate.");
+                points.Add(new Coordinate2D(longitude, latitude));
             }
-            if (!usable || points.Count < 4) continue;
+            if (points.Count < 4) continue;
             var tags = new Dictionary<string, string?>(StringComparer.Ordinal);
-            if (element.TryGetProperty("tags", out var tagsElement) && tagsElement.ValueKind == JsonValueKind.Object)
+            if (element.TryGetProperty("tags", out var tagsElement))
+            {
+                if (tagsElement.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException("The enrichment response contains invalid way tags.");
                 foreach (var tag in tagsElement.EnumerateObject())
+                {
+                    if (tag.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array or
+                        JsonValueKind.Null or JsonValueKind.Undefined)
+                        throw new InvalidDataException("The enrichment response contains a structured tag value.");
                     tags[tag.Name] = tag.Value.ValueKind == JsonValueKind.String ? tag.Value.GetString() : tag.Value.GetRawText();
-            var id = element.TryGetProperty("id", out var idElement) && idElement.ValueKind == JsonValueKind.Number &&
-                idElement.TryGetInt64(out var parsedId) ? parsedId : 0;
-            ways.Add(new OsmEnrichmentWay(id, points, tags));
+                }
+            }
+            if (!element.TryGetProperty("id", out var idElement) || idElement.ValueKind != JsonValueKind.Number ||
+                !idElement.TryGetInt64(out var parsedId) || parsedId <= 0)
+                throw new InvalidDataException("The enrichment response contains a way without a valid id.");
+            ways.Add(new OsmEnrichmentWay(parsedId, points, tags));
         }
         return ways;
     }
 
     /// <summary>
-    /// One match entry per footprint (null when no way covers it). A way matches
-    /// when their intersection covers more than the requested fraction of the
-    /// smaller of the two; the best coverage wins, ties prefer the more specific
-    /// (smaller) way, then the lower way id, so the result is deterministic.
-    /// Cached fallback uses a higher fraction to avoid weak geometric guesses.
+    /// One match entry per footprint (null when no reliable match exists).
+    /// Ordinary matches must cover both geometries above the requested fraction.
+    /// A footprint clipped by the study boundary can instead match the covered
+    /// portion of its full OSM way. Equally ranked candidates with conflicting
+    /// applied attributes are ambiguous and leave the original footprint intact.
+    /// Underground deletion additionally requires near-complete mutual coverage
+    /// and no significant above-ground alternative.
     /// </summary>
     public static List<OsmEnrichmentMatch?> MatchFootprints(IReadOnlyList<OsmAreaFeature> footprints,
-        IReadOnlyList<OsmEnrichmentWay> ways, CancellationToken token = default, double minCoverage = 0.5)
+        IReadOnlyList<OsmEnrichmentWay> ways, CancellationToken token = default, double minCoverage = 0.5,
+        BoundingBox2D? studyBox = null)
     {
-        if (double.IsNaN(minCoverage) || minCoverage < 0 || minCoverage > 1)
+        if (double.IsNaN(minCoverage) || minCoverage < 0 || minCoverage >= 1)
             throw new ArgumentOutOfRangeException(nameof(minCoverage));
         var matches = new List<OsmEnrichmentMatch?>(footprints.Count);
         if (footprints.Count == 0) return matches;
         var factory = new GeometryFactory();
+        var normalizedStudyBox = studyBox is null ? null : OsmLongitudeInterval.Normalize(studyBox);
+        var clipEnvelope = normalizedStudyBox is null ? null : new Envelope(
+            normalizedStudyBox.MinX, normalizedStudyBox.MaxX,
+            normalizedStudyBox.MinY, normalizedStudyBox.MaxY);
         var wayPolygons = new List<(OsmEnrichmentWay Way, Polygon Polygon, double Area)>();
         foreach (var way in ways)
         {
@@ -104,29 +147,59 @@ public static class OsmBuildingEnrichment
         foreach (var footprint in footprints)
         {
             token.ThrowIfCancellationRequested();
-            OsmEnrichmentMatch? best = null;
-            var bestArea = 0.0;
+            var candidates = new List<(OsmEnrichmentWay Way, double Score, double AreaSimilarity)>();
+            var aboveGroundAlternative = false;
             var polygon = FootprintPolygon(factory, footprint);
             if (polygon is not null && polygon.Area > 0)
             {
                 foreach (var index in tree.Query(polygon.EnvelopeInternal))
                 {
+                    token.ThrowIfCancellationRequested();
                     var (way, wayPolygon, wayArea) = wayPolygons[index];
                     double intersection;
                     try { intersection = polygon.Intersection(wayPolygon).Area; }
-                    catch (Exception) { continue; }
+                    catch (Exception ex) when (ex is TopologyException or ArgumentException) { continue; }
                     if (intersection <= 0) continue;
-                    var coverage = intersection / Math.Min(polygon.Area, wayArea);
-                    if (coverage <= minCoverage) continue;
-                    if (best is null || coverage > best.Coverage ||
-                        (coverage == best.Coverage && (wayArea < bestArea || (wayArea == bestArea && way.Id < best.WayId))))
-                    {
-                        best = new OsmEnrichmentMatch(way.Id, coverage, way.Tags);
-                        bestArea = wayArea;
-                    }
+                    var footprintCoverage = intersection / polygon.Area;
+                    if (footprintCoverage <= minCoverage) continue;
+                    var underground = IsUnderground(way.Tags);
+                    if (!underground) aboveGroundAlternative = true;
+                    var wayCoverage = intersection / wayArea;
+                    var clippedWay = AllowsClippedWay(polygon.EnvelopeInternal, wayPolygon.EnvelopeInternal, clipEnvelope);
+                    if (wayCoverage <= minCoverage && !clippedWay) continue;
+                    // Deletion requires near-complete coverage in both
+                    // directions. Above-ground attributes can use a clipped
+                    // parent, but a small fraction of an underground way cannot
+                    // prove that the whole tile footprint is underground.
+                    if (underground && (footprintCoverage <= 0.9 || wayCoverage <= 0.9)) continue;
+                    var score = clippedWay ? footprintCoverage : Math.Min(footprintCoverage, wayCoverage);
+                    var areaSimilarity = Math.Min(polygon.Area, wayArea) / Math.Max(polygon.Area, wayArea);
+                    candidates.Add((way, score, areaSimilarity));
                 }
             }
-            matches.Add(best);
+            if (candidates.Count == 0) { matches.Add(null); continue; }
+            var bestScore = candidates.Max(candidate => candidate.Score);
+            var contenders = candidates.Where(candidate => bestScore - candidate.Score <= 1e-9).ToList();
+            var firstTags = contenders[0].Way.Tags;
+            if (contenders.Any(candidate => !AppliedTagsEqual(firstTags, candidate.Way.Tags)))
+            {
+                matches.Add(null);
+                continue;
+            }
+            var best = contenders
+                .OrderByDescending(candidate => candidate.Score)
+                .ThenByDescending(candidate => candidate.AreaSimilarity)
+                .ThenByDescending(candidate => IsBuildingParent(candidate.Way.Tags))
+                .ThenBy(candidate => candidate.Way.Id)
+                .First();
+            if (IsUnderground(best.Way.Tags) && aboveGroundAlternative)
+            {
+                // Destructive filtering requires every significant alternative
+                // to agree, including parents rejected by the ordinary score.
+                matches.Add(null);
+                continue;
+            }
+            matches.Add(new OsmEnrichmentMatch(best.Way.Id, best.Score, best.Way.Tags));
         }
         return matches;
     }
@@ -140,7 +213,8 @@ public static class OsmBuildingEnrichment
     /// note extended; unmatched footprints stay untouched.
     /// </summary>
     public static OsmDataSet Apply(OsmDataSet data, IReadOnlyList<OsmEnrichmentMatch?> matches,
-        out int filteredUnderground, out int overriddenHeights, out int roofRaised, string? enrichmentLabel = null)
+        out int filteredUnderground, out int overriddenHeights, out int roofRaised, string? enrichmentLabel = null,
+        bool allowUndergroundFilter = true)
     {
         ArgumentNullException.ThrowIfNull(data);
         ArgumentNullException.ThrowIfNull(matches);
@@ -152,6 +226,7 @@ public static class OsmBuildingEnrichment
             throw new ArgumentException("One match entry per building is required.", nameof(matches));
 
         var buildings = new List<OsmAreaFeature>(data.Buildings.Count);
+        var preservedUnderground = 0;
         for (var i = 0; i < data.Buildings.Count; i++)
         {
             var feature = data.Buildings[i];
@@ -159,7 +234,13 @@ public static class OsmBuildingEnrichment
             if (match is null) { buildings.Add(feature); continue; }
             if (IsUnderground(match.Tags))
             {
-                filteredUnderground++;
+                if (allowUndergroundFilter)
+                {
+                    filteredUnderground++;
+                    continue;
+                }
+                preservedUnderground++;
+                buildings.Add(feature);
                 continue;
             }
             // Height overrides take single values only; lists are ambiguous.
@@ -176,35 +257,35 @@ public static class OsmBuildingEnrichment
             var roofRaise = height <= 0 && levels.Length == 1 && levels[0] > 0
                 && roofLevels.Length == 1 && roofLevels[0] > 0 ? roofLevels[0] * 3.0 : 0;
 
-            var tags = new Dictionary<string, string?>(feature.Tags, StringComparer.Ordinal);
-            var changed = false;
+            Dictionary<string, string?>? tags = null;
             if (height > 0)
             {
+                tags ??= new Dictionary<string, string?>(feature.Tags, StringComparer.Ordinal);
                 tags["height"] = height.ToString(CultureInfo.InvariantCulture);
                 overriddenHeights++;
-                changed = true;
             }
             if (minHeight > 0)
             {
+                tags ??= new Dictionary<string, string?>(feature.Tags, StringComparer.Ordinal);
                 tags["min_height"] = minHeight.ToString(CultureInfo.InvariantCulture);
                 if (height <= 0) overriddenHeights++;
-                changed = true;
             }
             if (roofRaise > 0)
             {
                 var baseHeight = TagNumbers(feature.Tags, "height");
                 if (baseHeight.Length == 1 && baseHeight[0] > 0)
                 {
+                    tags ??= new Dictionary<string, string?>(feature.Tags, StringComparer.Ordinal);
                     tags["height"] = (baseHeight[0] + roofRaise).ToString(CultureInfo.InvariantCulture);
                     roofRaised++;
-                    changed = true;
                 }
             }
-            buildings.Add(changed ? feature with { Tags = tags } : feature);
+            buildings.Add(tags is null ? feature : feature with { Tags = tags });
         }
 
         var notes = new List<string>();
         if (filteredUnderground > 0) notes.Add($"filtered {filteredUnderground} underground building(s)");
+        if (preservedUnderground > 0) notes.Add($"left {preservedUnderground} underground match(es) unchanged because cached enrichment is incomplete");
         if (overriddenHeights > 0) notes.Add($"overrode {overriddenHeights} height value(s) from explicit OSM tags");
         if (roofRaised > 0) notes.Add($"raised {roofRaised} building(s) by their mapped roof levels");
         var label = string.IsNullOrWhiteSpace(enrichmentLabel) ? "OSM attribute enrichment" : enrichmentLabel;
@@ -215,9 +296,51 @@ public static class OsmBuildingEnrichment
         return data with { Buildings = buildings, StatusNote = statusNote };
     }
 
-    /// <summary>Below grade when any parseable layer or level number is negative.</summary>
-    private static bool IsUnderground(IReadOnlyDictionary<string, string?> tags) =>
-        TagNumbers(tags, "layer").Any(v => v < 0) || TagNumbers(tags, "level").Any(v => v < 0);
+    private static bool AllowsClippedWay(Envelope footprint, Envelope way, Envelope? clip)
+    {
+        if (clip is null) return false;
+        const double tolerance = 1e-9;
+        bool Near(double left, double right) => Math.Abs(left - right) <= tolerance;
+        return (Near(footprint.MinX, clip.MinX) && way.MinX < clip.MinX - tolerance) ||
+            (Near(footprint.MaxX, clip.MaxX) && way.MaxX > clip.MaxX + tolerance) ||
+            (Near(footprint.MinY, clip.MinY) && way.MinY < clip.MinY - tolerance) ||
+            (Near(footprint.MaxY, clip.MaxY) && way.MaxY > clip.MaxY + tolerance);
+    }
+
+    private static bool AppliedTagsEqual(IReadOnlyDictionary<string, string?> left,
+        IReadOnlyDictionary<string, string?> right)
+    {
+        foreach (var key in AppliedTagKeys)
+        {
+            var hasLeft = left.TryGetValue(key, out var leftValue);
+            var hasRight = right.TryGetValue(key, out var rightValue);
+            if (hasLeft != hasRight || hasLeft && !string.Equals(leftValue, rightValue, StringComparison.Ordinal))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool IsBuildingParent(IReadOnlyDictionary<string, string?> tags) =>
+        tags.TryGetValue("building", out var value) && !string.IsNullOrWhiteSpace(value) &&
+        !value.Equals("no", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Below grade only when every supplied layer/level value is explicitly negative.</summary>
+    public static bool IsUnderground(IReadOnlyDictionary<string, string?> tags)
+    {
+        var found = false;
+        foreach (var key in UndergroundTagKeys)
+        {
+            if (!tags.TryGetValue(key, out var text) || string.IsNullOrWhiteSpace(text)) continue;
+            foreach (var part in text.Split(';'))
+            {
+                if (!double.TryParse(part.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
+                    !double.IsFinite(value) || value >= 0)
+                    return false;
+                found = true;
+            }
+        }
+        return found;
+    }
 
     // Semicolon lists occur in real tags (level="-2;-1"); every parseable part
     // counts. Units and other values are skipped.
@@ -239,21 +362,40 @@ public static class OsmBuildingEnrichment
             var polygon = factory.CreatePolygon(ring);
             return polygon.IsValid ? polygon : LargestPolygon(polygon.Buffer(0));
         }
-        catch (Exception) { return null; }
+        catch (Exception ex) when (ex is ArgumentException or TopologyException) { return null; }
     }
 
-    private static Polygon? FootprintPolygon(GeometryFactory factory, OsmAreaFeature feature)
+    private static Geometry? FootprintPolygon(GeometryFactory factory, OsmAreaFeature feature)
     {
         try
         {
-            var shell = factory.CreateLinearRing(feature.OuterRings[0].Points.Select(p => new Coordinate(p.X, p.Y)).ToArray());
-            var holes = feature.InnerRings
-                .Select(r => factory.CreateLinearRing(r.Points.Select(p => new Coordinate(p.X, p.Y)).ToArray()))
-                .ToArray();
-            var polygon = factory.CreatePolygon(shell, holes);
-            return polygon.IsValid ? polygon : LargestPolygon(polygon.Buffer(0));
+            var shells = feature.OuterRings.Select(ring => factory.CreatePolygon(
+                factory.CreateLinearRing(ring.Points.Select(p => new Coordinate(p.X, p.Y)).ToArray()))).ToList();
+            if (shells.Count == 0 || shells.Any(shell => !shell.IsValid || shell.Area <= 0)) return null;
+            var owned = shells.Select(_ => new List<NetTopologySuite.Geometries.LinearRing>()).ToArray();
+            foreach (var ring in feature.InnerRings)
+            {
+                var hole = factory.CreatePolygon(factory.CreateLinearRing(
+                    ring.Points.Select(p => new Coordinate(p.X, p.Y)).ToArray()));
+                if (!hole.IsValid || hole.Area <= 0) return null;
+                var owner = -1;
+                for (var i = 0; i < shells.Count; i++)
+                    if (shells[i].Covers(hole) && (owner < 0 || shells[i].Area < shells[owner].Area)) owner = i;
+                if (owner < 0) return null;
+                owned[owner].Add((NetTopologySuite.Geometries.LinearRing)hole.ExteriorRing);
+            }
+            var complete = new Polygon[shells.Count];
+            for (var i = 0; i < shells.Count; i++)
+            {
+                complete[i] = owned[i].Count == 0 ? shells[i] : factory.CreatePolygon(
+                    (NetTopologySuite.Geometries.LinearRing)shells[i].ExteriorRing, owned[i].ToArray());
+                if (!complete[i].IsValid) return null;
+            }
+            if (complete.Length == 1) return complete[0];
+            var multi = factory.CreateMultiPolygon(complete);
+            return multi.IsValid ? multi : null;
         }
-        catch (Exception) { return null; }
+        catch (Exception ex) when (ex is ArgumentException or TopologyException) { return null; }
     }
 
     // buffer(0) can return a multi-polygon; the largest part carries the match.

@@ -30,10 +30,19 @@ public static class TileMath
     public static Coordinate2D TileToLonLat(int tileX, int tileY, int zoom, double localX, double localY, int extent)
     {
         if (extent <= 0) throw new ArgumentOutOfRangeException(nameof(extent));
+        if (zoom is < 0 or > 30) throw new ArgumentOutOfRangeException(nameof(zoom));
+        if (!double.IsFinite(localX) || !double.IsFinite(localY))
+            throw new InvalidDataException("Tile-local coordinates must be finite.");
         var n = 1 << zoom;
         var longitude = (tileX + localX / extent) / n * 360.0 - 180.0;
         var mercator = Math.PI * (1.0 - 2.0 * (tileY + localY / extent) / n);
-        var latitude = Math.Atan(Math.Sinh(mercator)) * 180.0 / Math.PI;
+        if (!double.IsFinite(longitude) || Math.Abs(longitude) > 360.0 || !double.IsFinite(mercator))
+            throw new InvalidDataException("Tile-local coordinates exceed the supported longitude range.");
+        var sinh = Math.Sinh(mercator);
+        var latitude = Math.Atan(sinh) * 180.0 / Math.PI;
+        if (!double.IsFinite(sinh) || !double.IsFinite(latitude) ||
+            Math.Abs(latitude) > MaxMercatorLatitude + 1e-7)
+            throw new InvalidDataException("Tile-local coordinates exceed the Web Mercator latitude range.");
         return new Coordinate2D(longitude, latitude);
     }
 
@@ -44,19 +53,33 @@ public static class TileMath
         return new BoundingBox2D(northWest.X, southEast.Y, southEast.X, northWest.Y);
     }
 
-    /// <summary>All tiles whose bounds intersect the box, row-major from north-west.</summary>
-    public static List<(int X, int Y)> TilesCovering(BoundingBox2D box, int zoom)
+    private readonly record struct TileRange(int X0, int X1, int Y0, int Y1)
+    {
+        internal long Count => (long)(X1 - X0 + 1) * (Y1 - Y0 + 1);
+    }
+
+    private static TileRange RangeCovering(BoundingBox2D box, int zoom)
     {
         ArgumentNullException.ThrowIfNull(box);
         if (zoom is < 0 or > 30) throw new ArgumentOutOfRangeException(nameof(zoom));
         box = OsmLongitudeInterval.Normalize(box);
-        var x0 = LongitudeToTileX(box.MinX, zoom);
-        var x1 = LongitudeToTileX(box.MaxX, zoom);
-        var y0 = LatitudeToTileY(box.MaxY, zoom);
-        var y1 = LatitudeToTileY(box.MinY, zoom);
-        var tiles = new List<(int X, int Y)>();
-        for (var y = y0; y <= y1; y++)
-            for (var x = x0; x <= x1; x++)
+        var range = new TileRange(
+            LongitudeToTileX(box.MinX, zoom), LongitudeToTileX(box.MaxX, zoom),
+            LatitudeToTileY(box.MaxY, zoom), LatitudeToTileY(box.MinY, zoom));
+        if (range.Count <= 0) throw new InvalidDataException("The OSM selection produced an empty tile range.");
+        return range;
+    }
+
+    /// <summary>All tiles within a budget, checked before the list is allocated.</summary>
+    public static List<(int X, int Y)> TilesCovering(BoundingBox2D box, int zoom, int maxTiles)
+    {
+        if (maxTiles <= 0) throw new ArgumentOutOfRangeException(nameof(maxTiles));
+        var range = RangeCovering(box, zoom);
+        if (range.Count > maxTiles)
+            throw new ServiceLimitException($"The study area needs {range.Count} tiles at zoom {zoom}, exceeding the {maxTiles}-tile budget. Reduce the study area.");
+        var tiles = new List<(int X, int Y)>(checked((int)range.Count));
+        for (var y = range.Y0; y <= range.Y1; y++)
+            for (var x = range.X0; x <= range.X1; x++)
                 tiles.Add((x, y));
         return tiles;
     }
@@ -70,7 +93,7 @@ public static class TileMath
         if (minZoom < 0 || maxZoom > 30 || minZoom > maxZoom) throw new ArgumentOutOfRangeException(nameof(minZoom));
         if (maxTiles <= 0) throw new ArgumentOutOfRangeException(nameof(maxTiles));
         for (var zoom = maxZoom; zoom >= minZoom; zoom--)
-            if (TilesCovering(box, zoom).Count <= maxTiles)
+            if (RangeCovering(box, zoom).Count <= maxTiles)
                 return zoom;
         throw new ServiceLimitException($"The study area needs more than {maxTiles} tiles at zoom {minZoom}. Reduce the study area.");
     }

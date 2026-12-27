@@ -436,6 +436,81 @@ internal static class OsmTileMappingChecks
             }
         });
 
+        Check("Invalid road and rail lines are omitted with explicit category diagnostics", () =>
+        {
+            foreach (var category in new[] { "road", "rail" })
+            {
+                var layer = new MvtLayer { Name = "transportation", Extent = 1 };
+                var feature = new MvtFeature { Id = 7, HasId = true, Type = MvtGeometryType.Line };
+                feature.Tags["class"] = category == "road" ? "minor" : "rail";
+                if (category == "rail") feature.Tags["subclass"] = "rail";
+                feature.Lines.Add(new List<Coordinate2D>
+                {
+                    new(0.25, 0.5), new(double.NaN, 0.5), new(0.75, 0.5)
+                });
+                layer.Features.Add(feature);
+                var synthetic = new OsmTileLoadResult(
+                    new[] { new OsmTileData(0, 0, 0, new[] { layer }) }, "test", 0);
+                var data = OsmTileMapping.Map(synthetic, new OsmTileMapOptions
+                {
+                    BoundingBox4326 = new BoundingBox2D(-100, -10, 100, 10),
+                    IncludeRoads = category == "road",
+                    IncludeRail = category == "rail"
+                });
+                Need(data.Roads.Count == 0 && data.Rails.Count == 0,
+                    $"The invalid {category} reached the output dataset.");
+                Need(data.UnavailableCategories.Contains(category, StringComparer.Ordinal),
+                    $"The partial {category} category was not marked incomplete.");
+                Need(data.StatusNote.Contains($"Skipped {category} tile/7", StringComparison.Ordinal),
+                    $"The {category} clipping omission was silent: {data.StatusNote}");
+
+                var mixedLayer = new MvtLayer { Name = "transportation", Extent = 1 };
+                var mixedFeature = new MvtFeature { Id = 8, HasId = true, Type = MvtGeometryType.Line };
+                mixedFeature.Tags["class"] = category == "road" ? "minor" : "rail";
+                if (category == "rail") mixedFeature.Tags["subclass"] = "rail";
+                mixedFeature.Lines.Add(new List<Coordinate2D> { new(double.NaN, 0.5), new(0.75, 0.5) });
+                mixedFeature.Lines.Add(new List<Coordinate2D> { new(0.25, 0.5), new(0.75, 0.5) });
+                mixedLayer.Features.Add(mixedFeature);
+                var mixedData = OsmTileMapping.Map(new OsmTileLoadResult(
+                    new[] { new OsmTileData(0, 0, 0, new[] { mixedLayer }) }, "test", 0),
+                    new OsmTileMapOptions
+                    {
+                        BoundingBox4326 = new BoundingBox2D(-100, -10, 100, 10),
+                        IncludeRoads = category == "road",
+                        IncludeRail = category == "rail"
+                    });
+                var lines = mixedData.Roads.Concat(mixedData.Rails).ToList();
+                Need(lines.Count == 1 && lines[0].CenterLine.Points.All(point =>
+                    double.IsFinite(point.X) && double.IsFinite(point.Y)),
+                    $"Valid and invalid {category} parts were not separated before merging.");
+                Need(mixedData.UnavailableCategories.Contains(category) &&
+                    mixedData.StatusNote.Contains($"Skipped {category} tile/8", StringComparison.Ordinal),
+                    $"The partially valid {category} group was treated as complete.");
+
+                foreach (var invalidY in new[] { double.PositiveInfinity, 1000.0 })
+                {
+                    var saturatedLayer = new MvtLayer { Name = "transportation", Extent = 1 };
+                    var saturatedFeature = new MvtFeature { Id = 9, HasId = true, Type = MvtGeometryType.Line };
+                    saturatedFeature.Tags["class"] = category == "road" ? "minor" : "rail";
+                    if (category == "rail") saturatedFeature.Tags["subclass"] = "rail";
+                    saturatedFeature.Lines.Add(new List<Coordinate2D> { new(0.25, invalidY), new(0.75, 0.5) });
+                    saturatedLayer.Features.Add(saturatedFeature);
+                    var saturatedData = OsmTileMapping.Map(new OsmTileLoadResult(
+                        new[] { new OsmTileData(0, 0, 0, new[] { saturatedLayer }) }, "test", 0),
+                        new OsmTileMapOptions
+                        {
+                            BoundingBox4326 = new BoundingBox2D(-100, -85, 100, 85),
+                            IncludeRoads = category == "road",
+                            IncludeRail = category == "rail"
+                        });
+                    Need(saturatedData.Roads.Count == 0 && saturatedData.Rails.Count == 0 &&
+                        saturatedData.UnavailableCategories.Contains(category) &&
+                        saturatedData.StatusNote.Contains($"Skipped {category} tile/9", StringComparison.Ordinal),
+                        $"Local Y {invalidY} saturated into valid-looking {category} geometry.");
+                }
+            }
+        });
+
         Check("Include flags restrict the mapped categories", () =>
         {
             var buildingsOnly = OsmTileMapping.Map(load, new OsmTileMapOptions

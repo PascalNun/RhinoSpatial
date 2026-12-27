@@ -69,7 +69,7 @@ internal static class OsmTileChecks
 
         Check("TilesCovering returns the four recorded tiles for the study box", () =>
         {
-            var tiles = TileMath.TilesCovering(Study, 14);
+            var tiles = TileMath.TilesCovering(Study, 14, 64);
             Need(tiles.Count == 4, $"Expected 4 tiles, got {tiles.Count}.");
             foreach (var (x, y, _) in decoded)
                 Need(tiles.Contains((x, y)), $"Tile {x}/{y} missing from TilesCovering.");
@@ -139,6 +139,24 @@ internal static class OsmTileChecks
             var threw = false;
             try { TileMath.SelectZoom(huge, 13, 14, 1); } catch (ServiceLimitException) { threw = true; }
             Need(threw, "A world box with a one-tile budget should hit the limit.");
+        });
+
+        Check("Tile budgets are enforced before tile-list allocation", () =>
+        {
+            var world = new BoundingBox2D(-180, -85, 180, 85);
+            var threw = false;
+            try { TileMath.SelectZoom(world, 30, 30, 1); }
+            catch (ServiceLimitException) { threw = true; }
+            Need(threw, "A world selection at z30 bypassed the tile budget.");
+            threw = false;
+            try { TileMath.TilesCovering(Study, 14, 3); }
+            catch (ServiceLimitException ex)
+            {
+                threw = ex.Message.Contains("4 tiles", StringComparison.Ordinal);
+            }
+            Need(threw, "The bounded tile-list overload did not report its actual count.");
+            Need(TileMath.TilesCovering(Study, 14, 4).Count == 4,
+                "A selection exactly at the tile budget was rejected.");
         });
 
         Check("Layer filter skips unneeded layers without changing needed ones", () =>
@@ -238,7 +256,7 @@ internal static class OsmTileChecks
             Need(Near(normalized.MaxX - normalized.MinX, reported.MaxX - reported.MinX) &&
                  normalized.MinY == reported.MinY && normalized.MaxY == reported.MaxY,
                 "Longitude normalization changed the interval width or latitude.");
-            var tiles = TileMath.TilesCovering(reported, 14);
+            var tiles = TileMath.TilesCovering(reported, 14, 64);
             Need(tiles.Count == 9 && tiles.All(tile => tile.X is >= 14721 and <= 14723),
                 $"The reported interval selected the wrong tile columns: {string.Join(";", tiles)}.");
             Need(TileMath.LongitudeToTileX(reported.MinX, 14) == TileMath.LongitudeToTileX(normalized.MinX, 14),
@@ -267,7 +285,7 @@ internal static class OsmTileChecks
             var secondReported = new BoundingBox2D(-210.896301, -35.311833, -210.850296, -35.283953);
             var secondNormalized = OsmLongitudeInterval.Normalize(secondReported);
             Need(Near(secondNormalized.MinX, 149.103699) && Near(secondNormalized.MaxX, 149.149704) &&
-                 TileMath.TilesCovering(secondReported, 14).All(tile => tile.X is >= 14977 and <= 14979),
+                 TileMath.TilesCovering(secondReported, 14, 64).All(tile => tile.X is >= 14977 and <= 14979),
                 "The second reported world-copy context did not normalize to its real tiles.");
             var secondProjected = new BoundingBox2D(16598147.818, -4206339.221, 16603269.099, -4202536.479);
             Need(OsmLongitudeInterval.ResolveOutputShift(Context("EPSG:3857", secondProjected), secondReported, secondNormalized) == 0.0,

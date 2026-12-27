@@ -92,9 +92,14 @@ Key consequences:
 - Tile fetches want bounded parallelism (4-8 concurrent), not the serial
   per-origin coordination used for Overpass politeness. CDNs are built for
   concurrent tile requests.
-- Tiles are immutable per z/x/y but their content changes when the provider
-  regenerates. Cache honors HTTP caching headers with a cap (proposed: at most
-  7 days), and `Status` says when cached tiles were used.
+- Built-in build-stamped tile URLs are immutable, so their disk entries remain
+  valid by presence and length. Explicit custom tile sources expire after seven
+  days in both disk and memory caches; promoting a disk entry preserves its
+  original timestamp. TileJSON discovery refreshes after twelve hours. Memory
+  hits enforce the current per-tile byte limit, and malformed disk entries are
+  deleted and refreshed. Cache authorization failures disable caching without
+  failing an otherwise successful load. Discovery and tile transfer attempts
+  are included in request metrics.
 
 ### Candidate providers
 
@@ -126,8 +131,9 @@ MVT geometries arrive as assembled polygon rings and linestrings in tile-local
 coordinates; standard slippy-map math converts them to WGS84, and the existing
 EPSG:4326 -> context transform pipeline applies unchanged. Everything is
 clipped exactly to the study bbox (decision 7). Zoom is chosen from the bbox
-size with a tile-count budget (at most 64 tiles per load); layer
-minzoom/maxzoom behavior is verified in the spike.
+size with a tile-count budget (at most 64 tiles per load). Tile ranges are
+counted arithmetically and checked before list allocation or HTTP requests.
+Layer minzoom/maxzoom behavior is verified in the spike.
 
 **Provider ids are batch labels, not feature identities** (measured during
 native testing, 2026-12-23). The provider merges thousands of distinct
@@ -148,7 +154,10 @@ emitted as its own `OsmAreaFeature` with exactly one outer ring, so one
 invalid ring can only ever hide one building — the output builder skips a
 whole feature when one ring fails, and batch-sized features hid hundreds of
 buildings at once. Line parts keep their per-id grouping and LineMerger
-merging, with the same geometric reunite across tiles.
+merging, with the same geometric reunite across tiles. Degenerate, non-finite
+or failed line clipping is omitted with a category/id diagnostic and marks the
+road or rail category unavailable; the component warns and does not treat that
+partial plan as complete for cache reuse.
 
 Inner-ring repair determines ownership before applying the degenerate-hole
 rule, so a narrow ring outside every shell remains a standalone footprint. A
@@ -306,7 +315,7 @@ the remaining study budgets, making acceptance independent of candidate order.
 The status distinguishes groups that joined into one region from groups that
 remained separate parts. Adjacent-tile, selection-cut, full-tile, hole/island,
 invalid-fragment, provenance and budget fixtures are in
-`osm-tile-mapping-check` (27 cases).
+`osm-tile-mapping-check` (28 cases).
 
 Map helpers can report a selection on an adjacent world copy, such as
 `-216.531386` instead of `143.468614`. OSM normalizes both longitude endpoints
@@ -336,80 +345,57 @@ provenance only. The normal bake path is followed by a copy of these strings
 to baked object attributes. Native bake/save/reopen and legacy-definition
 checks remain required.
 
-### Attribute enrichment (hybrid, decided 2026-12-23)
+### Attribute enrichment
 
-Tiles stay the fast geometry base; an optional query adds the attributes the
-tile schema drops. After mapping, one Overpass POST query
-(`way["building"]` + `way["building:part"]`, `out tags geom`) fetches full-tag
-ways for the study box; they are matched to the deduped footprints
-geometrically (intersection over the smaller area above 0.5, best coverage
-wins, ties prefer the smaller way then the lower id) because tile feature ids
-are provider batch labels, not OSM ids. Measured on the Frankfurter probe box:
-893 of 895 ways matched a footprint (892 above 0.9 coverage), 846 of 847
-footprints matched a way, and the underground station concourse matched its
-footprint at 0.99.
+Tiles remain the geometry base; an optional Overpass query adds attributes the
+tile schema drops. The query requests `building` and `building:part` ways with
+full tags and geometry. Tile feature ids are provider batch labels, so matching
+is geometric. Every outer shell and its assigned holes contribute to the match
+area; invalid or ambiguous multi-shell topology remains unmatched. Ordinary
+matches must cover more than 0.5 of both the tile
+footprint and the OSM way. A footprint clipped by the study boundary can match
+its full parent way through the covered footprint fraction. Timeout-fallback
+matching uses a stricter 0.9 threshold.
 
-Applied attributes (decision 10): footprints whose best-matched way lies below
-grade (any negative layer or level number, including semicolon lists like
-`level="-2;-1"`) are filtered out — underground structures no longer appear as
-overground buildings; single-value explicit `height`/`min_height` tags override
-the tile-rendered values. Height lists and unparseable values are ignored.
+Equally ranked candidates with conflicting height, roof, layer or level tags
+are ambiguous and remain unmatched. Compatible ties use relative area, building
+hierarchy and then way id deterministically. Single-value `height` and
+`min_height` tags override tile values; height lists and unparseable values are
+ignored. Mapped `building:levels` plus `roof:levels` adds 3 m per roof level
+when no explicit height is present.
 
-The query runs with a 20 s budget, fails over to a mirror instance on capacity
-errors (the public instances return 502/503 when busy), and is disk-cached by
-query text. A timeout makes one offline pass over at most 16 recently written
-response files and 16 MiB in total, newest first. Ways are limited to envelopes
-intersecting the study box and deduped by id; cached matching requires coverage
-above 0.9, while live matching keeps the 0.5 threshold. `Status` names the
-timeout, cached response count and matched/total buildings, and unmatched
-footprints stay tile-only. If no cached ways match, or the failure is not a
-timeout, the original tile-only fallback and reason remain. Measured cost: 0.3 s
-for a small selection (895 ways with geometry), 46-52 s for a large one (5,213
-ways) — large selections usually exhaust the budget and fall back. Sandbox suite:
-`osm-enrichment-check` (25 cases). Failures are reported with their reason
-(HTTP status, timeout, unreachable host), enrichment time appears separately
-in `Status`, building skip messages include the footprint location (provider
-ids are batch labels shared by many footprints), and a failed cell query is
-remembered for two minutes. That cache avoids re-requesting the same failed
-cell; it does not imply that every multi-cell solve is instantaneous. HTTP
-counters describe returned successful results, not every attempted request, so
-cached tiles or a failed enrichment path can report zero requests despite network
-activity.
+Only consistent, explicitly negative `layer`/`level` values authorize
+underground filtering. Mixed or unparseable values preserve the original
+building. Deletion additionally requires more than 0.9 coverage of both
+geometries and no significant above-ground alternative, including a parent
+rejected by the ordinary match score. Near-complete clipped matches remain
+eligible; a small fraction of a large underground way is not proof. Partial
+cached responses can supply non-destructive attributes but never authorize
+underground deletion; `Status` reports preserved matches and partial coverage.
 
-Large areas are split into cells of at most ~800 m latitude (longitude widened
-by 1/cos(latitude)), queried with bounded parallelism (3 — the public instances
-rate-limit higher concurrency with HTTP 429) and a scaled total budget (20 s up
-to 4 cells, +5 s per additional cell, capped at 60 s). Each cell is disk-cached
-under its own query key, ways crossing cell borders dedupe by id, and any cell
-failure fails the live query. A non-timeout cell failure published before the
-total deadline signals a separate internal stop source, cancels queued and active
-siblings, observes all workers, and rethrows the original error instead of waiting
-for unrelated cells. If workers complete together, that published error has
-explicit priority over a sibling timeout. If the total deadline had already
-expired when the error was published, the timeout retains priority. User
-cancellation is checked on both the early and drained paths. Internal stop
-cancellation is not recorded as a cell timeout or a failed query. Timeout-only
-coordination is deliberately unchanged: workers drain under the existing budget
-and the bounded cached fallback retains its previous coverage behavior.
-Succeeded cells stay cached, so repeated attempts make progress cell by cell. On
-a timeout, the bounded cached fallback may cover only part of the selection; it
-reports that coverage explicitly rather than presenting cached data as a
-complete live result. Controlled regressions cover a blocked sibling during an
-HTTP 504, a published 504 completing together with a sibling timeout, and cached
-fallback across a multi-cell timeout. Measured 2026-12-24: a
-tag-narrowed query (only ways carrying layer/level/height tags) returned 4x
-fewer ways but the same ~47 s latency on the large box, and even the small box
-took 37 s under server load vs 0.3 s when idle — the public server's condition,
-not the query shape, dominates latency.
-Cell-splitting addresses the size-dependent scan cost when the server has
-capacity; it cannot fix contention. A live run of the 4-tile box (9 cells)
-failed after 42 s with HTTP 504 while the server was overloaded.
+Successful responses are disk-cached by query or cell key and expire after
+seven days by default, including the timeout fallback. HTTP-200 responses with
+an error `remark` are rejected instead of being cached as empty successes;
+valid empty `elements` arrays remain valid. Invalid older cache entries are
+deleted, bypassed and refreshed from the network. A timeout scans at most 16
+unexpired response files and 16 MiB, newest first, and reports the cached source
+and matched/total buildings. Other failures retain tile-only data and name the
+reason. Failed cell queries are remembered for two minutes.
 
-Where a matched way maps both `building:levels` and `roof:levels` and carries
-no explicit height, the building height gains 3 m per roof level on top of the
-tile-rendered value (decision 12). Verified live on the Frankfurter probe box:
-244 buildings raised (8->11 m, 11->14 m, ...), the same 3 underground
-footprints filtered as before.
+Large areas use cells of at most about 800 m latitude, with longitude adjusted
+by latitude, at most three concurrent requests and a total budget of 20 seconds
+through four cells, plus five seconds per additional cell up to 60 seconds.
+Capacity and unusable responses fail over to the mirror. A non-timeout cell
+failure cancels queued and active siblings and preserves the original error; a
+published error takes priority over a sibling timeout unless the total deadline
+had already expired. User cancellation and timeout-only draining retain their
+existing behavior. Successful cells remain cached for subsequent attempts.
+
+`osm-enrichment-check` has 38 deterministic cases covering mutual and clipped
+matching, contained underground parts, ambiguous hierarchy, mixed levels,
+HTTP-200 errors, poisoned and expiring caches, partial-cache preservation,
+cell coordination and timeout fallback. These are managed checks; live provider
+latency and native Rhino output remain separate acceptance evidence.
 
 ### MVT decoder
 
@@ -430,7 +416,11 @@ and ray-casting predicate to each candidate, preserving nesting depth and
 smallest-container ownership without an all-pairs scan. Smaller features use
 the exhaustive predicate directly. At most 1,000,000 candidate comparisons are
 allowed per feature, so pathological nesting fails explicitly instead of
-growing without bound. A failed tile is not cached as complete.
+growing without bound. Length-delimited reads use overflow-safe bounds checks,
+and tag indices are validated before casting. Tile-to-WGS84 conversion rejects
+non-finite and out-of-range local coordinates instead of saturating them into
+valid-looking geometry. A failed tile is not cached as complete; a corrupt disk
+entry is deleted and refreshed.
 
 ## Spike results
 

@@ -366,17 +366,21 @@ namespace RhinoSpatial
             {
                 var enrichment = _enrichmentClient.LoadWaysWithFallbackAsync(queryBoundingBox, token).GetAwaiter().GetResult();
                 var matches = enrichment.UsedCachedFallback
-                    ? OsmBuildingEnrichment.MatchFootprints(dataSet.Buildings, enrichment.Ways, token, CachedMatchCoverage)
-                    : OsmBuildingEnrichment.MatchFootprints(dataSet.Buildings, enrichment.Ways, token);
+                    ? OsmBuildingEnrichment.MatchFootprints(dataSet.Buildings, enrichment.Ways, token,
+                        CachedMatchCoverage, queryBoundingBox)
+                    : OsmBuildingEnrichment.MatchFootprints(dataSet.Buildings, enrichment.Ways, token,
+                        studyBox: queryBoundingBox);
                 if (enrichment.UsedCachedFallback)
                 {
-                    var matched = matches.Count(match => match is not null);
-                    if (matched == 0)
+                    var geometricMatched = matches.Count(match => match is not null);
+                    if (geometricMatched == 0)
                         return AppendStatusNote(dataSet,
                             "OSM attribute enrichment timed out; no cached enrichment matched the current footprints; using tile data only.");
                     var total = dataSet.Buildings.Count;
-                    var note = $"OSM attribute enrichment timed out; used cached enrichment from {enrichment.CachedFiles} response(s) for {matched}/{total} building(s)";
-                    if (matched < total) note += "; unmatched buildings use tile data only";
+                    var usableMatched = matches.Count(match => match is not null &&
+                        !OsmBuildingEnrichment.IsUnderground(match.Tags));
+                    var note = $"OSM attribute enrichment timed out; cached responses from {enrichment.CachedFiles} response(s) provided {usableMatched}/{total} usable building match(es)";
+                    if (usableMatched < total) note += "; buildings without a usable match keep tile data";
                     dataSet = AppendStatusNote(dataSet, note + ".");
                 }
                 dataSet = dataSet with
@@ -388,7 +392,8 @@ namespace RhinoSpatial
                     }
                 };
                 return OsmBuildingEnrichment.Apply(dataSet, matches, out _, out _, out _,
-                    enrichment.UsedCachedFallback ? "Cached OSM attribute enrichment" : null);
+                    enrichment.UsedCachedFallback ? "Cached OSM attribute enrichment" : null,
+                    allowUndergroundFilter: !enrichment.UsedCachedFallback);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
@@ -400,6 +405,7 @@ namespace RhinoSpatial
                     System.Net.Http.HttpRequestException http when http.StatusCode is { } code => $"returned HTTP {(int)code}",
                     System.Net.Http.HttpRequestException => "could not reach the server",
                     System.IO.InvalidDataException => "returned unusable data",
+                    System.Text.Json.JsonException => "returned unusable data",
                     _ => "failed"
                 };
                 return AppendStatusNote(dataSet, $"OSM attribute enrichment {reason}; using tile data only.");

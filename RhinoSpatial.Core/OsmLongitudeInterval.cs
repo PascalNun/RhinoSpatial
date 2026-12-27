@@ -31,6 +31,8 @@ public static class OsmLongitudeInterval
             !double.IsFinite(box.MaxX) || !double.IsFinite(box.MaxY))
             throw new InvalidDataException("The OSM selection contains non-finite coordinates.");
         if (box.MinX > box.MaxX) throw WrappedSelection();
+        if (box.MinY > box.MaxY)
+            throw new InvalidDataException("The OSM selection has inverted latitude bounds; minY must not exceed maxY.");
 
         var width = box.MaxX - box.MinX;
         if (!double.IsFinite(width) || width > FullCircle)

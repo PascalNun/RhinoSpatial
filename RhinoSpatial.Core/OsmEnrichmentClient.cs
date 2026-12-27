@@ -16,6 +16,9 @@ namespace RhinoSpatial.Core;
 /// </summary>
 public sealed class OsmEnrichmentClient
 {
+    /// <summary>Maximum age of cached successful responses, including timeout fallback.</summary>
+    public TimeSpan CacheLifetime { get; init; } = TimeSpan.FromDays(7);
+
     private static readonly HttpClient SharedHttp = CreateHttpClient();
 
     // Public Overpass instances contend for capacity; a busy primary fails over
@@ -52,9 +55,10 @@ public sealed class OsmEnrichmentClient
     private readonly TimeSpan _requestTimeout;
     private readonly TileDiskCache _disk;
     private readonly string _cacheDirectory;
+    private readonly Func<DateTimeOffset> _utcNow;
 
     public OsmEnrichmentClient(HttpClient? http = null, ServiceRequestPolicy? policy = null,
-        string? cacheDirectory = null, TimeSpan? requestTimeout = null)
+        string? cacheDirectory = null, TimeSpan? requestTimeout = null, Func<DateTimeOffset>? utcNow = null)
     {
         _http = http ?? SharedHttp;
         _policy = policy ?? new ServiceRequestPolicy();
@@ -62,7 +66,8 @@ public sealed class OsmEnrichmentClient
         _requestTimeout = requestTimeout ?? OsmBuildingEnrichment.DefaultTimeout;
         if (_requestTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(requestTimeout));
         _cacheDirectory = cacheDirectory ?? DefaultCacheDirectory();
-        _disk = new TileDiskCache(_cacheDirectory, ".json");
+        _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
+        _disk = new TileDiskCache(_cacheDirectory, ".json", _utcNow);
     }
 
     public sealed record Result(IReadOnlyList<OsmEnrichmentWay> Ways, int HttpRequests, long ResponseBytes,
@@ -83,6 +88,7 @@ public sealed class OsmEnrichmentClient
     public async Task<Result> LoadWaysAsync(BoundingBox2D box, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(box);
+        if (CacheLifetime <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(CacheLifetime));
         box = OsmLongitudeInterval.Normalize(box);
         var cells = CellGrid(box);
         if (cells.Count == 1)
@@ -226,7 +232,8 @@ public sealed class OsmEnrichmentClient
             try
             {
                 if (file.Length <= 0 || file.Length > MaxCachedFallbackBytes ||
-                    bytesRead + file.Length > MaxCachedFallbackBytes) continue;
+                    bytesRead + file.Length > MaxCachedFallbackBytes ||
+                    _utcNow() - file.LastWriteTimeUtc > CacheLifetime) continue;
                 var bytes = File.ReadAllBytes(file.FullName);
                 bytesRead += bytes.Length;
                 var parsed = OsmBuildingEnrichment.ParseResponse(Encoding.UTF8.GetString(bytes));
@@ -277,34 +284,44 @@ public sealed class OsmEnrichmentClient
         CancellationToken stopToken = default)
     {
         var cacheKey = "enrich|" + query;
-        if (_disk.TryRead(cacheKey, OsmBuildingEnrichment.MaxResponseBytes, out var cached))
-            return new Result(OsmBuildingEnrichment.ParseResponse(Encoding.UTF8.GetString(cached)), 0, 0);
-        if (_failures.TryGetValue(cacheKey, out var failure) && DateTimeOffset.UtcNow - failure.Utc < FailureCacheLifetime)
+        if (_disk.TryRead(cacheKey, OsmBuildingEnrichment.MaxResponseBytes, out var cached, out _, CacheLifetime))
+        {
+            try { return new Result(OsmBuildingEnrichment.ParseResponse(Encoding.UTF8.GetString(cached)), 0, 0); }
+            catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException)
+            {
+                _disk.Delete(cacheKey);
+            }
+        }
+        if (_failures.TryGetValue(cacheKey, out var failure) && _utcNow() - failure.Utc < FailureCacheLifetime)
             throw failure.Error;
 
         Exception? lastError = null;
+        var attempts = 0;
+        long responseBytes = 0;
         foreach (var endpoint in Endpoints)
         {
             userToken.ThrowIfCancellationRequested();
+            attempts++;
             try
             {
                 var bytes = await SendOnce(endpoint, query, effectiveToken).ConfigureAwait(false);
+                responseBytes += bytes.Length;
                 effectiveToken.ThrowIfCancellationRequested();
                 var ways = OsmBuildingEnrichment.ParseResponse(Encoding.UTF8.GetString(bytes));
                 _disk.Store(cacheKey, bytes);
-                return new Result(ways, 1, bytes.Length);
+                return new Result(ways, attempts, responseBytes);
             }
             catch (OperationCanceledException) when (effectiveToken.IsCancellationRequested &&
                 !userToken.IsCancellationRequested && !stopToken.IsCancellationRequested)
             {
                 var timeout = new TimeoutException("The OSM attribute enrichment exceeded its time limit.");
-                _failures[cacheKey] = (DateTimeOffset.UtcNow, timeout);
+                _failures[cacheKey] = (_utcNow(), timeout);
                 throw timeout;
             }
             catch (Exception ex) when (IsRetryable(ex))
             { lastError = ex; }
         }
-        if (lastError is not null) _failures[cacheKey] = (DateTimeOffset.UtcNow, lastError);
+        if (lastError is not null) _failures[cacheKey] = (_utcNow(), lastError);
         throw lastError ?? new InvalidOperationException("The OSM attribute enrichment failed.");
     }
 
@@ -360,6 +377,8 @@ public sealed class OsmEnrichmentClient
     private static bool IsRetryable(Exception ex) => ex switch
     {
         TimeoutException => true,
+        InvalidDataException => true,
+        System.Text.Json.JsonException => true,
         HttpRequestException http => http.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.InternalServerError
             or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout,
         _ => false

@@ -157,10 +157,10 @@ public static class MvtDecoder
         if (tagIndices.Count % 2 != 0) throw new InvalidDataException("An MVT feature has an odd tag index count.");
         for (var i = 0; i < tagIndices.Count; i += 2)
         {
+            if (tagIndices[i] >= (ulong)keys.Count || tagIndices[i + 1] >= (ulong)values.Count)
+                throw new InvalidDataException("An MVT feature references a missing key or value.");
             var keyIndex = (int)tagIndices[i];
             var valueIndex = (int)tagIndices[i + 1];
-            if (keyIndex >= keys.Count || valueIndex >= values.Count)
-                throw new InvalidDataException("An MVT feature references a missing key or value.");
             feature.Tags[keys[keyIndex]] = values[valueIndex];
         }
         ReadGeometry(feature, geometry);
@@ -386,7 +386,7 @@ public static class MvtDecoder
         internal byte[] Bytes()
         {
             var length = checked((int)Varint());
-            if (length < 0 || _position + length > _buffer.Length) throw new InvalidDataException("Truncated MVT length-delimited field.");
+            if (length < 0 || length > _buffer.Length - _position) throw new InvalidDataException("Truncated MVT length-delimited field.");
             var result = _buffer[_position..(_position + length)];
             _position += length;
             return result;
@@ -394,7 +394,7 @@ public static class MvtDecoder
 
         internal byte[] Raw(int count)
         {
-            if (_position + count > _buffer.Length) throw new InvalidDataException("Truncated MVT fixed-width field.");
+            if (count < 0 || count > _buffer.Length - _position) throw new InvalidDataException("Truncated MVT fixed-width field.");
             var result = _buffer[_position..(_position + count)];
             _position += count;
             return result;
@@ -406,16 +406,16 @@ public static class MvtDecoder
             {
                 case 0: Varint(); break;
                 case 1:
-                    if (_position + 8 > _buffer.Length) throw new InvalidDataException("Truncated MVT fixed-width field.");
+                    if (8 > _buffer.Length - _position) throw new InvalidDataException("Truncated MVT fixed-width field.");
                     _position += 8;
                     break;
                 case 2:
                     var length = checked((int)Varint());
-                    if (length < 0 || _position + length > _buffer.Length) throw new InvalidDataException("Truncated MVT length-delimited field.");
+                    if (length < 0 || length > _buffer.Length - _position) throw new InvalidDataException("Truncated MVT length-delimited field.");
                     _position += length;
                     break;
                 case 5:
-                    if (_position + 4 > _buffer.Length) throw new InvalidDataException("Truncated MVT fixed-width field.");
+                    if (4 > _buffer.Length - _position) throw new InvalidDataException("Truncated MVT fixed-width field.");
                     _position += 4;
                     break;
                 default: throw new InvalidDataException($"Unsupported MVT wire type {wire}.");

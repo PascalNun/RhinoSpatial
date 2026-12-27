@@ -34,12 +34,12 @@ internal static class OsmTileClientChecks
             var url = request.RequestUri!.ToString();
             if (url == TileJsonUrl)
             {
-                TileJsonCalls++;
+                Interlocked.Increment(ref TileJsonCalls);
                 return Task.FromResult(BadTileJson ? Text("this is not json") : Text(_tileJson));
             }
             if (url.StartsWith(Host + "/planet/", StringComparison.Ordinal))
             {
-                TileCalls++;
+                Interlocked.Increment(ref TileCalls);
                 var key = url[(Host + "/planet/").Length..];
                 if (FailTilePrefix is not null && key.StartsWith(FailTilePrefix, StringComparison.Ordinal))
                     return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError));
@@ -98,6 +98,10 @@ internal static class OsmTileClientChecks
                 Need(buildings == 657, $"Expected 657 building features, got {buildings}.");
                 Need(result.Tiles.All(t => t.Layers.All(l => NeededLayers.Contains(l.Name))),
                     "Layer filter leaked an unneeded layer.");
+                Need(result.Metrics.HttpRequestsStarted == 5,
+                    $"Discovery and four tiles should report five requests, got {result.Metrics.HttpRequestsStarted}.");
+                Need(result.Metrics.ResponseBytes == Encoding.UTF8.GetByteCount(tileJson) + tiles.Values.Sum(tile => tile.Length),
+                    "TileJSON or tile response bytes were omitted from metrics.");
                 Need(Directory.GetFiles(cacheDirectory, "*.pbf").Length == 4, "Disk cache did not store 4 tiles.");
             });
 
@@ -107,6 +111,8 @@ internal static class OsmTileClientChecks
                 Need(result.Tiles.Count == 4, "Second load lost tiles.");
                 Need(handler.TileJsonCalls == 1 && handler.TileCalls == 4,
                     $"Second load hit HTTP: tilejson {handler.TileJsonCalls}, tiles {handler.TileCalls}.");
+                Need(result.Metrics.HttpRequestsStarted == 0 && result.Metrics.ResponseBytes == 0,
+                    "A memory-cached load reported new network work.");
             });
 
             await Check("A category toggle re-decodes instead of reusing wrongly filtered layers", async () =>
@@ -136,6 +142,36 @@ internal static class OsmTileClientChecks
                 Need(handler.TileCalls == 4, $"Disk cache was bypassed: {handler.TileCalls} tile requests.");
                 var buildings = result.Tiles.Sum(t => t.Layers.First(l => l.Name == "building").Features.Count);
                 Need(buildings == 657, "Disk-cached decode changed building count.");
+            });
+
+            await Check("Custom tile expiration survives disk-to-memory promotion", async () =>
+            {
+                var directory = Path.Combine(Path.GetTempPath(), "rhinospatial-tileclient-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    var handler4 = new Handler(tileJson, tiles);
+                    var now = DateTimeOffset.UtcNow;
+                    var options4 = new OsmTileRequestOptions
+                    {
+                        SourceUrl = TemplateUrl,
+                        BoundingBox4326 = Study,
+                        CacheLifetime = TimeSpan.FromHours(2)
+                    };
+                    var firstClient = new OsmTileClient(new HttpClient(handler4), cacheDirectory: directory,
+                        utcNow: () => now);
+                    await firstClient.LoadTilesAsync(options4, NeededLayers);
+                    Need(handler4.TileCalls == 4, $"Initial custom-tile load made {handler4.TileCalls} requests.");
+                    now = now.AddHours(1);
+                    var promotingClient = new OsmTileClient(new HttpClient(handler4), cacheDirectory: directory,
+                        utcNow: () => now);
+                    await promotingClient.LoadTilesAsync(options4, NeededLayers);
+                    Need(handler4.TileCalls == 4, "The unexpired disk entry was not promoted into memory.");
+                    now = now.AddMinutes(90);
+                    await promotingClient.LoadTilesAsync(options4, NeededLayers);
+                    Need(handler4.TileCalls == 8,
+                        $"Disk promotion reset the original expiration: {handler4.TileCalls} tile requests.");
+                }
+                finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
             });
 
             await Check("A direct template URL skips TileJSON discovery", async () =>
@@ -169,6 +205,48 @@ internal static class OsmTileClientChecks
                 Need(threw, "Oversized tile did not throw ServiceLimitException.");
             });
 
+            await Check("Warm memory entries obey a reduced byte limit", async () =>
+            {
+                var warmHandler = new Handler(tileJson, tiles);
+                var directory = Path.Combine(cacheDirectory, "warm-limit");
+                var warmClient = new OsmTileClient(new HttpClient(warmHandler), cacheDirectory: directory);
+                var normal = new OsmTileRequestOptions { SourceUrl = TemplateUrl, BoundingBox4326 = Study };
+                await warmClient.LoadTilesAsync(normal, NeededLayers);
+                Need(warmHandler.TileCalls == 4, "The warm-cache fixture did not load four tiles.");
+                var threw = false;
+                try
+                {
+                    await warmClient.LoadTilesAsync(normal with { MaxTileBytes = 100 }, NeededLayers);
+                }
+                catch (ServiceLimitException) { threw = true; }
+                Need(threw, "A warm memory entry bypassed the reduced per-tile byte limit.");
+                Need(warmHandler.TileCalls == 4, "The reduced-limit memory rejection performed new tile HTTP.");
+            });
+
+            await Check("Corrupt disk tiles are deleted and refreshed", async () =>
+            {
+                var corruptHandler = new Handler(tileJson, tiles);
+                var directory = Path.Combine(cacheDirectory, "corrupt");
+                var options5 = new OsmTileRequestOptions { SourceUrl = TemplateUrl, BoundingBox4326 = Study };
+                var firstClient = new OsmTileClient(new HttpClient(corruptHandler), cacheDirectory: directory);
+                await firstClient.LoadTilesAsync(options5, NeededLayers);
+                var payloads = new[]
+                {
+                    new byte[] { 0x1A, 0x05, 0x01, 0x02 },
+                    new byte[] { 0x1A, 0xFF, 0xFF, 0xFF, 0xFF, 0x07 }
+                };
+                var payloadIndex = 0;
+                foreach (var file in Directory.GetFiles(directory, "*.pbf"))
+                    File.WriteAllBytes(file, payloads[payloadIndex++ % payloads.Length]);
+                var coldClient = new OsmTileClient(new HttpClient(corruptHandler), cacheDirectory: directory);
+                var refreshed = await coldClient.LoadTilesAsync(options5, NeededLayers);
+                Need(refreshed.Tiles.Count == 4 && corruptHandler.TileCalls == 8,
+                    $"Corrupt disk entries were not refreshed: tiles {refreshed.Tiles.Count}, calls {corruptHandler.TileCalls}");
+                foreach (var file in Directory.GetFiles(directory, "*.pbf"))
+                    Need(MvtDecoder.Decode(File.ReadAllBytes(file), NeededLayers).Count > 0,
+                        "A corrupt disk entry remained after the refresh.");
+            });
+
             await Check("A failing tile names the tile in the error", async () =>
             {
                 handler.FailTilePrefix = "14/8802/";
@@ -185,14 +263,39 @@ internal static class OsmTileClientChecks
             {
                 var huge = new OsmTileRequestOptions
                 {
-                    SourceUrl = TemplateUrl,
+                    SourceUrl = TileJsonUrl,
                     BoundingBox4326 = new BoundingBox2D(-180, -85, 180, 85),
                     MaxTiles = 1
                 };
+                var hugeClient = new OsmTileClient(new HttpClient(handler),
+                    cacheDirectory: Path.Combine(cacheDirectory, "huge"));
                 var threw = false;
-                try { await client.LoadTilesAsync(huge, NeededLayers); }
+                var tileCallsBefore = handler.TileCalls;
+                var discoveryCallsBefore = handler.TileJsonCalls;
+                try { await hugeClient.LoadTilesAsync(huge, NeededLayers); }
                 catch (ServiceLimitException) { threw = true; }
                 Need(threw, "Huge area with one-tile budget did not throw ServiceLimitException.");
+                Need(handler.TileCalls == tileCallsBefore && handler.TileJsonCalls == discoveryCallsBefore,
+                    "A rejected huge selection performed HTTP work before enforcing its tile budget.");
+            });
+
+            await Check("Inverted latitude bounds fail before discovery", async () =>
+            {
+                var invertedClient = new OsmTileClient(new HttpClient(handler),
+                    cacheDirectory: Path.Combine(cacheDirectory, "inverted"));
+                var inverted = new OsmTileRequestOptions
+                {
+                    SourceUrl = TileJsonUrl,
+                    BoundingBox4326 = new BoundingBox2D(13.400, 52.525, 13.405, 52.520)
+                };
+                var tileCallsBefore = handler.TileCalls;
+                var discoveryCallsBefore = handler.TileJsonCalls;
+                var threw = false;
+                try { await invertedClient.LoadTilesAsync(inverted, NeededLayers); }
+                catch (InvalidDataException) { threw = true; }
+                Need(threw, "Inverted latitude bounds returned a tile result instead of an error.");
+                Need(handler.TileCalls == tileCallsBefore && handler.TileJsonCalls == discoveryCallsBefore,
+                    "Inverted latitude bounds performed HTTP before validation.");
             });
 
             await Check("Malformed TileJSON fails honestly", async () =>
