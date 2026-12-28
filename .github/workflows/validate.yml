@@ -88,6 +88,9 @@ jobs:
       - name: Check terrain and elevation cache isolation
         run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- terrain-cache-check
 
+      - name: Check windowed terrain reads
+        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- terrain-window-check
+
       - name: Check service reliability
         run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- reliability-check
 

@@ -347,8 +347,9 @@ namespace RhinoSpatial
             var coverageId = string.IsNullOrWhiteSpace(source.CoverageId)
                 ? Path.GetFileNameWithoutExtension(source.BaseUrl)
                 : source.CoverageId;
-            var raster = TerrainRasterReader.ReadRaster(source.BaseUrl, coverageId, rasterInfo.SrsName, cancellationToken);
 
+            // Reject non-overlapping files from their metadata before decoding
+            // any elevation samples.
             if (RhinoSpatialContextTools.TryResolveBoundingBoxForSrs(
                     spatialContext,
                     rasterInfo.SrsName,
@@ -363,6 +364,8 @@ namespace RhinoSpatial
                     MessageLevel = GH_RuntimeMessageLevel.Warning
                 };
             }
+
+            var raster = TerrainRasterReader.ReadRaster(source.BaseUrl, coverageId, rasterInfo.SrsName, cancellationToken);
 
             var mesh = BuildTerrainMesh(raster, rasterInfo.BoundingBox, spatialContext, out var elevationBase, cancellationToken);
 

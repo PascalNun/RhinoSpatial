@@ -12,7 +12,7 @@ results are in the [service guide](../../examples/RELIABILITY_WORKFLOWS.md).
 | WMS/WCS service loading | Available in 0.5.0 | Cancellable requests, response limits, completed caches and validated file reuse |
 | OSM tile loading | Available on main | Build-stamped immutable tiles, bounded parallel fetch, disk + memory cache, separate network/geometry deadlines |
 | OSM road and water processing | Available in 0.5.0 | Spatial groups, bounded topology operations, preserved holes and measurements; representative dense-area and native checks remain necessary |
-| Local terrain windows | Planned | Read selected TIFF samples without allocating a full elevation grid |
+| Local terrain windows | Partly available on main | Windowed TIFF reads for ATOM tiles and pre-decode rejection of non-overlapping local files; direct local mesh windowing pending native elevation-baseline checks |
 | Remote BigTIFF | Planned | Bounded 64-bit metadata and offset handling, verified with remote image/elevation fixtures |
 | Native units and complete studies | Scale and selection corrected in 0.5.0 | macOS physical-unit and session regressions pass; Windows and full-study checks remain pending |
 
@@ -184,27 +184,15 @@ Future geometry reuse should be justified by measurements and include terrain
 revision, context, model units, tolerance and conversion settings in its identity.
 Raw source caching remains independent of placed geometry.
 
-## Proposed local terrain windows
+## Local terrain windows
 
-### Evidence and scope
+`TerrainRasterReader` offers two reads over one shared metadata and validation path. `ReadRaster` decodes the full grid. `ReadRasterWindow` decodes only the blocks intersecting a source-coordinate window plus an optional sample border, and returns null when the window does not overlap the raster, so non-overlap is detected before any elevation decode. Sample positions, spacing, affine placement and NoData match the full reader exactly for the same source positions; rotated and sheared grids map conservatively through the inverse affine, and unreferenced rasters fail honestly instead of being placed by assumption.
 
-Local TIFF terrain still calls `TerrainRasterReader.ReadRaster` for the full grid. The ATOM TIFF path also reads the full raster before `TerrainRasterMosaic.Crop`. Allocation guards prevent oversized elevation arrays; they do not make that path windowed. Text grids already have a `ReadWindow` path used by ATOM, which can be reused where appropriate.
+- ATOM TIFF tiles use the windowed read with a one-sample border before the existing mosaic crop, so large tiles no longer decode in full. The cropped mosaic is identical to the previous full-read path. Tiles without readable georeferencing now fail with a clear error instead of producing a clamped edge strip.
+- Direct local GeoTIFF terrain rejects non-overlapping files from their metadata before decoding. Its mesh still covers the full raster and its elevation-baseline candidate still comes from the full grid: windowing that mesh would change local Z and downstream geometry, so it remains on the full reader until native placement checks confirm the baseline behavior.
+- Tiled rasters skip whole non-intersecting tiles. Stripped rasters decode rows sequentially from the start because some codecs do not support random row access; only window rows are copied out. Text grids keep their streaming window read without random byte access.
 
-Start with a shared TIFF window reader used by direct local terrain and ATOM. Keep the full-raster API for callers that need it. Avoid changing TIFF decoding libraries or inventing a second placement/NoData policy.
-
-### Implementation sequence
-
-1. Read georeferencing and dimensions first. Map the study area conservatively into the source pixel grid using shared CRS and inverse-affine logic. Account for rotation, shear and border samples needed for meshes and height sampling. Detect non-overlap before allocating elevation data.
-2. Allocate the selected sample window within existing limits. Decode each intersecting tile or strip once, reuse buffers and copy only the needed samples. A compressed strip can be wider than the selected area; enforce block budgets and state that limitation rather than promising arbitrary random access.
-3. Preserve exact pixel-center origin, affine coefficients, sample spacing, NoData and the shared elevation baseline. Keep the current rejection of incompatible ATOM mosaic grids. Do not introduce automatic coarsening that hides missing samples.
-4. Pass cancellation through block reads and sample-copy loops. Key reusable source windows by file revision/sidecars, CRS and pixel window; keep source samples separate from context-dependent Rhino geometry. Maintain correct invalidation when a sidecar changes.
-5. Reuse the text-grid window reader in the direct local path where it improves retained memory. Do not promise random byte access for sequential ASCII/CSV files.
-
-### Acceptance and efficiency evidence
-
-Compare selected samples and placement against the full reader for north-up, rotated, sheared, different-CRS and edge windows. Cover tiles, compressed strips, NoData, non-overlap, selected-block truncation, cancellation and adjacent ATOM seams. An unread block outside the selected area need not be decoded; invalid structural metadata still fails.
-
-Use a large synthetic raster with a small study window and record decoded block counts, allocated sample count, managed allocation measurements and elapsed time, both cold and repeated. Memory should reflect the output window and necessary decode blocks, not a full elevation array. Report measurements without claiming they bound total native Rhino/decoder memory.
+The `terrain-window-check` suite compares windowed and full reads across north-up, rotated, sheared, tiled, compressed-strip, NoData, border, edge, non-overlap and cancellation cases, and pins the ATOM crop equivalence. On a 2048x2048 float32 tiled fixture, a 128x128-sample window measured about 1 ms and 0.75 MB allocated against 27-34 ms and 17.5 MB for the full read, decoding at most 9 of 64 tiles. These are managed allocations on the reading thread, not a native memory guarantee.
 
 ## Proposed remote BigTIFF support
 

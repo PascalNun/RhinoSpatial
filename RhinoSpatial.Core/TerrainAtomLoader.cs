@@ -27,20 +27,23 @@ public sealed class TerrainAtomLoader
                 progress?.Invoke("Reading terrain " + Path.GetFileName(download.Tile.Url.LocalPath));
                 var srs = download.Tile.NativeSrs;
                 TerrainRasterData raster;
+                var bounds = Lod2AtomFeedReader.TransformBounds(new AtomSpatialExtent(context.ResolvedSrs, context.RequestBoundingBox), srs);
                 if (extension is ".tif" or ".tiff")
                 {
                     var metadata = GeoTiffReader.ReadImageInfo(file);
                     srs = metadata.SrsName;
-                    raster = TerrainRasterReader.ReadRaster(file, Path.GetFileName(file), srs);
+                    bounds = Lod2AtomFeedReader.TransformBounds(new AtomSpatialExtent(context.ResolvedSrs, context.RequestBoundingBox), srs);
+                    // Decode only the blocks intersecting the selection; the crop
+                    // below trims the border and keeps the mosaic identical.
+                    raster = TerrainRasterReader.ReadRasterWindow(file, Path.GetFileName(file), srs, bounds, borderSamples: 1, cancellationToken)
+                        ?? throw new InvalidDataException($"Terrain tile '{Path.GetFileName(file)}' does not overlap the selected Spatial Context.");
                 }
                 else
                 {
                     if (string.IsNullOrWhiteSpace(srs))
                         throw new InvalidDataException("Terrain text downloads require an unambiguous source CRS in the ATOM category metadata.");
-                    var window = Lod2AtomFeedReader.TransformBounds(new AtomSpatialExtent(context.ResolvedSrs, context.RequestBoundingBox), srs);
-                    raster = TerrainTextGridReader.ReadWindow(file, Path.GetFileName(file), srs, window, cancellationToken).Raster;
+                    raster = TerrainTextGridReader.ReadWindow(file, Path.GetFileName(file), srs, bounds, cancellationToken).Raster;
                 }
-                var bounds = Lod2AtomFeedReader.TransformBounds(new AtomSpatialExtent(context.ResolvedSrs, context.RequestBoundingBox), srs);
                 raster = TerrainRasterMosaic.Crop(raster, bounds);
                 samples += (long)raster.Width * raster.Height;
                 if (samples > 8388608) throw new InvalidOperationException("Terrain ATOM windows exceed eight million source samples; select a smaller area.");
