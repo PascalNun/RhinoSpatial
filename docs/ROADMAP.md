@@ -1,185 +1,156 @@
 # RhinoSpatial roadmap
 
-RhinoSpatial's direction is to make everyday site-context work more dependable: choose one area, connect the project's sources, and work with aligned maps, terrain and geometry in Rhino.
+The next priority is a site model you can keep working on. Change the study
+area, replace the survey, add a layer or reopen a definition and the parts
+of the model should still fit together. Where data is missing, it should be
+clear what you can use and what needs attention.
 
-The main source categories are established. Future work will focus on compatibility, output quality, performance and usability within those workflows. See [Working with project data](WORKING_WITH_PROJECT_DATA.md) for user guidance and the [project scope](PROJECT_SCOPE.md) for design principles.
+This page sets priorities for designers and contributors. For the components
+you can use today, see [Working with project data](WORKING_WITH_PROJECT_DATA.md).
 
 ## Current release
 
-**[0.5.0 Beta](https://github.com/PascalNun/RhinoSpatial/releases/tag/v0.5.0) is the current release.** It extends the shared study-area workflow across maps, terrain, vectors, imagery and 3D buildings.
+[0.5.0 Beta](https://github.com/PascalNun/RhinoSpatial/releases/tag/v0.5.0)
+is available through Rhino’s Package Manager, Food4Rhino and GitHub. It covers
+maps, project imagery, terrain, vectors, 3D buildings and OSM in one shared
+`Spatial Context`. The [package checks](../examples/VALIDATION.md#050-beta-package-checks--2026-12-14)
+record the macOS installation, upgrade and example results.
 
-| Area | What improves |
-| --- | --- |
-| Services and downloads | Feature paging, API collection discovery, direct vector/building downloads, terrain ATOM and source metadata |
-| Building APIs and OSM | Area-filtered 3D APIs, STAC file selection, wrapped CityJSONFeature delivery, coordinated OSM requests, complete area boundaries and bounded road/water processing |
-| Building and image formats | CityJSON detail selection, sequences and templates; affine/world-file imagery; WMTS map services |
-| Remote rasters and local vectors | COG image/elevation windows and read-only GeoPackage feature layers |
+The development version on `main` uses [vector tiles for OSM](technical/OSM_VECTOR_TILES.md)
+and can reuse complete road and water surfaces. The [changelog](../CHANGELOG.md)
+distinguishes these changes from the published beta. The priorities below
+describe proposed work and checks for future releases.
 
-The [package checks](../examples/VALIDATION.md#050-beta-package-checks--2026-12-14) cover the macOS installation, upgrade and saved examples. Native Windows installation and visual comparison across both platforms are the next priorities.
+## First priority — reliable placement and recovery
 
-## Correctness and reliability
+### Keep the site in place
 
-The beta improves terrain reading, courtyard boundaries and coordinate
-recognition across the existing source components. Service loads also carry
-cancellation, enforce response limits and validate completed downloads before
-cache reuse. These changes support the same everyday workflow: load a layer,
-inspect it, change the area and retry when needed.
+Start with two open Grasshopper definitions covering the same site. Give each
+a different terrain source. Load terrain and buildings in both orders, replace
+one survey, close one definition and reopen the other.
 
-The [technical documentation](README.md#project-direction-and-maintenance) explains
-design decisions, measurements and regression evidence.
+- Check a known corner and elevation against the survey after each change.
+  Repeat in metres and millimetres, near the Rhino origin and with
+  `Use Absolute Coordinates`. Preserve the original numbers in absolute mode.
+- Keep the local elevation reference consistent across terrain, buildings and
+  OSM. A failed replacement must never leave another layer silently sampling
+  an old survey. Release unused terrain data when its study closes.
+- Repeat across a tile boundary with missing elevation samples. Keep gaps
+  visible and distinguish an unknown height reference from a horizontal
+  coordinate mismatch.
 
-## 0.5.0 Beta validation
+These checks come before changes to how much terrain is read. A smaller
+selection can have a different lowest point from the full survey.
 
-The beta is available from GitHub, Food4Rhino and Rhino’s Package Manager.
-Repeat the [combined study](../examples/VALIDATION.md#050-beta-package-checks--2026-12-14)
-with live services and compare placement after changing units and elevation sources.
-Check preview, baking, cancellation and reopening in Rhino 8 on Windows and macOS.
+### Make a failed load easy to correct
 
-## Next engineering priorities
+Give `Status` a consistent first line across components. Say what loaded,
+what is missing and what the user can do next. Distinguish an empty study
+area, unsupported coordinates, incomplete downloads, processing limits
+and geometry that could only be partly converted.
+
+Start with `Load GeoTIFF`. Interrupt a local read, restore access and retry
+without changing the file or reconnecting the input. The component should
+read the image again. Repeat with a slow service and change the study area
+midway through the request. Only the latest selection should reach the model.
+Keep complete layers available where their inputs still match.
+
+Use the same small study to measure each component before changing it.
+Separate transfer, reading, geometry construction and display. Record the
+first load, an unchanged repeat and a change to one layer. This shows which
+work a normal edit actually repeats.
+
+## Second priority — useful geometry and responsive editing
 
 ### Complete buildings and faster updates
 
-For designers planning a study and contributors testing the next release,
-the immediate goals are intact building geometry and faster LoD2 and OSM loads.
-The [geometry and loading tests](../examples/VALIDATION.md#building-solids-and-osm-updates--2026-12-12)
-give reference cases for each change.
+For `Load LoD2 Buildings`, distinguish a closed polysurface, an open part
+with usable faces and a face that could not be built. Make the affected
+part easy to find by branch and source identifier where available.
 
-1. **Keep selected parts intact.** The area selects parts by
-   their horizontal bounds. CityGML and CityJSON keep the available faces of
-   each selected part together. Two adjoining solids can retain the same wall.
-   [Selection checks](../examples/VALIDATION.md#building-part-selection--2026-12-12)
-   cover both source formats and the Rhino output.
-2. **Build closed polysurfaces.** Complete source solids can
-   close in projected metre coordinates. Failed joins keep their usable faces.
-   Test more roof types and internal voids before extending the join rules.
-3. **Download only missing OSM layers.** Changing categories
-   reuses recent complete layers for the same provider and area. Check expiry
-   and recovery on larger studies with several tiles and shared relations.
-4. **Reuse expensive geometry.** Unchanged road and water
-   surfaces can move to the current terrain elevation. Measure peak memory,
-   first loads and repeat times in dense areas.
-5. **Speed up the first OSM load.** Merge whole road shapes
-   in batches and smooth independent city blocks separately. Road and water
-   surfaces use fewer Rhino edges. The [large grid test](../examples/VALIDATION.md#first-load-of-a-road-network--2026-12-13)
-   now completes. Next, measure irregular street networks and water with
-   islands in real studies, including download time and viewport display.
-6. **Speed up the first LoD2 load.** Read CityGML one
-   building at a time and convert independent buildings in pairs.
-   The [full-tile comparison](../examples/VALIDATION.md#first-load-of-a-building-tile--2026-12-14)
-   checks geometry, order and warnings. Repeat the [face recovery checks](../examples/VALIDATION.md#lod2-face-recovery--2026-12-14)
-   on other sources, especially roofs with short edges and buildings with courtyards.
+Use the [building comparison](../examples/VALIDATION.md#lod2-face-recovery--2026-12-14)
+to investigate the remaining failed faces and open parts. Check courtyards,
+short roof edges, shared walls and internal voids across CityGML and CityJSON.
+Preserve openings, original corners, part ownership and branch order. Leave
+ambiguous boundaries open rather than inventing a wall or roof.
 
-Keep existing Grasshopper inputs, outputs and building branches throughout.
-Verify saved definitions and normal component solves on both supported platforms
-before release.
+Measure an unchanged solve and a small shift of the study area. Compare time
+spent finding files, reading parts, constructing Breps and joining faces.
+Reuse unchanged work only when the source revision, placement and geometry
+settings still match. Compare the result with a fresh import.
 
-### Related work
+### Read only the terrain the study needs
 
-The [reliability design](technical/SERVICE_RELIABILITY.md) records acceptance
-checks and efficiency measurements.
+Reject files outside the study area before decoding their elevations. Start
+with [local and ATOM terrain windows](technical/SERVICE_RELIABILITY.md#proposed-local-terrain-windows),
+then extend the same selection rules to large text grids. Keep enough samples
+around each edge for height sampling and adjacent meshes.
 
-| Order | Work | Everyday benefit |
+Compare elevations, mesh edges, missing values and local zero against the
+full reader. Include rotated grids and a low point outside the selection.
+Measure decoded blocks and peak memory on a small site within a large file.
+
+### Keep dense studies editable
+
+Time the first solve, first visible frame, pan and zoom, unchanged recompute
+and bake separately. Compare preview off, wireframe and shaded views in the
+same document. Start with dense roads, then repeat with buildings and terrain.
+
+If display dominates, test smaller preview meshes while keeping the original
+Rhino geometry for downstream components and baking. Check narrow openings,
+islands and seams at close range. Compare the [road benchmark](technical/OSM_VECTOR_TILES.md#managed-road-benchmark)
+with Rhino output before and after the small-opening filter. Record foreground
+and background runs separately when investigating timeouts.
+
+## Third priority — easier site studies
+
+| Design task | Next improvement | Check in Rhino |
 | --- | --- | --- |
-| Available in 0.5.0 | Consistent cancellation, bounded WMS/WCS/OSM transfers and reliable cache publication | Stop slow work, change the study area and retry without reusing an interrupted download |
-| Available in 0.5.0; continue live/native validation | OSM request sharing/backoff, reusable complete relations, incremental merging and bounded geometry groups | Recover missing categories with less repeated work, preserve holes and identify provider delays or processing limits |
-| Available in 0.5.0 | Area-based CityGML/CityJSON APIs | Connect an advertised 3D API and let the shared area select the buildings |
-| Follow-up | Indexed tile directories and custom building APIs | Extend compatibility where a published index or response convention supports reliable placement |
-| Planned | Windowed local terrain reads | Read the selected area without allocating a whole TIFF elevation grid |
-| Planned | Bounded remote BigTIFF handling | Use supported large raster products through the existing imagery and terrain components |
+| Prepare a site plan | Keep layer names, feature identifiers, attributes and boundaries together through filtering and baking. | Compare parcels with holes from a service and a local file. Select a baked parcel and trace it back to its source. |
+| Place a survey or orthophoto | Make clipping, transparency and texture placement consistent across `Load WMS` and `Load GeoTIFF`. | Check image corners against parcel lines. Replace the image or its positioning file, then save and reopen the model. |
+| Change a project source | Explain which source sets the map extent, which saved selection is active and which layers need refreshing. | Replace `Reference Source` without losing the saved study area or unrelated layer choices. |
+| Compare the model with its surroundings | Check the Google 3D Tiles reference against terrain and buildings as detail changes. | Inspect edges and elevation while navigating. Keep the viewer temporary and visual only. |
 
-Check complete studies in Rhino alongside this work, including model units,
-actual host runtimes, materials and saved definitions. Units need measurements
-under the documented localized/absolute policy. Native validation remains a
-release requirement; the .NET 10 Sandbox is not a substitute for the Rhino host.
+Use the [existing examples](../examples/README.md) to walk through three
+studies. Start with an orthophoto and parcels, combine terrain and buildings,
+then compare a dense urban study with a smaller selection. Include the
+expected result, a placement check and a recovery step in each walkthrough.
 
-## Now: validate complete studies
+## Further source support
 
-The next release should be judged through complete workflows as well as isolated source tests.
+Prioritize sources that remove a manual step across several projects.
 
-Native macOS checks reproduced incorrect scale in non-metre documents and shared
-selection between open definitions. Both are corrected in 0.5.0. Localized
-metric output follows model units; absolute mode retains original numbers, and
-each context owns its map session. Terrain cancellation also has clearer diagnostics.
-The [native results](../examples/VALIDATION.md#placement-and-selection-regressions--2026-11-02)
-record physical measurements, saved-state checks and the remaining validation scope.
+1. **Indexed building downloads.** Use a published tile index or documented
+   grid to select intersecting files. Compare automatic selection with a
+   manual download across a tile boundary. Keep manual import available
+   when placement cannot be established. See the [provider review](technical/BUILDING_DOWNLOAD_PROVIDERS.md).
+2. **Large remote imagery and elevation files.** Test [remote BigTIFF](technical/SERVICE_RELIABILITY.md#proposed-remote-bigtiff-support)
+   with a small selection beyond the 4 GiB boundary. Verify that only the
+   required ranges are read and that a changed file triggers a fresh request.
+3. **Additional formats.** Extend [building formats](technical/BUILDING_AND_IMAGE_FORMATS.md)
+   and [GeoPackage support](technical/REMOTE_RASTERS_AND_GEOPACKAGE.md) when
+   a reproducible project file demonstrates a gap. Add the smallest useful
+   case to the [source catalogue](TEST_SOURCES.md).
 
-- Compare imagery, vectors, terrain and buildings using one shared context, in localized and absolute placement.
-- Check saved definitions, map selection restoration, layer choices and cancellation in Rhino.
-- Check materials, transparency, image clipping, geometry grouping and supported bake behavior.
-- Verify installation and assembly resolution on macOS and Windows.
-- Keep Google 3D Tiles a temporary reference preview, with the same shared placement rules.
+## Before the next release
 
-The [validation checklist](../examples/VALIDATION.md) records the remaining work. Console checks and metadata probes provide useful evidence, but do not establish Rhino visual correctness.
+Run the [validation checklist](../examples/VALIDATION.md) with the packaged
+build in Rhino 8 on macOS and Windows. Native Windows installation and a
+side-by-side visual comparison of a complete live study remain outstanding.
 
-## Next: improve what projects reveal
+- Check a clean install and an upgrade from 0.5.0. Open existing definitions
+  and verify component identities, connections, settings and output branches.
+- Run a complete study with live sources and a repeatable local equivalent.
+  Change one input at a time. Cancel, retry, bake and reopen both the
+  Grasshopper definition and Rhino model. Check units, materials and attributes.
+- Compare first and repeat timings, transfer size and peak memory on the same
+  machine and selection. Record geometry differences alongside timings.
+  Keep automated results separate from observations in Rhino.
+- Check package contents, dependencies and [third-party notices](../THIRD-PARTY-NOTICES.md).
+  Review the guides and examples against the packaged build using the
+  [documentation guidelines](../CONTRIBUTING.md#write-documentation-for-the-user).
+  After publication, verify the default download on GitHub, Food4Rhino and
+  Rhino’s Package Manager.
 
-### Consistent workflows
-
-Keep source components consistent in naming, grouping, status messages and failure handling. Improve recurring friction in complete studies, including saved state and predictable XY/Z alignment. Small, well-evidenced fixes are more useful than a growing set of speculative options.
-
-### More representative sources
-
-Test actual feature, image and elevation requests across different providers, coordinate systems and file structures. Keep changes in shared readers and placement logic where possible. Distinguish missing source coverage from filtering, parsing and geometry-conversion failures.
-
-Continue collecting varied CityGML and CityJSON examples. Retain conservative building conversion: source problems should remain visible rather than being hidden by invented surfaces.
-
-### Reliable OSM loading
-
-RhinoSpatial reuses successful category data, shares matching active transfers and
-serializes requests to each server origin with explicit server backoff. Relations
-are selected first, then their complete boundaries are resolved once and reused
-across tiles/categories. Typed-ID merging retains multi-category features without
-repeatedly copying the complete study.
-
-Road and water regions use bounded spatial groups with cancellation between
-topology operations. Existing cleanup/smoothing and source detail are retained;
-water holes apply to their own feature before union. Courtyards and landscape
-holes remain open, and separate water inside an island is preserved. Loading
-stages and measurements help distinguish waiting, transfer, parsing and geometry.
-
-Continue testing dense real-world areas and public endpoint recovery. Record the
-loaded build, selected area and enabled categories, then compare cold/repeated
-bytes, request counts, relation reuse and geometry work. Synthetic checks do not
-establish dense-area performance, live completeness or complete Rhino acceptance.
-The [OSM reliability reference](technical/SERVICE_RELIABILITY.md#measurements-and-next-osm-checks)
-records remaining checks, including explicit resource limits, cancellation,
-terrain changes, saved definitions and native Windows behavior.
-
-### Easier building downloads
-
-The existing building source input now supports APIs advertising CityJSON,
-CityGML or CityJSON sequences. The [building delivery reference](technical/SOURCE_COMPATIBILITY.md#area-based-building-apis-and-tile-directories)
-records NRW loading checks, shared limits and remaining provider differences.
-Indexed directories and custom APIs remain follow-ups; manual file/folder imports
-remain useful for equivalent official datasets. The [provider review](technical/BUILDING_DOWNLOAD_PROVIDERS.md)
-records implemented STAC asset selection and the 3DBAG response adapter, with live
-source checks. Other catalogue protocols and asset formats remain separate
-compatibility work.
-
-### Useful outputs
-
-Improve road interpretation, figure-ground studies and grouping within the curated OSM workflow. Keep image materials and transparency consistent across raster components. Strengthen terrain diagnostics and shared elevation behavior, while keeping broad fallbacks small and responsive.
-
-### Performance and maintenance
-
-Avoid repeated requests, unnecessary transformations and geometry conversion outside the selected area. Measure costs before adding dependencies, share source/placement logic, and keep the Grasshopper components focused on the user's task.
-
-### Documentation
-
-Keep introductions practical and broad enough to work with different project sources. Explain necessary technical terms where they first matter; keep protocol details, budgets and test commands in reference pages. Update instructions and examples alongside behavior, and clearly separate the public release from development features.
-
-## Later: additions with a demonstrated need
-
-Possible follow-ups include more representative CityJSON variants, additional GeoPackage extensions, or COG arrangements such as BigTIFF after bounded 64-bit remote metadata handling is established. Output refinements should improve a recurring architectural or site-context task.
-
-These are candidates, not promises or reasons to expand the interface before a useful project example exists.
-
-## Dependencies and releases
-
-Use mature libraries for TIFF decoding, topology, coordinate transforms, vector parsing and glTF. Managed image and SQLite dependencies are included in 0.5.0; their licenses and package expectations must stay documented.
-
-Before a release, inspect Food4Rhino and Yak package contents and size, verify intentional assemblies and supported platforms, update notices, and rebuild from the intended commit. The [contributor guide](../CONTRIBUTING.md) and [release checklist](../examples/VALIDATION.md) provide the checks.
-
-## Product boundaries
-
-RhinoSpatial remains a compact toolkit for aligned site context. It should keep a manageable interface, sensible defaults and clear source limitations. A full GIS desktop, unrestricted OSM query editor or large provider browser is outside the current scope. Google 3D Tiles remain a visual reference workflow with no import, extraction, bake, export or offline-cache path.
+The [project scope](PROJECT_SCOPE.md) explains how new capabilities fit the
+existing components and the shared study area.
