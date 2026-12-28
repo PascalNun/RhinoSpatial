@@ -466,7 +466,7 @@ internal static class OsmRoadBench
         int UnionOperations, int BufferOperations, int IntersectionOperations,
         int CoverageAssemblies, int CoverageFallbacks, int EarlyGroups, int TiledGroups,
         long PeakInput, long PeakOutput, long EnvelopeComparisons,
-        long CleanupInput, long CleanupOutput, long SmoothingInput, long SmoothingOutput,
+        long CleanupInput, long SmoothingInput, long SmoothingOutput,
         long ApproximationRemoved, double ApproximationAreaUsed, double ApproximationMaxDeviation,
         long PeakValidation, long PeakManagedIndex, double SnapDeviation)
     {
@@ -481,7 +481,7 @@ internal static class OsmRoadBench
             statistics.RoadEarlySubdivisionGroups, statistics.RoadTiledGroups,
             statistics.PeakOperationInputCoordinates, statistics.PeakOperationOutputCoordinates,
             statistics.EnvelopeComparisons,
-            statistics.RoadCleanupInputCoordinates, statistics.RoadCleanupOutputCoordinates,
+            statistics.RoadCleanupInputCoordinates,
             statistics.RoadSmoothingInputCoordinates, statistics.RoadSmoothingOutputCoordinates,
             statistics.RoadApproximationRemovedCoordinates, statistics.RoadApproximationAreaUsed,
             statistics.RoadApproximationMaxVertexDeviation, statistics.PeakValidationCoordinates,
@@ -497,7 +497,7 @@ internal static class OsmRoadBench
             left.EarlyGroups - right.EarlyGroups, left.TiledGroups - right.TiledGroups,
             Math.Max(left.PeakInput, right.PeakInput), Math.Max(left.PeakOutput, right.PeakOutput),
             left.EnvelopeComparisons - right.EnvelopeComparisons,
-            left.CleanupInput - right.CleanupInput, left.CleanupOutput - right.CleanupOutput,
+            left.CleanupInput - right.CleanupInput,
             left.SmoothingInput - right.SmoothingInput, left.SmoothingOutput - right.SmoothingOutput,
             left.ApproximationRemoved - right.ApproximationRemoved,
             left.ApproximationAreaUsed - right.ApproximationAreaUsed,
@@ -507,7 +507,7 @@ internal static class OsmRoadBench
         public override string ToString() => FormattableString.Invariant(
             $"stageWall union={Union:0.##}ms clip={Clip:0.##}ms cleanup={Cleanup:0.##}ms smoothing={Smoothing:0.##}ms assembly={Assembly:0.##}ms topologyTotal(inclusive; never added to stages)={Topology:0.##}ms operations=u{UnionOperations}/b{BufferOperations}/i{IntersectionOperations} peakOperationSoFar={PeakInput}/{PeakOutput} early={EarlyGroups} tiled={TiledGroups}");
         public string Details() => FormattableString.Invariant(
-            $"coverage=ok{CoverageAssemblies}/fallback{CoverageFallbacks} assemblySubsteps(inclusive; nesting includes InteriorPoint topology) boundary={CoverageBoundary:0.##}ms nesting={CoverageNesting:0.##}ms approximation={ApproximationMilliseconds:0.##}ms coordinates=cleanup:{CleanupInput}/{CleanupOutput},smoothing:{SmoothingInput}/{SmoothingOutput} removed={ApproximationRemoved} areaUsed={ApproximationAreaUsed:R} maxDeviationSoFar={ApproximationMaxDeviation:R} snapDeviationSoFar={SnapDeviation:R} validationSoFar={PeakValidation} indexEntriesSoFar={PeakManagedIndex} envelope={EnvelopeComparisons}");
+            $"coverage=ok{CoverageAssemblies}/fallback{CoverageFallbacks} assemblySubsteps(inclusive; nesting includes InteriorPoint topology) boundary={CoverageBoundary:0.##}ms nesting={CoverageNesting:0.##}ms approximation={ApproximationMilliseconds:0.##}ms coordinates=cleanupInput:{CleanupInput},smoothing:{SmoothingInput}/{SmoothingOutput} removed={ApproximationRemoved} areaUsed={ApproximationAreaUsed:R} maxDeviationSoFar={ApproximationMaxDeviation:R} snapDeviationSoFar={SnapDeviation:R} validationSoFar={PeakValidation} indexEntriesSoFar={PeakManagedIndex} envelope={EnvelopeComparisons}");
         public bool HasDetails => CoverageAssemblies != 0 || CoverageFallbacks != 0 || CleanupInput != 0 || SmoothingInput != 0;
     }
 

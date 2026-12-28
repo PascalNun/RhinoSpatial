@@ -62,7 +62,6 @@ public sealed class OsmGeometryStatistics
     public double RoadCoverageNestingMilliseconds { get; internal set; }
     public double RoadApproximationMilliseconds { get; internal set; }
     public long RoadCleanupInputCoordinates { get; internal set; }
-    public long RoadCleanupOutputCoordinates { get; internal set; }
     public long RoadSmoothingInputCoordinates { get; internal set; }
     public long RoadSmoothingOutputCoordinates { get; internal set; }
     public long PeakValidationCoordinates { get; internal set; }
@@ -481,7 +480,8 @@ public sealed partial class OsmGeometryProcessor
         var halo = 4 * (cleanup + smoothing) + 0.01;
         if (!double.IsFinite(halo) || halo <= 0)
             throw new ArgumentOutOfRangeException(nameof(cleanup), "Road tiling requires finite positive cleanup and smoothing distances.");
-        var cleanedOutputs = new List<Geometry>();
+        long cleanedCoordinates = 0;
+        var hasCleanedCoverage = false;
         var smoothedOutputs = new List<Geometry>();
         var ambiguousEmpty = false;
         var tileCount = 0;
@@ -511,8 +511,18 @@ public sealed partial class OsmGeometryProcessor
             outputs.Add(geometry);
         }
 
-        Geometry Assemble(IReadOnlyList<Geometry> outputs) =>
-            AssembleRoadTiles(region, outputs, token);
+        void AddCleanedOutput(Geometry? geometry)
+        {
+            if (geometry is null || geometry.IsEmpty) return;
+            if (geometry is GeometryCollection collection)
+            {
+                for (var index = 0; index < collection.NumGeometries; index++)
+                    AddCleanedOutput(collection.GetGeometryN(index));
+                return;
+            }
+            hasCleanedCoverage = true;
+            cleanedCoordinates += geometry.NumPoints;
+        }
 
         Geometry CompleteFallback()
         {
@@ -572,23 +582,18 @@ public sealed partial class OsmGeometryProcessor
                 new Envelope(core.MinX, middleX, middleY, core.MaxY),
                 new Envelope(middleX, core.MaxX, middleY, core.MaxY)
             };
-            var cleanedStart = cleanedOutputs.Count;
             var geometries = children.Select(child => Tile(child, depth + 1))
                 .Where(geometry => geometry is { IsEmpty: false }).Cast<Geometry>().ToArray();
             if (sourceGroup is null)
                 return region.Factory.CreateGeometryCollection(geometries);
 
-            var cleanedChildren = cleanedOutputs.Skip(cleanedStart).ToArray();
-            if (cleanedChildren.Length > 0)
-            {
-                cleanedOutputs.RemoveRange(cleanedStart, cleanedOutputs.Count - cleanedStart);
-                AddOutput(cleanedOutputs, Assemble(cleanedChildren));
-            }
+            // The root assembler nodes shared frontiers once. Intermediate unions
+            // repeat that work; its resource fallback still bounds larger inputs.
             return geometries.Length == 0
                 ? region.Factory.CreateGeometryCollection()
                 : geometries.Length == 1
                     ? geometries[0]
-                    : Assemble(geometries);
+                    : region.Factory.CreateGeometryCollection(geometries);
         }
 
         Geometry? Tile(Envelope core, int depth)
@@ -646,7 +651,7 @@ public sealed partial class OsmGeometryProcessor
                         // A survivor beside an empty tile does not prove complete coverage.
                         if (cleaned.IsEmpty || smoothed.IsEmpty) ambiguousEmpty = true;
                         smoothedCore = smoothed.IsEmpty ? null : IntersectionKnownValid(smoothed, Box(core), token);
-                        AddOutput(cleanedOutputs, cleanedCore);
+                        AddCleanedOutput(cleanedCore);
                     }
                 }
             }
@@ -654,8 +659,8 @@ public sealed partial class OsmGeometryProcessor
             {
                 subdivide = true;
             }
-            // Recursive assembly is deliberately outside both try blocks. A
-            // child failure must not re-enter this tile and duplicate its outputs.
+            // Subdivision is deliberately outside both try blocks. A child
+            // failure must not re-enter this tile and duplicate its outputs.
             return subdivide ? TileChildren(core, depth) : smoothedCore;
         }
 
@@ -673,13 +678,13 @@ public sealed partial class OsmGeometryProcessor
 
         if (ambiguousEmpty) return CompleteFallback();
 
-        Statistics.RoadCleanupInputCoordinates += cleanedOutputs.Sum(geometry => (long)geometry.NumPoints);
-        var cleaned = Assemble(cleanedOutputs);
-        Statistics.RoadCleanupOutputCoordinates += cleaned.NumPoints;
-        if (!cleaned.IsEmpty)
+        Statistics.RoadCleanupInputCoordinates += cleanedCoordinates;
+        // Cleaned cores only guard the empty-tile fallback. Their union is not
+        // returned or used for smoothing, so assembling it would be dead work.
+        if (hasCleanedCoverage)
         {
             Statistics.RoadSmoothingInputCoordinates += smoothedOutputs.Sum(geometry => (long)geometry.NumPoints);
-            var smoothed = Assemble(smoothedOutputs);
+            var smoothed = AssembleRoadTiles(region, smoothedOutputs, token);
             Statistics.RoadSmoothingOutputCoordinates += smoothed.NumPoints;
             if (!smoothed.IsEmpty)
             {

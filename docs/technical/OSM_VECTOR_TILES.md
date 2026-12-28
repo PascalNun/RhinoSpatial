@@ -255,9 +255,11 @@ unit tolerance. It measures projection, initial buffer, partitioning and each
 input and comparison budgets. Timers and operation counts are per-group deltas.
 Road-stage wall timers are mutually exclusive; topology and coverage substeps
 are inclusive and are never added to those stages. Operation, final-validation
-and per-collection managed-index peaks are reported separately. Exact cleaned
-and smoothed input/output coordinates accompany each tiled group. Allocations
-are cumulative GC allocations, not retained road-only memory. A reported
+and per-collection managed-index peaks are reported separately. Cleaned tile
+inputs and smoothed input/output coordinates accompany each tiled group.
+Cleaned cores are counted for the empty-tile fallback without a separate union;
+leaf outputs go directly to the bounded root assembler. Allocations are
+cumulative GC allocations, not retained road-only memory. A reported
 geometry-dropping skip suppresses the complete managed result. Multi-group
 repeats compare corresponding group plans and report aggregate metrics without
 overlaying a `GeometryCollection`. Rhino's native projector, planar Brep
@@ -278,14 +280,14 @@ group" is the group with the most input points.
 
 | Scenario | Tiles / roads | Projection | Initial buffer | Partition | Largest group | Group allocations |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Small `13.400 52.520 13.405 52.525`, iteration 1 | 4 / 83 | 1.73 | 27.29 | 9.58 | 84.56 | 14.42 |
-| Small, iteration 2 | 4 / 83 | 0.32 | 14.91 | 1.36 | 65.54 | 14.23 |
-| Medium `13.389 52.511 13.411 52.525`, iteration 1 | 4 / 705 | 2.46 | 82.06 | 14.61 | 1,558.87 | 165.63 |
-| Medium, iteration 2 | 4 / 705 | 0.79 | 27.03 | 13.43 | 779.00 | 160.20 |
-| Large `13.360 52.490 13.440 52.550`, iteration 1 | 24 / 13,103 | 16.20 | 863.81 | 218.97 | 34,316.57 | 8,260.75 |
-| Large, iteration 2 | 24 / 13,103 | 28.20 | 241.60 | 60.54 | 28,114.52 | 8,262.82 |
-| Countryside `13.800 52.100 13.850 52.150`, iteration 1 | 15 / 58 | 1.87 | 26.42 | 5.07 | 85.17 | 11.85 |
-| Countryside, iteration 2 | 15 / 58 | 0.35 | 10.56 | 1.28 | 68.61 | 11.85 |
+| Small `13.400 52.520 13.405 52.525`, iteration 1 | 4 / 83 | 1.79 | 27.03 | 5.97 | 79.80 | 14.42 |
+| Small, iteration 2 | 4 / 83 | 0.32 | 21.13 | 1.52 | 74.43 | 14.43 |
+| Medium `13.389 52.511 13.411 52.525`, iteration 1 | 4 / 705 | 2.36 | 77.68 | 14.06 | 1,476.03 | 165.72 |
+| Medium, iteration 2 | 4 / 705 | 0.82 | 24.09 | 14.16 | 684.62 | 160.28 |
+| Large `13.360 52.490 13.440 52.550`, iteration 1 | 24 / 13,103 | 17.62 | 925.76 | 257.41 | 26,525.45 | 6,924.06 |
+| Large, iteration 2 | 24 / 13,103 | 11.24 | 233.30 | 62.16 | 23,646.22 | 6,939.80 |
+| Countryside `13.800 52.100 13.850 52.150`, iteration 1 | 15 / 58 | 1.98 | 23.08 | 4.47 | 80.58 | 11.85 |
+| Countryside, iteration 2 | 15 / 58 | 0.42 | 11.36 | 1.30 | 66.13 | 11.85 |
 
 Both iterations produced valid managed geometry with identical aggregate metrics:
 
@@ -317,25 +319,26 @@ but its full symmetric check was skipped at 956,005 points and is therefore
 zero calculation and comparison failures; the final incomplete counts were 0
 small, 3 medium, 3 large and 0 countryside.
 
-The large dominant group's cleaned stage received 500,059 points and assembled
-499,961; its smoothed tiles received 1,232,647 points. Selective approximation
-removed 276,658 coordinates, leaving 956,005 points. Its absolute approximation
-area use was 41.27459488958482, maximum recorded deviation was
+The large dominant group's cleaned tile outputs contained 500,074 points and
+its smoothed tiles received 1,232,654 points. Selective approximation removed
+276,658 coordinates, leaving 956,005 points. Its absolute approximation area
+use was 41.27459488958482, maximum recorded deviation was
 0.002443070500695328 and snap deviation was 7.0690960456187E-07 map units. The
-largest managed index contained 1,230,257 entries, final validation covered
-956,005 points, and 1,297,979 envelope comparisons stayed below the 2,000,000
+largest managed index contained 1,230,294 entries, final validation covered
+956,005 points, and 1,298,156 envelope comparisons stayed below the 2,000,000
 budget. These coordinates and peaks were identical in both iterations.
 
 Mapping allocated 12.77 MiB small, 15.45 MiB medium, 109.25 MiB large and 1.23
 MiB countryside. Retained process managed totals after the two-iteration runs
-and forced GC were 15.52, 23.96, 115.41 and 3.85 MiB respectively. These are
+and forced GC were 15.80, 23.95, 115.67 and 3.91 MiB respectively. These are
 process totals, not road-only sizes; the repeated large run also retains the
 baseline group plans for repeat comparison. A separate single-iteration large
-run retained 77.35 MiB.
+run retained 77.17 MiB.
 
-The final large dominant group also passed an independent comparison against
-the saved pre-change, full-resolution NTS union. Both geometries were valid and
-had 844 parts and 1,965 holes. The simplified result had 956,005 points and area
+The final large dominant group's WKT was byte-identical to the result that
+passed an independent comparison against the saved pre-change, full-resolution
+NTS union. Both geometries were valid and had 844 parts and 1,965 holes. The
+simplified result had 956,005 points and area
 8,255,042.032055286; the reference had 1,232,677 points and area
 8,255,073.774677888. Forward vertex deviation was 7.031753971752772E-07 map
 units, reverse deviation was 0.0024420529147964774, and symmetric relative area
