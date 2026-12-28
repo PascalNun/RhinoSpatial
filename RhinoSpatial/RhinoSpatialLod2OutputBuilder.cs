@@ -42,6 +42,8 @@ namespace RhinoSpatial
 
             public int JoinsWithMovedVertices { get; set; }
             public List<string> FailedFaceExamples { get; } = new();
+            public int RepairedBoundaryCount { get; set; }
+            public List<string> RepairedBoundaryExamples { get; } = new();
             public int ClosedParts { get; set; }
             public int OpenParts { get; set; }
             public List<string> OpenExamples { get; } = new();
@@ -62,6 +64,9 @@ namespace RhinoSpatial
                 JoinsWithMovedVertices += building.JoinsWithMovedVertices;
                 if (FailedFaceExamples.Count < 5)
                     FailedFaceExamples.AddRange(building.FailedFaceExamples.Take(5 - FailedFaceExamples.Count));
+                RepairedBoundaryCount += building.RepairedBoundaryCount;
+                if (RepairedBoundaryExamples.Count < 5)
+                    RepairedBoundaryExamples.AddRange(building.RepairedBoundaryExamples.Take(5 - RepairedBoundaryExamples.Count));
                 ClosedParts += building.ClosedParts;
                 OpenParts += building.OpenParts;
                 if (OpenExamples.Count < 5) OpenExamples.AddRange(building.OpenExamples.Take(5 - OpenExamples.Count));
@@ -285,8 +290,17 @@ namespace RhinoSpatial
                     var loops = new List<Polyline>();
                     bool ReadLoop(List<Coordinate3D> source)
                     {
-                        var ring = new Polyline(source.Count + 1);
-                        foreach (var vertex in source)
+                        var points = source;
+                        if (LoD2BoundaryRepair.TryRemoveRetracedSpurs(source, out var cleaned, out _))
+                        {
+                            points = cleaned;
+                            report.RepairedBoundaryCount++;
+                            if (report.RepairedBoundaryExamples.Count < 5)
+                                report.RepairedBoundaryExamples.Add($"{buildingId} (part {part.Key.Index + 1}, shell {shell.Key + 1}, face {faceIndex})");
+                        }
+
+                        var ring = new Polyline(points.Count + 1);
+                        foreach (var vertex in points)
                         {
                             var point = place(vertex);
                             if (ring.Count == 0 || ring.Last != point) ring.Add(point);
@@ -578,8 +592,16 @@ namespace RhinoSpatial
             }
 
             var polygon = new Nts.Polygon(rings[0], rings.Skip(1).ToArray());
-            issue = "invalid boundary or opening";
-            if (!polygon.IsValid || polygon.Area <= 0) return new();
+            if (polygon.Area <= 0)
+            {
+                issue = "degenerate boundary";
+                return new();
+            }
+            if (!polygon.IsValid)
+            {
+                issue = LoD2BoundaryRepair.DescribeInvalidBoundary(polygon);
+                return new();
+            }
             token.ThrowIfCancellationRequested();
             if (planar)
             {

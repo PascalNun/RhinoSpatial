@@ -64,6 +64,16 @@ Run [check_lod2_geometry.py](check_lod2_geometry.py) in Rhino to check openings,
 short edges, offset roofs, ambiguous boundaries, unit changes and branch order.
 Native Windows and installed-package checks are still pending.
 
+Update on `main` — 2026-12-28: boundary rings that immediately retrace the same
+segment are now repaired exactly (the zero-area spike is removed, no corner is
+moved or added) and disclosed in `Status` with the affected building, part and
+face. Faces that still fail name the actual defect — intersecting boundary or
+openings, an opening outside its boundary, or nested openings — instead of a
+generic conversion failure. The repair and the diagnostics are covered by the
+`correctness-check` suite (73 cases); re-measuring the tile above in Rhino to
+confirm how many of the six previously unconverted faces the spur repair
+recovers, and the native-versus-managed comparison, remain pending.
+
 ## First load of a building tile — 2026-12-14
 
 For maintainers comparing builds, use the same local copy of the

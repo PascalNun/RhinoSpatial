@@ -815,6 +815,7 @@ namespace RhinoSpatial
                    buildReport.OpenParts > 0 ||
                    buildReport.FailedSurfaceBrepCount > 0 ||
                    buildReport.MalformedLoopSurfaceCount > 0 ||
+                   buildReport.RepairedBoundaryCount > 0 ||
                    buildReport.BuildingsWithoutOutputCount > 0;
         }
 
@@ -847,6 +848,12 @@ namespace RhinoSpatial
 
             if (buildReport.FailedFaceExamples.Count > 0)
                 diagnosticNote += $" Failed faces: {string.Join(", ", buildReport.FailedFaceExamples)}.";
+            if (buildReport.RepairedBoundaryCount > 0)
+            {
+                diagnosticNote += $" Repaired {buildReport.RepairedBoundaryCount} boundary ring(s) that immediately retraced the same segment; no corners were moved or added.";
+                if (buildReport.RepairedBoundaryExamples.Count > 0)
+                    diagnosticNote += $" Repaired examples: {string.Join(", ", buildReport.RepairedBoundaryExamples)}.";
+            }
             if (buildReport.JoinsWithMovedVertices > 0)
                 diagnosticNote += $" Kept separate faces for {buildReport.JoinsWithMovedVertices} part(s) because joining would move or merge source vertices.";
             if (buildReport.ClosedParts + buildReport.OpenParts > 0)

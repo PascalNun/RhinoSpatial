@@ -198,6 +198,67 @@ internal static class CorrectnessChecks
                 Require(raster.NoDataValue == -9999 && raster.Elevations.Any(v => v == -9999), "NoData metadata or samples changed.");
                 Require(raster.GeoTransform is not null && raster.Origin == new Coordinate2D(392000.5, 5819999.5), "Embedded cell-centre placement changed.");
             });
+            Check("LoD2 boundary repair removes only exact retraced spurs", () =>
+            {
+                var a = new Coordinate3D(0, 0, 0);
+                var b = new Coordinate3D(4, 0, 0);
+                var c = new Coordinate3D(4, 4, 0);
+                var d = new Coordinate3D(0, 4, 0);
+                Require(!LoD2BoundaryRepair.TryRemoveRetracedSpurs(new[] { a, b, c, d }, out _, out var none) && none == 0,
+                    "A valid ring was altered.");
+                Require(LoD2BoundaryRepair.TryRemoveRetracedSpurs(new[] { a, b, a, c, d }, out var single, out var removedSingle) &&
+                    removedSingle == 1 && single.Count == 3 && single[0] == a && single[1] == c && single[2] == d,
+                    "A simple out-and-back spur was not removed exactly.");
+                Require(LoD2BoundaryRepair.TryRemoveRetracedSpurs(new[] { a, b, a, c, d, a }, out var closed, out _) &&
+                    closed.Count == 3 && closed[0] == a && closed[1] == c && closed[2] == d,
+                    "A closed ring was not repaired into an open vertex list.");
+                Require(LoD2BoundaryRepair.TryRemoveRetracedSpurs(new[] { a, b, a, c, a, d }, out var cascade, out var removedCascade) &&
+                    removedCascade == 2 && cascade.Count == 2 && cascade[0] == a && cascade[1] == d,
+                    "Cascading spurs were not fully removed.");
+                var nearA = new Coordinate3D(1e-12, 0, 0);
+                Require(!LoD2BoundaryRepair.TryRemoveRetracedSpurs(new[] { a, b, nearA, c, d }, out _, out _),
+                    "A near miss was snapped instead of left for honest rejection.");
+            });
+            Check("LoD2 boundary repair keeps courtyard connector rings intact", () =>
+            {
+                // Outer square with a courtyard reached by a connector edge traced
+                // in both directions; the builder's courtyard split owns this pattern.
+                var a = new Coordinate3D(0, 0, 0);
+                var ring = new[]
+                {
+                    a, new Coordinate3D(4, 0, 0), new Coordinate3D(4, 4, 0), new Coordinate3D(0, 4, 0), a,
+                    new Coordinate3D(1, 1, 0), new Coordinate3D(2, 1, 0), new Coordinate3D(2, 2, 0), new Coordinate3D(1, 2, 0),
+                    new Coordinate3D(1, 1, 0), a
+                };
+                Require(!LoD2BoundaryRepair.TryRemoveRetracedSpurs(ring, out _, out _),
+                    "The courtyard connector was mistaken for a spur.");
+            });
+            Check("LoD2 boundary repair handles a spur across the ring seam", () =>
+            {
+                var a = new Coordinate3D(0, 0, 0);
+                var y = new Coordinate3D(0, 4, 0);
+                var x = new Coordinate3D(4, 4, 0);
+                var b = new Coordinate3D(4, 0, 0);
+                Require(LoD2BoundaryRepair.TryRemoveRetracedSpurs(new[] { a, y, x, a, b }, out var cleaned, out var removed) &&
+                    removed == 1 && cleaned.Count == 3 && cleaned[0] == y && cleaned[1] == x && cleaned[2] == a,
+                    "A spur across the ring seam was not removed correctly.");
+            });
+            Check("LoD2 invalid boundary diagnostics name the actual defect", () =>
+            {
+                var reader = new WKTReader();
+                var crossing = (Polygon)reader.Read("POLYGON ((0 0, 4 4, 4 0, 0 4, 0 0))");
+                Require(!crossing.IsValid && LoD2BoundaryRepair.DescribeInvalidBoundary(crossing) == "boundary or openings intersect",
+                    "A self-crossing boundary was not named as an intersection.");
+                var holeOutside = (Polygon)reader.Read("POLYGON ((0 0, 4 0, 4 4, 0 4, 0 0), (10 10, 12 10, 12 12, 10 10))");
+                Require(LoD2BoundaryRepair.DescribeInvalidBoundary(holeOutside) == "opening lies outside the boundary",
+                    "An opening outside its boundary was not named as such.");
+                var overlappingHoles = (Polygon)reader.Read("POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0), (1 1, 6 1, 6 6, 1 6, 1 1), (4 4, 8 4, 8 8, 4 8, 4 4))");
+                Require(LoD2BoundaryRepair.DescribeInvalidBoundary(overlappingHoles) == "boundary or openings intersect",
+                    "Overlapping openings were not named as an intersection.");
+                var nestedHoles = (Polygon)reader.Read("POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0), (1 1, 8 1, 8 8, 1 8, 1 1), (2 2, 4 2, 4 4, 2 4, 2 2))");
+                Require(LoD2BoundaryRepair.DescribeInvalidBoundary(nestedHoles) == "openings are nested inside each other",
+                    "Nested openings were not named as such.");
+            });
         }
         finally { Directory.Delete(directory, true); }
 
