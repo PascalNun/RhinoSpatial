@@ -436,6 +436,11 @@ namespace RhinoSpatial
             }
         }
 
+        private static bool IsCacheWarning(string? diagnostic) =>
+            diagnostic is not null && (diagnostic.StartsWith("not stored", StringComparison.Ordinal) ||
+                diagnostic.StartsWith("bypassed", StringComparison.Ordinal) ||
+                diagnostic.StartsWith("key suppressed", StringComparison.Ordinal));
+
         private static OsmDataSet AppendStatusNote(OsmDataSet dataSet, string note) =>
             dataSet with
             {
@@ -465,6 +470,12 @@ namespace RhinoSpatial
             var waterTree = requestData.IncludeWater
                 ? RhinoSpatialOsmOutputBuilder.BuildWaterTreePrepared(dataSet.WaterAreas, requestData.SpatialContext, token, ReportGeometry, topology, complete ? _waterPlan : null, ReportGeometryRemark)
                 : new GH_Structure<IGH_GeometricGoo>();
+            var roadCacheDiagnostic = requestData.IncludeRoads
+                ? complete ? _roadPlan.LastDiagnostic : "bypassed: unavailable or cached source categories"
+                : null;
+            var waterCacheDiagnostic = requestData.IncludeWater
+                ? complete ? _waterPlan.LastDiagnostic : "bypassed: unavailable or cached source categories"
+                : null;
             progress("OSM: green geometry");
             var greenTree = requestData.IncludeGreen
                 ? RhinoSpatialOsmOutputBuilder.BuildGreenTree(dataSet.GreenAreas, requestData.SpatialContext, token, ReportGeometry, ReportGeometryRemark)
@@ -510,10 +521,13 @@ namespace RhinoSpatial
             if (topology.Statistics.RoadTiledGroups > 0) topologyNote += FormattableString.Invariant($" Used approximate bounded tiling for {topology.Statistics.RoadTiledGroups} road group(s); accepted tolerance: {OsmGeometryTolerance.MaximumVertexDeviationMapUnits:0.##} map units vertex deviation and {OsmGeometryTolerance.MaximumRelativeAreaResidual:E1} relative area residual.");
             if (topology.Statistics.UnionRetries > 0) topologyNote += $" Retried {topology.Statistics.UnionRetries} numerical union(s) with unary overlay.";
             if (topology.Statistics.ReusedLayers > 0) topologyNote += $" Reused {topology.Statistics.ReusedLayers} plan layer(s) at the current elevation.";
+            if (IsCacheWarning(roadCacheDiagnostic)) topologyNote += $" Road plan cache: {roadCacheDiagnostic}.";
+            if (IsCacheWarning(waterCacheDiagnostic)) topologyNote += $" Water plan cache: {waterCacheDiagnostic}.";
             var geometryNote = geometryFailures == 0 ? "" : $" Skipped {geometryFailures} OSM feature(s) during geometry conversion: {string.Join("; ", geometryNotes)}.";
             var hasDetails = geometryFailures > 0 || dataSet.UnavailableCategories.Count > 0 ||
                 dataSet.CachedCategories.Count > 0 || !string.IsNullOrWhiteSpace(dataSet.StatusNote) ||
-                topology.Statistics.RoadTiledGroups > 0 || topology.Statistics.UnionRetries > 0;
+                topology.Statistics.RoadTiledGroups > 0 || topology.Statistics.UnionRetries > 0 ||
+                IsCacheWarning(roadCacheDiagnostic) || IsCacheWarning(waterCacheDiagnostic);
             // Raw metrics accompany warnings and explicit recovery paths; the plain summary leads otherwise.
             var detailNote = hasDetails
                 ? $" HTTP requests: {metrics.HttpRequestsStarted}; response data: {metrics.ResponseBytes / 1024.0:0.#} KiB; parse: {metrics.ParseMilliseconds} ms." + topologyNote

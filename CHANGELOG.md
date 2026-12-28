@@ -30,6 +30,8 @@ RhinoSpatial improves its established source categories through real project use
 
 - **OSM diagnostics and validation:** road budget errors now name the operation and actual/limit point counts, distinguishing a connected road group from a large selection. The retired OSM commands in CI and `CONTRIBUTING.md` were replaced with the active tile, client, mapping, enrichment and geometry suites. Native Rhino legacy-reopen, planar Brep, Plan/metadata and bake/save/reopen checks remain required.
 
+- **OSM plan reuse:** `Status` now names the reason a road or water plan was not cached — incomplete geometry, an ineligible branch layout, or the measured Brep memory against the budget — instead of silently rebuilding on the next solve. The per-layer budget is 128 MiB of estimated Brep data, sized from a 13,103-road study whose plan measures 86.7 MiB; larger layers still run without reuse. An unchanged solve of that study dropped from about 40 s to 0.27 s with zero repeated topology operations, and a 705-road study from 11.7 s to 0.24 s. Reuse duplicates the cached surfaces into the output, so a large cached solve temporarily holds roughly twice the plan's memory.
+
 ## 0.5.0 Beta
 
 ### Sources and workflows

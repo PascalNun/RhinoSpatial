@@ -145,7 +145,9 @@ Each component can retain one complete road plan and one complete water plan.
 The key compares ordered coordinates, effective road widths or ring ownership,
 projection, origin, placement mode, tolerance and processing limits. Each key
 holds at most 200,000 numeric values. Each layer holds at most 4,096 surfaces
-and 32 MiB of estimated Brep data. Larger layers still run without plan reuse.
+and 128 MiB of estimated Brep data; a large urban road plan measures about 87 MiB.
+Larger layers still run without plan reuse. The component status names the reason
+a plan was not stored or reused, including the measured Brep memory.
 
 The component duplicates private surfaces and applies the current elevation
 before model-unit scaling. Reused layers still count toward the combined input

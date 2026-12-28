@@ -128,7 +128,7 @@ namespace RhinoSpatial
             if (roads.Count > processor.Policy.MaximumGeometries)
                 throw new ServiceLimitException("OSM roads exceed the shape budget. Select a smaller area.");
 
-            var key = cache is null ? null : OsmPlanCache.Describe(spatialContext, tolerance, processor.Policy, RoadShape(roads), token);
+            var key = cache is null ? null : cache.Describe(spatialContext, tolerance, processor.Policy, RoadShape(roads), token);
             if (key != null && cache!.TryCopy(key, planZ, processor, tree, token)) return tree;
             var initialCount = processor.Statistics.InputCoordinates;
             var initialRoadBlocks = processor.Statistics.RoadBlocks;
@@ -136,6 +136,7 @@ namespace RhinoSpatial
             var initialUnionRetries = processor.Statistics.UnionRetries;
             void Failure(string message)
             {
+                cache?.Invalidate("geometry incomplete");
                 key = null;
                 report?.Invoke(message);
             }
@@ -182,7 +183,7 @@ namespace RhinoSpatial
             if (waterAreas.Count > processor.Policy.MaximumGeometries)
                 throw new ServiceLimitException("OSM water exceeds the shape budget. Select a smaller area.");
 
-            var key = cache is null ? null : OsmPlanCache.Describe(spatialContext, tolerance, processor.Policy, WaterShape(waterAreas), token);
+            var key = cache is null ? null : cache.Describe(spatialContext, tolerance, processor.Policy, WaterShape(waterAreas), token);
             if (key != null && cache!.TryCopy(key, planZ, processor, tree, token)) return tree;
             var initialCount = processor.Statistics.InputCoordinates;
             var initialRoadBlocks = processor.Statistics.RoadBlocks;
@@ -190,6 +191,7 @@ namespace RhinoSpatial
             var initialUnionRetries = processor.Statistics.UnionRetries;
             void Failure(string message)
             {
+                cache?.Invalidate("geometry incomplete");
                 key = null;
                 report?.Invoke(message);
             }

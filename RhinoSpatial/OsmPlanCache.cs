@@ -24,7 +24,14 @@ internal sealed class OsmPlanCache
     private int _roadTiledGroups;
     private int _unionRetries;
 
-    internal static Key? Describe(SpatialContext2D context, double tolerance, OsmGeometryPolicy policy,
+    // Latest admission outcome, surfaced by the component so a rebuild has an explained cause.
+    internal string? LastDiagnostic { get; private set; }
+
+    // Per layer. A large urban road plan measured 86.7 MiB; caching it replaces a ~40 s
+    // unchanged rebuild with a copy, and a reuse temporarily holds a second copy for output.
+    internal const long MaximumCachedBrepMemory = 128L * 1024 * 1024;
+
+    internal Key? Describe(SpatialContext2D context, double tolerance, OsmGeometryPolicy policy,
         IEnumerable<double> shape, CancellationToken token)
     {
         const int limit = 200000;
@@ -32,12 +39,19 @@ internal sealed class OsmPlanCache
         foreach (var value in shape)
         {
             if ((values.Count & 1023) == 0) token.ThrowIfCancellationRequested();
-            if (values.Count == limit) return null;
+            if (values.Count == limit)
+            {
+                LastDiagnostic = FormattableString.Invariant($"key suppressed: more than {limit} shape values");
+                return null;
+            }
             values.Add(value);
         }
+        LastDiagnostic = FormattableString.Invariant($"key: {values.Count} shape values");
         return new(context.ResolvedSrs, context.PlacementOrigin, context.UseAbsoluteCoordinates,
             tolerance, policy, values.ToArray());
     }
+
+    internal void Invalidate(string reason) => LastDiagnostic = $"not stored: {reason}";
 
     internal bool TryCopy(Key key, double z, OsmGeometryProcessor processor,
         GH_Structure<IGH_GeometricGoo> tree, CancellationToken token)
@@ -46,7 +60,11 @@ internal sealed class OsmPlanCache
         {
             if (_key is null || _key.Srs != key.Srs || _key.Origin != key.Origin ||
                 _key.Absolute != key.Absolute || _key.Tolerance != key.Tolerance || _key.Policy != key.Policy ||
-                !_key.Shape.AsSpan().SequenceEqual(key.Shape)) return false;
+                !_key.Shape.AsSpan().SequenceEqual(key.Shape))
+            {
+                LastDiagnostic = _key is null ? "empty" : "no matching stored plan";
+                return false;
+            }
 
             processor.AccountReusedLayer(_coordinates);
             processor.AccountRecovery(_roadBlocks, _roadTiledGroups, _unionRetries);
@@ -58,6 +76,7 @@ internal sealed class OsmPlanCache
                     throw new InvalidOperationException("The OSM surface could not be moved to the current terrain elevation.");
                 tree.Append(new GH_Brep(copy), new GH_Path(i));
             }
+            LastDiagnostic = FormattableString.Invariant($"reused {_surfaces.Length} surface(s)");
             return true;
         }
     }
@@ -66,9 +85,18 @@ internal sealed class OsmPlanCache
         int roadBlocks, int roadTiledGroups, int unionRetries, CancellationToken token)
     {
         // Only complete plans with one surface per consecutive branch are eligible.
-        if (tree.DataCount is 0 or > 4096 || tree.DataCount != tree.PathCount) return;
+        if (tree.DataCount is 0 or > 4096 || tree.DataCount != tree.PathCount)
+        {
+            LastDiagnostic = FormattableString.Invariant($"not stored: {tree.DataCount} item(s) on {tree.PathCount} branch(es)");
+            return;
+        }
         var surfaces = tree.AllData(true).Cast<GH_Brep>().Select(b => b.Value).ToArray();
-        if (surfaces.Sum(b => (long)b.MemoryEstimate()) > 32L * 1024 * 1024) return;
+        var memory = surfaces.Sum(b => (long)b.MemoryEstimate());
+        if (memory > MaximumCachedBrepMemory)
+        {
+            LastDiagnostic = FormattableString.Invariant($"not stored: Brep memory {memory / 1048576.0:0.0} MiB exceeds the {MaximumCachedBrepMemory / 1048576} MiB budget");
+            return;
+        }
 
         var copies = new List<Brep>(surfaces.Length);
         try
@@ -90,6 +118,7 @@ internal sealed class OsmPlanCache
                 _roadBlocks = roadBlocks;
                 _roadTiledGroups = roadTiledGroups;
                 _unionRetries = unionRetries;
+                LastDiagnostic = FormattableString.Invariant($"stored {_surfaces.Length} surface(s), {memory / 1048576.0:0.0} MiB");
             }
         }
         finally
