@@ -106,6 +106,8 @@ namespace RhinoSpatial
                     result = ComputeSafe(requestData);
                 }
 
+                if (CancelToken.IsCancellationRequested) return;
+
                 // Failed solves are never cached: a transient read error must
                 // be retried on the next solve with the unchanged input.
                 if (result.MessageLevel == GH_RuntimeMessageLevel.Error)
@@ -121,6 +123,11 @@ namespace RhinoSpatial
             }
             catch (Exception ex)
             {
+                if (CancelToken.IsCancellationRequested || ex is OperationCanceledException)
+                {
+                    Message = "Cancelled";
+                    return;
+                }
                 AddRuntimeMessage(GH_RuntimeMessageLevel.Error, ex.Message);
             }
         }
@@ -232,6 +239,10 @@ namespace RhinoSpatial
             try
             {
                 return Compute(requestData);
+            }
+            catch (OperationCanceledException) when (requestData.CancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {

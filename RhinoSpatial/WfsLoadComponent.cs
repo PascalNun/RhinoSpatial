@@ -99,6 +99,8 @@ namespace RhinoSpatial
                     result = ComputeSafe(requestData);
                 }
 
+                if (CancelToken.IsCancellationRequested) return;
+
                 if (!string.IsNullOrWhiteSpace(result.Status) && result.MessageLevel.HasValue)
                 {
                     AddRuntimeMessage(result.MessageLevel.Value, result.Status);
@@ -113,6 +115,11 @@ namespace RhinoSpatial
             }
             catch (Exception ex)
             {
+                if (CancelToken.IsCancellationRequested || ex is OperationCanceledException)
+                {
+                    Message = "Cancelled";
+                    return;
+                }
                 AddRuntimeMessage(GH_RuntimeMessageLevel.Error, ex.Message);
             }
         }
@@ -486,6 +493,10 @@ namespace RhinoSpatial
             try
             {
                 return Compute(requestData);
+            }
+            catch (OperationCanceledException) when (requestData.CancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
