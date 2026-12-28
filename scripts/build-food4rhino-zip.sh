@@ -4,12 +4,18 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIGURATION="${1:-Release}"
-FRAMEWORK="net7.0"
+# Override FRAMEWORK to package another target, e.g. FRAMEWORK=net10.0 for
+# Rhino 9. Non-default frameworks get a name suffix so the zips stay distinct.
+FRAMEWORK="${FRAMEWORK:-net7.0}"
 PLUGIN_BUILD_DIR="$ROOT_DIR/RhinoSpatial/bin/$CONFIGURATION/$FRAMEWORK"
 STAGING_DIR="$ROOT_DIR/package/staging/food4rhino"
 PROJECT_VERSION="$(sed -nE 's:.*<Version>([^<]+)</Version>.*:\1:p' "$ROOT_DIR/RhinoSpatial/RhinoSpatial.csproj" | head -n 1)"
 VERSION="$PROJECT_VERSION"
-ZIP_NAME="RhinoSpatial-${VERSION}.zip"
+ZIP_SUFFIX=""
+if [[ "$FRAMEWORK" != "net7.0" ]]; then
+  ZIP_SUFFIX="-$FRAMEWORK"
+fi
+ZIP_NAME="RhinoSpatial-${VERSION}${ZIP_SUFFIX}.zip"
 
 dotnet build "$ROOT_DIR/RhinoSpatial.sln" -c "$CONFIGURATION"
 

@@ -37,6 +37,10 @@ RhinoSpatial improves its established source categories through real project use
 
 - **OSM plan reuse:** `Status` now names the reason a road or water plan was not cached — incomplete geometry, an ineligible branch layout, or the measured Brep memory against the budget — instead of silently rebuilding on the next solve. The per-layer budget is 128 MiB of estimated Brep data, sized from a 13,103-road study whose plan measures 86.7 MiB; larger layers still run without reuse. An unchanged solve of that study dropped from about 40 s to 0.27 s with zero repeated topology operations, and a 705-road study from 11.7 s to 0.24 s. Reuse duplicates the cached surfaces into the output, so a large cached solve temporarily holds roughly twice the plan's memory.
 
+### Compatibility
+
+- The Grasshopper plugin now also builds a .NET 10 target against the Rhino 9 SDK, and the packaging scripts accept `FRAMEWORK` and `RHINO_APP` overrides for producing Rhino 9 packages. This prepares Rhino 9 support; it is not yet verified inside Rhino 9, and Rhino 8 remains the supported host.
+
 ## 0.5.0 Beta
 
 ### Sources and workflows

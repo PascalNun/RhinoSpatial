@@ -5,8 +5,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIGURATION="${1:-Release}"
 PLATFORM="${2:-any}"
-FRAMEWORK="net7.0"
-YAK_BIN="/Applications/Rhino 8.app/Contents/Resources/bin/yak"
+# Override FRAMEWORK and RHINO_APP to package for another Rhino version,
+# e.g. FRAMEWORK=net10.0 RHINO_APP="/Applications/Rhino 9.app". The yak
+# binary determines the distribution tag (rh8, rh9), so package with the
+# yak of the Rhino version you target.
+FRAMEWORK="${FRAMEWORK:-net7.0}"
+RHINO_APP="${RHINO_APP:-/Applications/Rhino 8.app}"
+YAK_BIN="$RHINO_APP/Contents/Resources/bin/yak"
 PLUGIN_BUILD_DIR="$ROOT_DIR/RhinoSpatial/bin/$CONFIGURATION/$FRAMEWORK"
 STAGING_DIR="$ROOT_DIR/package/staging/yak"
 MANIFEST_SOURCE="$ROOT_DIR/package/yak/manifest.yml"
@@ -39,3 +44,5 @@ find "$PLUGIN_BUILD_DIR" -maxdepth 1 -type f \
 echo
 echo "Yak package built in:"
 echo "  $STAGING_DIR"
+echo "Framework: $FRAMEWORK, yak: $RHINO_APP"
+ls "$STAGING_DIR"/*.yak

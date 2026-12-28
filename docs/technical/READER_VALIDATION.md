@@ -65,9 +65,9 @@ Use a known-length rectangle and building height, compare imagery/vectors/terrai
 
 ### Actual host runtimes and packaged assemblies
 
-The plugin targets .NET 7 while the sandbox runs .NET 10. Passing the latter does not exercise the installed Grasshopper assembly in Rhino. McNeel's [current runtime guidance](https://developer.rhino3d.com/guides/rhinocommon/moving-to-dotnet-core/) recommends .NET 8 for Rhino 8 and .NET 10 for Rhino 9.
+The plugin multi-targets .NET 7 (Rhino 8) and .NET 10 (Rhino 9) while the sandbox runs .NET 10. Passing the latter does not exercise the installed Grasshopper assembly in Rhino. McNeel's [current runtime guidance](https://developer.rhino3d.com/guides/rhinocommon/moving-to-dotnet-core/) recommends .NET 8 for Rhino 8 and .NET 10 for Rhino 9; see [Rhino 9 and Grasshopper 2](RHINO_9.md) for the build targets, packaging overrides and verification status.
 
-Define the minimum supported Rhino 8 version, verify both platforms and package loading under the actual host, and plan Rhino 9 separately. This is a compatibility review, not evidence that the current target is broken and not a reason to retarget everything to .NET 10 without preserving Rhino 8 support.
+Define the minimum supported Rhino 8 version, verify both platforms and package loading under the actual host. The Rhino 9 target compiles but still needs a run inside Rhino 9 before it counts as supported. This is a compatibility review, not evidence that the current target is broken and not a reason to retarget everything to .NET 10 without preserving Rhino 8 support.
 
 ## Responsiveness and large inputs
 

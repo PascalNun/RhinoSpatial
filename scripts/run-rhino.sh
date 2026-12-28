@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 set -e
 
-dotnet build RhinoSpatial/RhinoSpatial.csproj
+# Override FRAMEWORK and RHINO_APP to run another target, e.g.
+# FRAMEWORK=net10.0 RHINO_APP="/Applications/Rhino 9.app".
+FRAMEWORK="${FRAMEWORK:-net7.0}"
+RHINO_APP="${RHINO_APP:-/Applications/Rhino 8.app}"
 
-export RHINO_PACKAGE_DIRS="$PWD/RhinoSpatial/bin/Debug/net7.0"
+dotnet build RhinoSpatial/RhinoSpatial.csproj -f "$FRAMEWORK"
 
-"/Applications/Rhino 8.app/Contents/MacOS/Rhinoceros" \
+export RHINO_PACKAGE_DIRS="$PWD/RhinoSpatial/bin/Debug/$FRAMEWORK"
+
+"$RHINO_APP/Contents/MacOS/Rhinoceros" \
   -runscript="_Grasshopper"
