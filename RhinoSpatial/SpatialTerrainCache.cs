@@ -12,7 +12,14 @@ namespace RhinoSpatial
             TerrainRasterData Raster,
             double ElevationBase);
 
-        private static readonly ConcurrentDictionary<string, Entry> EntriesByContext = new();
+        // Outer key is the owning study (empty for contexts without one), so
+        // identical selections in separate definitions never share a raster.
+        private static readonly ConcurrentDictionary<string, ConcurrentDictionary<string, Entry>> EntriesByStudy = new();
+
+        private static ConcurrentDictionary<string, Entry> StudyEntries(SpatialContext2D spatialContext)
+        {
+            return EntriesByStudy.GetOrAdd(spatialContext.StudyId ?? string.Empty, _ => new ConcurrentDictionary<string, Entry>());
+        }
 
         public static void Store(
             SpatialContext2D spatialContext,
@@ -21,15 +28,39 @@ namespace RhinoSpatial
             TerrainRasterData raster,
             double elevationBase)
         {
-            var key = RhinoSpatialContextTools.CreateSpatialContextKey(spatialContext);
-            EntriesByContext[key] = new Entry(raster.GeoTransform is null ? terrainSrs : raster.SrsName, raster.GeoTransform?.Bounds(raster.Width,raster.Height) ?? boundingBox, raster, elevationBase);
+            var key = SpatialContextIdentity.CreateKey(spatialContext);
+            StudyEntries(spatialContext)[key] = new Entry(raster.GeoTransform is null ? terrainSrs : raster.SrsName, raster.GeoTransform?.Bounds(raster.Width,raster.Height) ?? boundingBox, raster, elevationBase);
+        }
+
+        public static void Remove(SpatialContext2D spatialContext)
+        {
+            if (EntriesByStudy.TryGetValue(spatialContext.StudyId ?? string.Empty, out var entries))
+            {
+                entries.TryRemove(SpatialContextIdentity.CreateKey(spatialContext), out _);
+            }
+        }
+
+        public static void RemoveStudy(string studyId)
+        {
+            EntriesByStudy.TryRemove(studyId, out _);
+        }
+
+        internal static int StoredEntryCount
+        {
+            get
+            {
+                var count = 0;
+                foreach (var entries in EntriesByStudy.Values) count += entries.Count;
+                return count;
+            }
         }
 
         internal delegate bool ElevationSampler(double x, double y, out double elevation);
 
         internal static ElevationSampler? CreatePlacedElevationSampler(SpatialContext2D context, string sourceSrs)
         {
-            if (!EntriesByContext.TryGetValue(RhinoSpatialContextTools.CreateSpatialContextKey(context), out var entry) ||
+            if (!EntriesByStudy.TryGetValue(context.StudyId ?? string.Empty, out var entries) ||
+                !entries.TryGetValue(SpatialContextIdentity.CreateKey(context), out var entry) ||
                 !SpatialReferenceTransform.TryCreateXYTransform(sourceSrs, entry.TerrainSrs, out var transform)) return null;
             return (double x, double y, out double elevation) =>
             {

@@ -4,6 +4,11 @@ RhinoSpatial improves its established source categories through real project use
 
 ## Unreleased
 
+### Placement and correctness
+
+- **Shared terrain and elevation caches:** cached terrain rasters and elevation baselines are now kept separate for each open Grasshopper definition. Two definitions covering the same site with different terrain sources no longer sample each other's survey or baseline, in either load order. Changing the terrain source drops the previous raster right away, so a failed replacement cannot leave buildings or OSM layers silently sampling the old survey; the established elevation baseline is retained so local heights stay stable. Closing a definition releases its cached terrain and baseline, and a superseded or cancelled terrain solve can no longer publish into the shared cache after a newer solve has started.
+- **Load GeoTIFF:** a failed read is no longer cached. After a transient file or access problem, solving again with the unchanged input reads the image again instead of repeating the cached error.
+
 ### Sources and workflows
 
 - **Spatial Context:** the universal EPSG:3857 fallback (no project SRS or reference metadata provided) is reported as an informational remark in `Status` instead of an orange warning bubble, because it is the designed default rather than a problem; genuine metadata problems still raise warnings. The browser map helper no longer shows the confusing "has not passed a preferred SRS yet" note when no SRS was passed, and its side panel scrolls within itself so opening Manual Copy Values no longer pushes the map down. It also normalizes world-copy longitude intervals before publishing geographic and projected bounds, while genuinely wrapped antimeridian selections are rejected explicitly.

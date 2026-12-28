@@ -106,7 +106,17 @@ namespace RhinoSpatial
                     result = ComputeSafe(requestData);
                 }
 
-                CacheSolveResult(requestData, result);
+                // Failed solves are never cached: a transient read error must
+                // be retried on the next solve with the unchanged input.
+                if (result.MessageLevel == GH_RuntimeMessageLevel.Error)
+                {
+                    _cachedRequestSignature = null;
+                    _cachedResult = null;
+                }
+                else
+                {
+                    CacheSolveResult(requestData, result);
+                }
                 ApplySolveResults(dataAccess, result, requestData.SpatialContext);
             }
             catch (Exception ex)

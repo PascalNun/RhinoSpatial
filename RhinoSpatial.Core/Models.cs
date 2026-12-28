@@ -77,7 +77,13 @@ namespace RhinoSpatial.Core
         Coordinate2D PlacementOrigin,
         bool UseAbsoluteCoordinates,
         Dictionary<string, BoundingBox2D> BoundingBoxesBySrs
-    );
+    )
+    {
+        // Identifies the open study (Grasshopper document) that produced this
+        // context, so process-wide caches can keep identical selections in
+        // separate definitions apart. Null for contexts without an owner.
+        public string? StudyId { get; init; }
+    }
 
     public record WmsImageResult(
         string RequestUrl,

@@ -26,6 +26,7 @@ namespace RhinoSpatial
         private readonly WcsClient _wcsClient = new();
         private bool _lastOpenMapRequest;
         private Guid _mapSession;
+        private string? _studyId;
         private CancellationTokenSource? _mapLoadCancellation;
         private string _mapReferenceIdentity = string.Empty;
         private SpatialContextHelperHost.SpatialContextSelection _persistedSelection = new(
@@ -69,6 +70,7 @@ namespace RhinoSpatial
         public override void AddedToDocument(GH_Document document)
         {
             base.AddedToDocument(document);
+            _studyId = SpatialStudyIdentity.ForDocument(document);
             SpatialContextHelperHost.RemoveSession(_mapSession);
             SpatialContextHelperHost.SelectionChanged -= HandleSelectionChanged;
             _mapSession = Guid.NewGuid();
@@ -274,7 +276,7 @@ namespace RhinoSpatial
                 resolvedBoundingBox!,
                 TryGetBoundingBox(selection.BoundingBox4326),
                 BuildBoundingBoxesBySrs(selection),
-                requestData.UseAbsoluteCoordinates);
+                requestData.UseAbsoluteCoordinates) with { StudyId = _studyId };
 
             return new SolveResults
             {

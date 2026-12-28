@@ -21,6 +21,8 @@
     <Compile Include="RhinoSpatial/Google3dTilesTileDescriptor.cs" Link="Google3dTilesTileDescriptor.cs" />
     <Compile Include="RhinoSpatial/SpatialContextHelperHost.cs" Link="SpatialContextHelperHost.cs" />
     <Compile Include="RhinoSpatial/SpatialElevationBaselineCache.cs" Link="SpatialElevationBaselineCache.cs" />
+    <Compile Include="RhinoSpatial/SpatialTerrainCache.cs" Link="SpatialTerrainCache.cs" />
+    <Compile Include="RhinoSpatial/SpatialSolveGate.cs" Link="SpatialSolveGate.cs" />
   </ItemGroup>
 
   <ItemGroup>

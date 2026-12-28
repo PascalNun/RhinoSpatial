@@ -252,11 +252,6 @@ namespace RhinoSpatial
                 boundingBox.MaxY - placementOrigin.Y);
         }
 
-        public static string CreateSpatialContextKey(SpatialContext2D spatialContext)
-        {
-            return SpatialContextIdentity.CreateKey(spatialContext);
-        }
-
         public static bool DoBoundingBoxesIntersect(BoundingBox2D left, BoundingBox2D right)
         {
             return left.MinX <= right.MaxX &&

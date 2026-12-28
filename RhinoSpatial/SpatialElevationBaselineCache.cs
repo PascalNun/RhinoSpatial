@@ -5,7 +5,14 @@ namespace RhinoSpatial
 {
     internal static class SpatialElevationBaselineCache
     {
-        private static readonly ConcurrentDictionary<string, double> BaselinesByContext = new();
+        // Outer key is the owning study (empty for contexts without one), so
+        // identical selections in separate definitions never share a baseline.
+        private static readonly ConcurrentDictionary<string, ConcurrentDictionary<string, double>> BaselinesByStudy = new();
+
+        private static ConcurrentDictionary<string, double> StudyBaselines(SpatialContext2D spatialContext)
+        {
+            return BaselinesByStudy.GetOrAdd(spatialContext.StudyId ?? string.Empty, _ => new ConcurrentDictionary<string, double>());
+        }
 
         public static double ResolveOrStore(SpatialContext2D spatialContext, double candidateBaseline)
         {
@@ -23,19 +30,20 @@ namespace RhinoSpatial
                 return 0.0;
             }
 
+            var baselines = StudyBaselines(spatialContext);
             var contextKey = SpatialContextIdentity.CreateKey(spatialContext);
-            if (BaselinesByContext.TryGetValue(contextKey, out var existingBaseline))
+            if (baselines.TryGetValue(contextKey, out var existingBaseline))
             {
                 return existingBaseline;
             }
 
-            if (BaselinesByContext.TryAdd(contextKey, candidateBaseline))
+            if (baselines.TryAdd(contextKey, candidateBaseline))
             {
                 storedCandidate = true;
                 return candidateBaseline;
             }
 
-            return BaselinesByContext[contextKey];
+            return baselines[contextKey];
         }
 
         public static bool TryGet(SpatialContext2D spatialContext, out double elevationBaseline)
@@ -47,13 +55,31 @@ namespace RhinoSpatial
                 return false;
             }
 
-            var contextKey = SpatialContextIdentity.CreateKey(spatialContext);
-            return BaselinesByContext.TryGetValue(contextKey, out elevationBaseline);
+            return BaselinesByStudy.TryGetValue(spatialContext.StudyId ?? string.Empty, out var baselines) &&
+                baselines.TryGetValue(SpatialContextIdentity.CreateKey(spatialContext), out elevationBaseline);
         }
 
         internal static void Remove(SpatialContext2D spatialContext)
         {
-            BaselinesByContext.TryRemove(SpatialContextIdentity.CreateKey(spatialContext), out _);
+            if (BaselinesByStudy.TryGetValue(spatialContext.StudyId ?? string.Empty, out var baselines))
+            {
+                baselines.TryRemove(SpatialContextIdentity.CreateKey(spatialContext), out _);
+            }
+        }
+
+        internal static void RemoveStudy(string studyId)
+        {
+            BaselinesByStudy.TryRemove(studyId, out _);
+        }
+
+        internal static int StoredEntryCount
+        {
+            get
+            {
+                var count = 0;
+                foreach (var baselines in BaselinesByStudy.Values) count += baselines.Count;
+                return count;
+            }
         }
     }
 }

@@ -85,6 +85,9 @@ jobs:
       - name: Check context sessions and project units
         run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- context-state-check
 
+      - name: Check terrain and elevation cache isolation
+        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- terrain-cache-check
+
       - name: Check service reliability
         run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- reliability-check
 
