@@ -251,6 +251,53 @@ internal static class Lod2AtomChecks
                 Require(handler.Count("https://fixture.test/selected.zip") == before + 1, "Concurrent solve downloaded twice.");
                 Require(results.Count(result => result[0].UsedCache) == 1, "Concurrent writer did not reuse cache.");
             });
+
+            // Terrain ATOM: a feed with valid GeoRSS bounds but no EPSG category
+            // must still load a GeoTIFF using the CRS embedded in the file.
+            await Check("terrain ATOM acquires CRS from TIFF when feed has bounds but no CRS category", async () =>
+            {
+                var terrainDirectory = Path.Combine(Path.GetTempPath(), "rhinospatial-terrain-atom-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    var cog = LowCompatibilityFixtures.Cog(size: 64, terrain: true, masks: false);
+                    var terrainZip = Zip(cog, "dem.tif");
+                    // The COG fixture is north-up: tiepoint (392000, 5820000) at pixel (0,0),
+                    // so bounds are (392000, 5819936) to (392064, 5820000) for size 64.
+                    // Feed entry has GeoRSS bounds in EPSG:25833 but no category element,
+                    // so NativeSrs is empty. The GeoTIFF itself carries EPSG:25833.
+                    handler.Xml("https://fixture.test/terrain-nocrs", Header +
+                        "<entry><title>dem</title><updated>2026-01-01T00:00:00Z</updated>" +
+                        "<georss:where><gml:Envelope srsName='urn:ogc:def:crs:EPSG::25833'>" +
+                        "<gml:lowerCorner>392000 5819936</gml:lowerCorner>" +
+                        "<gml:upperCorner>392064 5820000</gml:upperCorner>" +
+                        "</gml:Envelope></georss:where>" +
+                        "<link rel='enclosure' type='application/zip' href='dem.zip'/></entry></feed>");
+                    handler.Bytes("https://fixture.test/dem.zip", terrainZip);
+
+                    var terrainContext = Context("EPSG:25833", new BoundingBox2D(392010, 5819950, 392050, 5819990));
+                    var loader = new TerrainAtomLoader(http, terrainDirectory);
+                    var result = await loader.TryLoadAsync("https://fixture.test/terrain-nocrs", terrainContext);
+                    Require(result is not null, "Terrain ATOM with no feed CRS returned null.");
+                    Require(result!.Raster.SrsName == "EPSG:25833", $"Expected EPSG:25833 from TIFF, got '{result.Raster.SrsName}'.");
+                    Require(result.Raster.Width > 0 && result.Raster.Height > 0, "Terrain raster is empty.");
+
+                    // Text formats without a feed CRS must still fail with the text-specific diagnostic.
+                    handler.Xml("https://fixture.test/terrain-text-nocrs", Header +
+                        "<entry><title>grid</title><updated>2026-01-01T00:00:00Z</updated>" +
+                        "<georss:where><gml:Envelope srsName='urn:ogc:def:crs:EPSG::25833'>" +
+                        "<gml:lowerCorner>392000 5819936</gml:lowerCorner>" +
+                        "<gml:upperCorner>392064 5820000</gml:upperCorner>" +
+                        "</gml:Envelope></georss:where>" +
+                        "<link rel='enclosure' type='application/zip' href='grid.zip'/></entry></feed>");
+                    var asc = "ncols 2\nnrows 2\nxllcorner 392000\nyllcorner 5819936\ncellsize 10\n100 110\n120 130\n";
+                    handler.Bytes("https://fixture.test/grid.zip", Zip(asc, "grid.asc"));
+                    var textLoader = new TerrainAtomLoader(http, terrainDirectory);
+                    await ThrowsAsync(() => textLoader.TryLoadAsync("https://fixture.test/terrain-text-nocrs", terrainContext),
+                        "Terrain text downloads require an unambiguous source CRS");
+                }
+                finally { if (Directory.Exists(terrainDirectory)) Directory.Delete(terrainDirectory, recursive: true); }
+            });
+
             Console.WriteLine($"All {checks} ATOM checks passed.");
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
@@ -293,6 +340,17 @@ internal static class Lod2AtomChecks
         using var bytes = new MemoryStream();
         using (var archive = new ZipArchive(bytes, ZipArchiveMode.Create, leaveOpen: true))
         using (var writer = new StreamWriter(archive.CreateEntry(name).Open())) writer.Write(content);
+        return bytes.ToArray();
+    }
+
+    private static byte[] Zip(byte[] content, string name)
+    {
+        using var bytes = new MemoryStream();
+        using (var archive = new ZipArchive(bytes, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using var entry = archive.CreateEntry(name).Open();
+            entry.Write(content, 0, content.Length);
+        }
         return bytes.ToArray();
     }
 

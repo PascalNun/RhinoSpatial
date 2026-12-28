@@ -183,6 +183,88 @@ namespace RhinoSpatial.Core
             { GeoTransform = geo with { C = corner.X, F = corner.Y } };
         }
 
+        // Reads exactly the samples a full read followed by
+        // TerrainRasterMosaic.Crop would keep for the window. The crop indices
+        // are computed from the original sample origin and dimensions with the
+        // same arithmetic as the mosaic crop, and the returned origin and
+        // affine coefficients are derived from those original indices, so the
+        // result matches the full-read crop bit for bit. Returns null when the
+        // window does not overlap the raster.
+        public static TerrainRasterData? ReadRasterCrop(
+            string filePath,
+            string coverageId,
+            string srsName,
+            BoundingBox2D window,
+            CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            TiffWarningSuppression.EnsureInstalled();
+            using var tiff = Tiff.Open(filePath, "r");
+            if (tiff is null)
+            {
+                throw new InvalidOperationException($"Failed to open GeoTIFF: {filePath}");
+            }
+
+            var metadata = ReadSourceMetadata(tiff, filePath, srsName, enforceFullRasterBudget: false);
+            var geo = metadata.Geo?.GeoTransform
+                ?? throw new InvalidDataException("Windowed terrain reads require embedded georeferencing or a world file.");
+            geo.Validate();
+
+            // Full-read placement, identical to ReadRaster.
+            var origin = geo.At(0.5, 0.5);
+            var offsetX = new Coordinate2D(geo.A, geo.D);
+            var offsetY = new Coordinate2D(geo.B, geo.E);
+            TerrainRasterMosaic.ValidateGrid(metadata.Width, metadata.Height, offsetX, offsetY);
+
+            // Non-overlap is rejected before any elevation decode, like the
+            // general window reader; pixel coordinates are corner-based.
+            var corners = new[]
+            {
+                geo.Pixel(window.MinX, window.MinY), geo.Pixel(window.MinX, window.MaxY),
+                geo.Pixel(window.MaxX, window.MinY), geo.Pixel(window.MaxX, window.MaxY)
+            };
+            var minPixelX = corners.Min(p => p.X);
+            var maxPixelX = corners.Max(p => p.X);
+            var minPixelY = corners.Min(p => p.Y);
+            var maxPixelY = corners.Max(p => p.Y);
+            if (maxPixelX <= 0 || minPixelX >= metadata.Width || maxPixelY <= 0 || minPixelY >= metadata.Height)
+            {
+                return null;
+            }
+
+            var (x0, y0, x1, y1) = TerrainRasterMosaic.CropIndices(origin, offsetX.X, -offsetY.Y, metadata.Width, metadata.Height, window);
+            var width = x1 - x0 + 1;
+            var height = y1 - y0 + 1;
+            TerrainRasterMosaic.ValidateCropSize(width, height);
+
+            var elevations = new float[width * height];
+            var buffer = new byte[metadata.Layout.BufferSize];
+            if (metadata.Layout.Tiled)
+            {
+                ReadTiledWindow(tiff, metadata, x0, y0, x1, y1, buffer, elevations, width, token);
+            }
+            else
+            {
+                ReadScanlineWindow(tiff, metadata, x0, y0, x1, y1, buffer, elevations, width, token);
+            }
+
+            // Origin and affine coefficients come from the original indices with
+            // the same expressions as the mosaic crop.
+            var corner = geo.At(x0, y0);
+            token.ThrowIfCancellationRequested();
+            return new TerrainRasterData(
+                coverageId,
+                metadata.Geo?.SrsName ?? srsName,
+                width,
+                height,
+                new Coordinate2D(origin.X + x0 * offsetX.X, origin.Y + y0 * offsetY.Y),
+                offsetX,
+                offsetY,
+                metadata.NoData,
+                elevations)
+            { GeoTransform = geo with { C = corner.X, F = corner.Y } };
+        }
+
         private static void ReadScanlineWindow(
             Tiff tiff,
             SourceMetadata metadata,

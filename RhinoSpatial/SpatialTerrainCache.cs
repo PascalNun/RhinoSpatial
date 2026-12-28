@@ -7,6 +7,7 @@ namespace RhinoSpatial
     internal static class SpatialTerrainCache
     {
         private sealed record Entry(
+            string SourceSignature,
             string TerrainSrs,
             BoundingBox2D BoundingBox,
             TerrainRasterData Raster,
@@ -16,6 +17,14 @@ namespace RhinoSpatial
         // identical selections in separate definitions never share a raster.
         private static readonly ConcurrentDictionary<string, ConcurrentDictionary<string, Entry>> EntriesByStudy = new();
 
+        // Studies closed by document removal; an in-flight solve must not
+        // repopulate their entries after the caches were released.
+        private static readonly ConcurrentDictionary<string, byte> ClosedStudies = new();
+
+        // Serializes store/evict against study close so a closing document
+        // cannot be repopulated between the closed-check and the write.
+        private static readonly object SyncRoot = new();
+
         private static ConcurrentDictionary<string, Entry> StudyEntries(SpatialContext2D spatialContext)
         {
             return EntriesByStudy.GetOrAdd(spatialContext.StudyId ?? string.Empty, _ => new ConcurrentDictionary<string, Entry>());
@@ -23,26 +32,71 @@ namespace RhinoSpatial
 
         public static void Store(
             SpatialContext2D spatialContext,
+            string sourceSignature,
             string terrainSrs,
             BoundingBox2D boundingBox,
             TerrainRasterData raster,
             double elevationBase)
         {
-            var key = SpatialContextIdentity.CreateKey(spatialContext);
-            StudyEntries(spatialContext)[key] = new Entry(raster.GeoTransform is null ? terrainSrs : raster.SrsName, raster.GeoTransform?.Bounds(raster.Width,raster.Height) ?? boundingBox, raster, elevationBase);
+            lock (SyncRoot)
+            {
+                if (ClosedStudies.ContainsKey(spatialContext.StudyId ?? string.Empty)) return;
+                var key = SpatialContextIdentity.CreateKey(spatialContext);
+                StudyEntries(spatialContext)[key] = new Entry(sourceSignature, raster.GeoTransform is null ? terrainSrs : raster.SrsName, raster.GeoTransform?.Bounds(raster.Width,raster.Height) ?? boundingBox, raster, elevationBase);
+            }
+        }
+
+        // Drops the entry when it was stored for a different source than the
+        // current request. Comparing per entry (not per component) means
+        // revisiting an earlier area after a survey switch cannot revive the
+        // old survey's raster.
+        public static void RemoveIfSourceChanged(SpatialContext2D spatialContext, string sourceSignature)
+        {
+            lock (SyncRoot)
+            {
+                if (EntriesByStudy.TryGetValue(spatialContext.StudyId ?? string.Empty, out var entries) &&
+                    entries.TryGetValue(SpatialContextIdentity.CreateKey(spatialContext), out var entry) &&
+                    !string.Equals(entry.SourceSignature, sourceSignature, StringComparison.Ordinal))
+                {
+                    entries.TryRemove(SpatialContextIdentity.CreateKey(spatialContext), out _);
+                }
+            }
         }
 
         public static void Remove(SpatialContext2D spatialContext)
         {
-            if (EntriesByStudy.TryGetValue(spatialContext.StudyId ?? string.Empty, out var entries))
+            lock (SyncRoot)
             {
-                entries.TryRemove(SpatialContextIdentity.CreateKey(spatialContext), out _);
+                if (EntriesByStudy.TryGetValue(spatialContext.StudyId ?? string.Empty, out var entries))
+                {
+                    entries.TryRemove(SpatialContextIdentity.CreateKey(spatialContext), out _);
+                }
             }
         }
 
         public static void RemoveStudy(string studyId)
         {
-            EntriesByStudy.TryRemove(studyId, out _);
+            lock (SyncRoot)
+            {
+                EntriesByStudy.TryRemove(studyId, out _);
+            }
+        }
+
+        public static void CloseStudy(string studyId)
+        {
+            lock (SyncRoot)
+            {
+                ClosedStudies[studyId] = 0;
+                EntriesByStudy.TryRemove(studyId, out _);
+            }
+        }
+
+        internal static void ReopenStudy(string studyId)
+        {
+            lock (SyncRoot)
+            {
+                ClosedStudies.TryRemove(studyId, out _);
+            }
         }
 
         internal static int StoredEntryCount

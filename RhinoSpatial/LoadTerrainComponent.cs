@@ -21,7 +21,11 @@ namespace RhinoSpatial
         private readonly TerrainAtomLoader _atom = new();
         private readonly GlobalSkadiTerrainClient _globalTerrainClient = new();
         private readonly SpatialSolveGate _solveGate = new();
-        private string? _storedSourceSignature;
+
+        // Signature of the request that currently owns publication. Written
+        // inside the solve-gate lock in BeginSolve and read inside TryPublish
+        // actions, which hold the same lock.
+        private string _requestSourceSignature = string.Empty;
 
         public class SolveResults
         {
@@ -83,7 +87,8 @@ namespace RhinoSpatial
                 if (CancelToken.IsCancellationRequested) return;
                 if (!GetSolveResults(dataAccess, out var results))
                 {
-                    results = ComputeWithDeadlineAsync(requestData with { Generation = _solveGate.CurrentGeneration }, CancelToken).GetAwaiter().GetResult();
+                    var generation = BeginSolve(requestData);
+                    results = ComputeWithDeadlineAsync(requestData with { Generation = generation }, CancelToken).GetAwaiter().GetResult();
                 }
 
                 if (CancelToken.IsCancellationRequested) return;
@@ -134,17 +139,19 @@ namespace RhinoSpatial
         private int BeginSolve(RequestData requestData)
         {
             var sourceSignature = string.Join("\n", requestData.Sources.Select(source => source.BaseUrl + "|" + source.CoverageId));
-            if (_storedSourceSignature is not null &&
-                !string.Equals(_storedSourceSignature, sourceSignature, StringComparison.Ordinal))
+            // Advance the generation first, then evict, both under the gate
+            // lock: an in-flight solve is stale before any cache state changes,
+            // and no publish can interleave between the two steps. Eviction
+            // compares the stored entry's signature, so revisiting an earlier
+            // area after a survey switch cannot revive the old raster. The
+            // shared elevation baseline stays untouched to keep local Z stable.
+            lock (SpatialStudyLifetime.Sync)
             {
-                // The survey changed. Drop the previous raster so a failed
-                // replacement cannot leave other layers sampling it; the
-                // shared elevation baseline stays untouched to keep local Z stable.
-                SpatialTerrainCache.Remove(requestData.SpatialContext);
+                var generation = _solveGate.BeginSolve();
+                _requestSourceSignature = sourceSignature;
+                SpatialTerrainCache.RemoveIfSourceChanged(requestData.SpatialContext, sourceSignature);
+                return generation;
             }
-
-            _storedSourceSignature = sourceSignature;
-            return _solveGate.BeginSolve();
         }
 
         private async Task<SolveResults> ComputeWithDeadlineAsync(RequestData requestData, CancellationToken caller)
@@ -199,12 +206,9 @@ namespace RhinoSpatial
             {
                 var remote = await new CogReader().ReadTerrainAsync(source.BaseUrl, spatialContext, cancellationToken).ConfigureAwait(false);
                 var raster = remote.Raster; var bounds = raster.GeoTransform!.Bounds(raster.Width, raster.Height);
-                var mesh = BuildTerrainMesh(raster, bounds, spatialContext, out var baseline, cancellationToken);
+                var mesh = BuildTerrainMesh(raster, bounds, spatialContext, out var baseline, cancellationToken, generation);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (_solveGate.IsCurrent(generation))
-                {
-                    SpatialTerrainCache.Store(spatialContext, raster.SrsName, bounds, raster, baseline);
-                }
+                _solveGate.TryStoreTerrain(spatialContext, generation, _requestSourceSignature, raster.SrsName, bounds, raster, baseline);
                 return new SolveResults
                 {
                     TerrainMeshes = new List<Mesh> { mesh },
@@ -244,12 +248,9 @@ namespace RhinoSpatial
                 finally { System.Threading.Volatile.Write(ref progressActive, 0); }
                 if (atom is not null)
                 {
-                    var terrain = BuildTerrainMesh(atom.Raster, atom.Bounds, spatialContext, out var baseline, cancellationToken);
+                    var terrain = BuildTerrainMesh(atom.Raster, atom.Bounds, spatialContext, out var baseline, cancellationToken, generation);
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (_solveGate.IsCurrent(generation))
-                    {
-                        SpatialTerrainCache.Store(spatialContext, atom.Raster.SrsName, atom.Bounds, atom.Raster, baseline);
-                    }
+                    _solveGate.TryStoreTerrain(spatialContext, generation, _requestSourceSignature, atom.Raster.SrsName, atom.Bounds, atom.Raster, baseline);
                     return new SolveResults
                     {
                         TerrainMeshes = new List<Mesh> { terrain },
@@ -305,17 +306,13 @@ namespace RhinoSpatial
                     coverage.Raster,
                     requestBoundingBox,
                     spatialContext,
-                    out var elevationBase, cancellationToken);
+                    out var elevationBase, cancellationToken, generation);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (_solveGate.IsCurrent(generation))
-                {
-                    SpatialTerrainCache.Store(
-                        spatialContext,
-                        description.NativeSrs,
-                        requestBoundingBox,
-                        coverage.Raster,
-                        elevationBase);
-                }
+                _solveGate.TryStoreTerrain(spatialContext, generation, _requestSourceSignature,
+                    description.NativeSrs,
+                    requestBoundingBox,
+                    coverage.Raster,
+                    elevationBase);
                 var status = BuildStatusMessage(coverageId, spatialContext.UseAbsoluteCoordinates, coverage.UsedCachedFile)
                     + BuildMissingElevationNote(coverage.Raster, cancellationToken);
 
@@ -367,18 +364,14 @@ namespace RhinoSpatial
 
             var raster = TerrainRasterReader.ReadRaster(source.BaseUrl, coverageId, rasterInfo.SrsName, cancellationToken);
 
-            var mesh = BuildTerrainMesh(raster, rasterInfo.BoundingBox, spatialContext, out var elevationBase, cancellationToken);
+            var mesh = BuildTerrainMesh(raster, rasterInfo.BoundingBox, spatialContext, out var elevationBase, cancellationToken, generation);
 
             cancellationToken.ThrowIfCancellationRequested();
-            if (_solveGate.IsCurrent(generation))
-            {
-                SpatialTerrainCache.Store(
-                    spatialContext,
-                    rasterInfo.SrsName,
-                    rasterInfo.BoundingBox,
-                    raster,
-                    elevationBase);
-            }
+            _solveGate.TryStoreTerrain(spatialContext, generation, _requestSourceSignature,
+                rasterInfo.SrsName,
+                rasterInfo.BoundingBox,
+                raster,
+                elevationBase);
 
             return new SolveResults
             {
@@ -424,18 +417,14 @@ namespace RhinoSpatial
                 };
             }
 
-            var mesh = BuildTerrainMesh(readResult.Raster, readResult.BoundingBox, spatialContext, out var elevationBase, cancellationToken);
+            var mesh = BuildTerrainMesh(readResult.Raster, readResult.BoundingBox, spatialContext, out var elevationBase, cancellationToken, generation);
 
             cancellationToken.ThrowIfCancellationRequested();
-            if (_solveGate.IsCurrent(generation))
-            {
-                SpatialTerrainCache.Store(
-                    spatialContext,
-                    readResult.SourceSrs,
-                    readResult.BoundingBox,
-                    readResult.Raster,
-                    elevationBase);
-            }
+            _solveGate.TryStoreTerrain(spatialContext, generation, _requestSourceSignature,
+                readResult.SourceSrs,
+                readResult.BoundingBox,
+                readResult.Raster,
+                elevationBase);
 
             return new SolveResults
             {
@@ -486,17 +475,13 @@ namespace RhinoSpatial
                 raster,
                 spatialContext.Wgs84BoundingBox,
                 spatialContext,
-                out var elevationBase, cancellationToken);
+                out var elevationBase, cancellationToken, generation);
             cancellationToken.ThrowIfCancellationRequested();
-            if (_solveGate.IsCurrent(generation))
-            {
-                SpatialTerrainCache.Store(
-                    spatialContext,
-                    raster.SrsName,
-                    spatialContext.Wgs84BoundingBox,
-                    raster,
-                    elevationBase);
-            }
+            _solveGate.TryStoreTerrain(spatialContext, generation, _requestSourceSignature,
+                raster.SrsName,
+                spatialContext.Wgs84BoundingBox,
+                raster,
+                elevationBase);
             var status = BuildStatusMessage(raster.CoverageId, spatialContext.UseAbsoluteCoordinates, false)
                 + BuildMissingElevationNote(raster, cancellationToken)
                 + " The built-in fallback is intended for quick context; use explicit terrain for project-grade elevation.";
@@ -563,11 +548,12 @@ namespace RhinoSpatial
             return new BoundingBox2D(minX, minY, maxX, maxY);
         }
 
-        private static Mesh BuildTerrainMesh(
+        private Mesh BuildTerrainMesh(
             TerrainRasterData raster,
             BoundingBox2D sampleBounds,
             SpatialContext2D spatialContext,
-            out double elevationBase, CancellationToken cancellationToken)
+            out double elevationBase, CancellationToken cancellationToken,
+            int generation)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var candidateBase = spatialContext.UseAbsoluteCoordinates ? 0.0 : ResolveElevationBase(raster, cancellationToken);
@@ -578,9 +564,17 @@ namespace RhinoSpatial
                 Math.Clamp(InternalGridSize, 64, DefaultMaxGridSizeLimit),
                 candidateBase, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            elevationBase = spatialContext.UseAbsoluteCoordinates
-                ? 0.0
-                : SpatialElevationBaselineCache.ResolveOrStore(spatialContext, candidateBase);
+            if (spatialContext.UseAbsoluteCoordinates)
+            {
+                elevationBase = 0.0;
+            }
+            else
+            {
+                // The baseline write is ownership-checked under the solve gate;
+                // a superseded or closed-study solve only reads the established
+                // value, so it cannot establish shared state of its own.
+                elevationBase = _solveGate.ResolveBaseline(spatialContext, generation, candidateBase);
+            }
             var elevationAdjustment = candidateBase - elevationBase;
             var mesh = new Mesh();
             foreach (var vertex in data.Vertices)

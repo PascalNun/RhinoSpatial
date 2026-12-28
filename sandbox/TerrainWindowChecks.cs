@@ -130,15 +130,51 @@ internal static class TerrainWindowChecks
             }
             catch (OperationCanceledException) { count++; Console.WriteLine("PASS Cancelled windowed reads stop."); }
 
-            // The ATOM loader path (window read + border, then the existing crop)
-            // produces exactly what the previous full read + crop produced.
+            // The ATOM loader crop path produces exactly what a full read plus
+            // the mosaic crop produces.
             var expected = TerrainRasterMosaic.Crop(full, bounds);
-            var windowed = TerrainRasterReader.ReadRasterWindow(tiled, "tiled", Srs, bounds, 1, CancellationToken.None)!;
-            var actual = TerrainRasterMosaic.Crop(windowed, bounds);
-            Require(actual.Width == expected.Width && actual.Height == expected.Height &&
-                SameSamples(actual.Elevations, expected.Elevations) && actual.Origin == expected.Origin &&
-                actual.GeoTransform == expected.GeoTransform,
-                "The windowed ATOM path reproduces the cropped mosaic exactly.");
+            var actual = TerrainRasterReader.ReadRasterCrop(tiled, "tiled", Srs, bounds, CancellationToken.None);
+            Require(actual is not null && SameRaster(actual, expected),
+                "The ATOM crop read reproduces the full-read crop exactly.");
+
+            // Decimal 10 cm grids: a study boundary that hits a sample center
+            // must crop identically through the full read and the windowed ATOM
+            // crop path. Rebasing the origin onto a window first used to shift
+            // the floating-point floor/ceil by one sample.
+            var decimalGeo = new RasterGeoTransform(0.1, 0, 392000.05, 0, -0.1, 5820000.15);
+            var decimalTif = Path.Combine(directory, "decimal.tif");
+            WriteDem(decimalTif, 40, 40, decimalGeo, tiled: true, tile: 16, Compression.NONE, holes: false);
+            var decimalFull = TerrainRasterReader.ReadRaster(decimalTif, "decimal", Srs);
+            var negativeGeo = new RasterGeoTransform(0.1, 0, -12.05, 0, -0.1, -0.15);
+            var negativeTif = Path.Combine(directory, "negative.tif");
+            WriteDem(negativeTif, 40, 40, negativeGeo, tiled: false, tile: 0, Compression.DEFLATE, holes: false);
+            var negativeFull = TerrainRasterReader.ReadRaster(negativeTif, "negative", Srs);
+
+            BoundingBox2D WindowOnCenters(TerrainRasterData grid, double col0, double row0, double col1, double row1)
+            {
+                // row0 is the top row (larger Y); fractional columns/rows sit
+                // between sample centers.
+                var x0 = grid.Origin.X + col0 * grid.OffsetVectorX.X;
+                var x1 = grid.Origin.X + col1 * grid.OffsetVectorX.X;
+                var yTop = grid.Origin.Y + row0 * grid.OffsetVectorY.Y;
+                var yBottom = grid.Origin.Y + row1 * grid.OffsetVectorY.Y;
+                return new BoundingBox2D(x0, yBottom, x1, yTop);
+            }
+
+            void CheckDecimalCrop(string label, string path, TerrainRasterData grid, BoundingBox2D window)
+            {
+                var expectedCrop = TerrainRasterMosaic.Crop(grid, window);
+                var actualCrop = TerrainRasterReader.ReadRasterCrop(path, "decimal", Srs, window, CancellationToken.None);
+                Require(actualCrop is not null && SameRaster(actualCrop, expectedCrop),
+                    $"{label}: the ATOM crop read matches the full-read crop exactly.");
+                var rebased = TerrainRasterReader.ReadRasterWindow(path, "decimal", Srs, window, 1, CancellationToken.None)!;
+                var legacyCrop = TerrainRasterMosaic.Crop(rebased, window);
+                Console.WriteLine($"EVIDENCE {label}: full-read crop {expectedCrop.Width}x{expectedCrop.Height} at {expectedCrop.Origin.X},{expectedCrop.Origin.Y}; rebased window crop {legacyCrop.Width}x{legacyCrop.Height} at {legacyCrop.Origin.X},{legacyCrop.Origin.Y}.");
+            }
+
+            CheckDecimalCrop("decimal grid X boundary", decimalTif, decimalFull, WindowOnCenters(decimalFull, 2, 2, 10, 17));
+            CheckDecimalCrop("decimal grid Y boundary", decimalTif, decimalFull, WindowOnCenters(decimalFull, 1, 2, 9, 18));
+            CheckDecimalCrop("negative decimal grid", negativeTif, negativeFull, WindowOnCenters(negativeFull, 2, 2, 10, 17));
 
             // Evidence: a small window in a large raster must not allocate or
             // decode like a full read. Numbers are reported, not asserted as
@@ -165,6 +201,12 @@ internal static class TerrainWindowChecks
 
     private static bool SameSamples(float[] a, float[] b) =>
         a.Length == b.Length && a.Zip(b).All(p => p.First.Equals(p.Second));
+
+    private static bool SameRaster(TerrainRasterData a, TerrainRasterData b) =>
+        a.Width == b.Width && a.Height == b.Height && a.Origin == b.Origin &&
+        a.OffsetVectorX == b.OffsetVectorX && a.OffsetVectorY == b.OffsetVectorY &&
+        a.GeoTransform == b.GeoTransform && a.NoDataValue == b.NoDataValue &&
+        SameSamples(a.Elevations, b.Elevations);
 
     private static (long Ms, long Bytes) Measure(Func<object?> read)
     {

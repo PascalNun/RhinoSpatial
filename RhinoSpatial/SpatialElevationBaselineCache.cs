@@ -9,6 +9,14 @@ namespace RhinoSpatial
         // identical selections in separate definitions never share a baseline.
         private static readonly ConcurrentDictionary<string, ConcurrentDictionary<string, double>> BaselinesByStudy = new();
 
+        // Studies closed by document removal; an in-flight solve must not
+        // re-establish their baselines after the caches were released.
+        private static readonly ConcurrentDictionary<string, byte> ClosedStudies = new();
+
+        // Serializes baseline writes against study close (same ordering as the
+        // terrain cache: solve gate lock first, then this lock).
+        private static readonly object SyncRoot = new();
+
         private static ConcurrentDictionary<string, double> StudyBaselines(SpatialContext2D spatialContext)
         {
             return BaselinesByStudy.GetOrAdd(spatialContext.StudyId ?? string.Empty, _ => new ConcurrentDictionary<string, double>());
@@ -30,20 +38,28 @@ namespace RhinoSpatial
                 return 0.0;
             }
 
-            var baselines = StudyBaselines(spatialContext);
-            var contextKey = SpatialContextIdentity.CreateKey(spatialContext);
-            if (baselines.TryGetValue(contextKey, out var existingBaseline))
+            lock (SyncRoot)
             {
-                return existingBaseline;
-            }
+                if (ClosedStudies.ContainsKey(spatialContext.StudyId ?? string.Empty))
+                {
+                    return candidateBaseline;
+                }
 
-            if (baselines.TryAdd(contextKey, candidateBaseline))
-            {
-                storedCandidate = true;
-                return candidateBaseline;
-            }
+                var baselines = StudyBaselines(spatialContext);
+                var contextKey = SpatialContextIdentity.CreateKey(spatialContext);
+                if (baselines.TryGetValue(contextKey, out var existingBaseline))
+                {
+                    return existingBaseline;
+                }
 
-            return baselines[contextKey];
+                if (baselines.TryAdd(contextKey, candidateBaseline))
+                {
+                    storedCandidate = true;
+                    return candidateBaseline;
+                }
+
+                return baselines[contextKey];
+            }
         }
 
         public static bool TryGet(SpatialContext2D spatialContext, out double elevationBaseline)
@@ -61,15 +77,38 @@ namespace RhinoSpatial
 
         internal static void Remove(SpatialContext2D spatialContext)
         {
-            if (BaselinesByStudy.TryGetValue(spatialContext.StudyId ?? string.Empty, out var baselines))
+            lock (SyncRoot)
             {
-                baselines.TryRemove(SpatialContextIdentity.CreateKey(spatialContext), out _);
+                if (BaselinesByStudy.TryGetValue(spatialContext.StudyId ?? string.Empty, out var baselines))
+                {
+                    baselines.TryRemove(SpatialContextIdentity.CreateKey(spatialContext), out _);
+                }
             }
         }
 
         internal static void RemoveStudy(string studyId)
         {
-            BaselinesByStudy.TryRemove(studyId, out _);
+            lock (SyncRoot)
+            {
+                BaselinesByStudy.TryRemove(studyId, out _);
+            }
+        }
+
+        internal static void CloseStudy(string studyId)
+        {
+            lock (SyncRoot)
+            {
+                ClosedStudies[studyId] = 0;
+                BaselinesByStudy.TryRemove(studyId, out _);
+            }
+        }
+
+        internal static void ReopenStudy(string studyId)
+        {
+            lock (SyncRoot)
+            {
+                ClosedStudies.TryRemove(studyId, out _);
+            }
         }
 
         internal static int StoredEntryCount

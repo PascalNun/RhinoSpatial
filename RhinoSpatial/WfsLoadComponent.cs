@@ -99,8 +99,13 @@ namespace RhinoSpatial
                     result = ComputeSafe(requestData);
                 }
 
-                if (CancelToken.IsCancellationRequested) return;
+                if (CancelToken.IsCancellationRequested)
+                {
+                    Message = "Cancelled";
+                    return;
+                }
 
+                Message = string.Empty;
                 if (!string.IsNullOrWhiteSpace(result.Status) && result.MessageLevel.HasValue)
                 {
                     AddRuntimeMessage(result.MessageLevel.Value, result.Status);

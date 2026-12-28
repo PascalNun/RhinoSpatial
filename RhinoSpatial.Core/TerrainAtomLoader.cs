@@ -25,26 +25,28 @@ public sealed class TerrainAtomLoader
                 var extension = Path.GetExtension(file).ToLowerInvariant();
                 if (extension is not (".tif" or ".tiff" or ".asc" or ".csv" or ".xyz")) continue;
                 progress?.Invoke("Reading terrain " + Path.GetFileName(download.Tile.Url.LocalPath));
-                var srs = download.Tile.NativeSrs;
                 TerrainRasterData raster;
-                var bounds = Lod2AtomFeedReader.TransformBounds(new AtomSpatialExtent(context.ResolvedSrs, context.RequestBoundingBox), srs);
+                string srs;
+                BoundingBox2D bounds;
                 if (extension is ".tif" or ".tiff")
                 {
+                    // The GeoTIFF carries its own CRS; the feed category may be absent.
                     var metadata = GeoTiffReader.ReadImageInfo(file);
                     srs = metadata.SrsName;
                     bounds = Lod2AtomFeedReader.TransformBounds(new AtomSpatialExtent(context.ResolvedSrs, context.RequestBoundingBox), srs);
-                    // Decode only the blocks intersecting the selection; the crop
-                    // below trims the border and keeps the mosaic identical.
-                    raster = TerrainRasterReader.ReadRasterWindow(file, Path.GetFileName(file), srs, bounds, borderSamples: 1, cancellationToken)
+                    // The crop indices come from the original sample grid, so the
+                    // windowed read matches a full read plus mosaic crop exactly.
+                    raster = TerrainRasterReader.ReadRasterCrop(file, Path.GetFileName(file), srs, bounds, cancellationToken)
                         ?? throw new InvalidDataException($"Terrain tile '{Path.GetFileName(file)}' does not overlap the selected Spatial Context.");
                 }
                 else
                 {
+                    srs = download.Tile.NativeSrs;
                     if (string.IsNullOrWhiteSpace(srs))
                         throw new InvalidDataException("Terrain text downloads require an unambiguous source CRS in the ATOM category metadata.");
-                    raster = TerrainTextGridReader.ReadWindow(file, Path.GetFileName(file), srs, bounds, cancellationToken).Raster;
+                    bounds = Lod2AtomFeedReader.TransformBounds(new AtomSpatialExtent(context.ResolvedSrs, context.RequestBoundingBox), srs);
+                    raster = TerrainRasterMosaic.Crop(TerrainTextGridReader.ReadWindow(file, Path.GetFileName(file), srs, bounds, cancellationToken).Raster, bounds);
                 }
-                raster = TerrainRasterMosaic.Crop(raster, bounds);
                 samples += (long)raster.Width * raster.Height;
                 if (samples > 8388608) throw new InvalidOperationException("Terrain ATOM windows exceed eight million source samples; select a smaller area.");
                 rasters.Add(raster);
@@ -61,12 +63,38 @@ public sealed class TerrainAtomLoader
 public static class TerrainRasterMosaic
 {
     private const int MaximumCells = 4194304;
-    private static void Validate(TerrainRasterData raster)
+
+    public static void ValidateGrid(int width, int height, Coordinate2D offsetX, Coordinate2D offsetY)
     {
-        if (raster.Width < 2 || raster.Height < 2 || raster.OffsetVectorX.X <= 0 || raster.OffsetVectorY.Y >= 0 ||
-            Math.Abs(raster.OffsetVectorX.Y) > 1e-9 || Math.Abs(raster.OffsetVectorY.X) > 1e-9)
+        if (width < 2 || height < 2 || offsetX.X <= 0 || offsetY.Y >= 0 ||
+            Math.Abs(offsetX.Y) > 1e-9 || Math.Abs(offsetY.X) > 1e-9)
             throw new InvalidDataException("Terrain ATOM mosaics require regular north-up grids with at least 2x2 samples.");
     }
+
+    private static void Validate(TerrainRasterData raster) =>
+        ValidateGrid(raster.Width, raster.Height, raster.OffsetVectorX, raster.OffsetVectorY);
+
+    // Sample indices a window keeps on a regular north-up grid. Shared by the
+    // mosaic crop and the windowed TIFF reader so both compute identical
+    // indices from the original sample origin; rebasing the origin onto a
+    // window first changes floating-point floor/ceil when a boundary hits a
+    // sample center. stepY is the positive downward row spacing.
+    public static (int X0, int Y0, int X1, int Y1) CropIndices(
+        Coordinate2D origin, double stepX, double stepY, int width, int height, BoundingBox2D window)
+    {
+        var x0 = Math.Clamp((int)Math.Floor((window.MinX - origin.X) / stepX), 0, width - 1);
+        var x1 = Math.Clamp((int)Math.Ceiling((window.MaxX - origin.X) / stepX), 0, width - 1);
+        var y0 = Math.Clamp((int)Math.Floor((origin.Y - window.MaxY) / stepY), 0, height - 1);
+        var y1 = Math.Clamp((int)Math.Ceiling((origin.Y - window.MinY) / stepY), 0, height - 1);
+        return (x0, y0, x1, y1);
+    }
+
+    public static void ValidateCropSize(int width, int height)
+    {
+        if (width < 2 || height < 2 || (long)width * height > MaximumCells)
+            throw new InvalidDataException("Terrain window has fewer than 2x2 or more than four million samples; adjust the selected area.");
+    }
+
     public static BoundingBox2D Bounds(TerrainRasterData raster) => new(raster.Origin.X,
         raster.Origin.Y + (raster.Height - 1) * raster.OffsetVectorY.Y,
         raster.Origin.X + (raster.Width - 1) * raster.OffsetVectorX.X, raster.Origin.Y);
@@ -74,13 +102,9 @@ public static class TerrainRasterMosaic
     public static TerrainRasterData Crop(TerrainRasterData raster, BoundingBox2D window)
     {
         Validate(raster);
-        var x0 = Math.Clamp((int)Math.Floor((window.MinX - raster.Origin.X) / raster.OffsetVectorX.X), 0, raster.Width - 1);
-        var x1 = Math.Clamp((int)Math.Ceiling((window.MaxX - raster.Origin.X) / raster.OffsetVectorX.X), 0, raster.Width - 1);
-        var y0 = Math.Clamp((int)Math.Floor((raster.Origin.Y - window.MaxY) / -raster.OffsetVectorY.Y), 0, raster.Height - 1);
-        var y1 = Math.Clamp((int)Math.Ceiling((raster.Origin.Y - window.MinY) / -raster.OffsetVectorY.Y), 0, raster.Height - 1);
+        var (x0, y0, x1, y1) = CropIndices(raster.Origin, raster.OffsetVectorX.X, -raster.OffsetVectorY.Y, raster.Width, raster.Height, window);
         var width = x1 - x0 + 1; var height = y1 - y0 + 1;
-        if (width < 2 || height < 2 || (long)width * height > MaximumCells)
-            throw new InvalidDataException("Terrain window has fewer than 2x2 or more than four million samples; adjust the selected area.");
+        ValidateCropSize(width, height);
         var samples = new float[width * height];
         for (var row = 0; row < height; row++) Array.Copy(raster.Elevations, (row + y0) * raster.Width + x0, samples, row * width, width);
         var geo = raster.GeoTransform;

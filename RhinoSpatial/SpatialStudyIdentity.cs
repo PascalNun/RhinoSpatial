@@ -29,7 +29,9 @@ namespace RhinoSpatial
             }
 
             SubscribeOnce();
-            return Holders.GetValue(document, _ => new StudyHolder()).Id;
+            var id = Holders.GetValue(document, _ => new StudyHolder()).Id;
+            SpatialStudyLifetime.OpenStudy(id);
+            return id;
         }
 
         private static void SubscribeOnce()
@@ -54,8 +56,7 @@ namespace RhinoSpatial
             }
 
             Holders.Remove(document);
-            SpatialTerrainCache.RemoveStudy(holder.Id);
-            SpatialElevationBaselineCache.RemoveStudy(holder.Id);
+            SpatialStudyLifetime.CloseStudy(holder.Id);
         }
     }
 }

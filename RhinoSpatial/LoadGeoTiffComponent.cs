@@ -90,6 +90,7 @@ namespace RhinoSpatial
 
                 if (TryGetCachedSolveResult(requestData, out var cachedResult))
                 {
+                    Message = string.Empty;
                     ApplySolveResults(dataAccess, cachedResult, requestData.SpatialContext);
                     return;
                 }
@@ -106,7 +107,11 @@ namespace RhinoSpatial
                     result = ComputeSafe(requestData);
                 }
 
-                if (CancelToken.IsCancellationRequested) return;
+                if (CancelToken.IsCancellationRequested)
+                {
+                    Message = "Cancelled";
+                    return;
+                }
 
                 // Failed solves are never cached: a transient read error must
                 // be retried on the next solve with the unchanged input.
@@ -119,6 +124,7 @@ namespace RhinoSpatial
                 {
                     CacheSolveResult(requestData, result);
                 }
+                Message = string.Empty;
                 ApplySolveResults(dataAccess, result, requestData.SpatialContext);
             }
             catch (Exception ex)
