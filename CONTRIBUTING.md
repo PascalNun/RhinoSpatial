@@ -65,6 +65,7 @@ dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- lod2-a
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- source-compatibility-check
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- medium-compatibility-check
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- low-compatibility-check
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- remote-bigtiff-check
 git diff --check
 ```
 

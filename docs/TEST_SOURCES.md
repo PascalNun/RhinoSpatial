@@ -187,7 +187,7 @@ core features or release blockers.
 - **OGC API Features**
   Connect an API landing page, a collection URL or a GeoJSON items URL to `Load WFS`. Check that features spanning multiple pages load. The client uses the shared area and transforms returned features into the context.
 - **Cloud Optimized GeoTIFF**
-  The reader requests byte ranges for the selected area of a classic TIFF image or elevation grid. Stable representations, byte/time/allocation limits, usable overviews, masks, NoData and header-only references are tested; BigTIFF and unsupported layouts remain explicit limitations.
+  The reader requests byte ranges for the selected area of a classic TIFF image or elevation grid. Stable representations, byte/time/allocation limits, usable overviews, masks, NoData and header-only references are tested. Little-endian BigTIFF, including directories and tiles above 4 GiB, is covered by `remote-bigtiff-check`; big-endian BigTIFF and unsupported layouts remain explicit limitations.
 
 ## Probe commands
 
@@ -326,8 +326,8 @@ dotnet run --project RhinoSpatial.Sandbox.csproj -c Release -- correctness-check
 
 The checks cover missing row/tile data, valid compressed and edge-tile reads,
 NoData, local BigTIFF, allocation guards, polygon interiors and islands,
-coordinate identifiers, axis conventions and retained AdV source heights. Service cancellation is covered by the reliability suite below. Native host/unit checks, windowed
-local raster reads and remote BigTIFF remain follow-up work.
+coordinate identifiers, axis conventions and retained AdV source heights. Service cancellation is covered by the reliability suite below. Native host/unit checks and windowed
+local raster reads remain follow-up work. Update on `main` — 2026-12-29: bounded remote little-endian BigTIFF is implemented and covered by `remote-bigtiff-check`; big-endian BigTIFF remains an explicit limitation.
 
 ## Service reliability validation (2026-11-02)
 

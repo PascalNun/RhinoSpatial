@@ -124,9 +124,12 @@ Prioritize sources that remove a manual step across several projects.
    grid to select intersecting files. Compare automatic selection with a
    manual download across a tile boundary. Keep manual import available
    when placement cannot be established. See the [provider review](technical/BUILDING_DOWNLOAD_PROVIDERS.md).
-2. **Large remote imagery and elevation files.** Test [remote BigTIFF](technical/SERVICE_RELIABILITY.md#proposed-remote-bigtiff-support)
-   with a small selection beyond the 4 GiB boundary. Verify that only the
+2. **Large remote imagery and elevation files.** Bounded remote little-endian
+   BigTIFF is implemented on `main`, including directories and tiles beyond the
+   4 GiB boundary; the `remote-bigtiff-check` suite verifies that only the
    required ranges are read and that a changed file triggers a fresh request.
+   Big-endian BigTIFF remains an explicit limitation. Remaining work is native
+   Rhino verification against a real large remote source.
 3. **Additional formats.** Extend [building formats](technical/BUILDING_AND_IMAGE_FORMATS.md)
    and [GeoPackage support](technical/REMOTE_RASTERS_AND_GEOPACKAGE.md) when
    a reproducible project file demonstrates a gap. Add the smallest useful

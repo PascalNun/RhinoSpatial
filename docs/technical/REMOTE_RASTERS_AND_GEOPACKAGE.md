@@ -18,10 +18,10 @@ placement and NoData. Status reports resolution and transferred bytes. A remote
 TIFF reference reads geospatial headers without decoding pixels; saved map
 selections take precedence.
 
-Ambiguous unreferenced overview grids are skipped. Remote BigTIFF is unsupported
-by the current preflight; the pinned library can decode basic local BigTIFF.
-The distinction and test evidence are documented in
-[reader validation](READER_VALIDATION.md).
+Ambiguous unreferenced overview grids are skipped. Little-endian remote
+BigTIFF is supported with the same bounded range reads, including directories
+and tiles above 4 GiB; big-endian BigTIFF is rejected with a named diagnostic.
+The `remote-bigtiff-check` suite records the test evidence.
 
 ## GeoPackage features
 

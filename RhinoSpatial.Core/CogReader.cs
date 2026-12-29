@@ -360,21 +360,69 @@ public sealed class CogReader
         );
     }
 
+    private readonly record struct TiffLayout(bool LittleEndian, bool BigTiff);
+
+    private static TiffLayout ReadLayout(HttpRangeStream stream)
+    {
+        var header = ReadBytes(stream, 0, 8, "Truncated TIFF header.");
+        var little = header[0] == 73 && header[1] == 73;
+        var big = header[0] == 77 && header[1] == 77;
+        if (!little && !big)
+            throw new InvalidDataException("Invalid TIFF byte-order marker.");
+        var magic = little
+            ? BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(2, 2))
+            : BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(2, 2));
+        if (magic == 42)
+            return new TiffLayout(little, false);
+        if (magic != 43)
+            throw new InvalidDataException($"Unsupported TIFF header version {magic}.");
+        // BigTIFF header: bytes 4-5 hold the offset size, 6-7 are reserved,
+        // 8-15 hold the first directory offset.
+        var offsetSize = little
+            ? BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(4, 2))
+            : BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(4, 2));
+        var reserved = little
+            ? BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(6, 2))
+            : BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(6, 2));
+        if (offsetSize != 8 || reserved != 0)
+            throw new InvalidDataException("Invalid BigTIFF header offset size or reserved field.");
+        if (!little)
+            throw new InvalidDataException(
+                "Big-endian BigTIFF is not supported by the remote reader; use a little-endian BigTIFF or a classic TIFF COG."
+            );
+        return new TiffLayout(little, true);
+    }
+
+    private static ulong ReadUInt(Span<byte> bytes, bool little, int size) =>
+        (size, little) switch
+        {
+            (2, true) => BinaryPrimitives.ReadUInt16LittleEndian(bytes),
+            (2, false) => BinaryPrimitives.ReadUInt16BigEndian(bytes),
+            (4, true) => BinaryPrimitives.ReadUInt32LittleEndian(bytes),
+            (4, false) => BinaryPrimitives.ReadUInt32BigEndian(bytes),
+            (8, true) => BinaryPrimitives.ReadUInt64LittleEndian(bytes),
+            (8, false) => BinaryPrimitives.ReadUInt64BigEndian(bytes),
+            _ => throw new InvalidDataException("Unsupported TIFF field width."),
+        };
+
     private static Tiff Open(HttpRangeStream stream)
     {
-        var header = new byte[4];
-        if (stream.Read(header, 0, 4) != 4)
-            throw new InvalidDataException("Truncated TIFF header.");
-        stream.Position = 0;
-        var magic = header[0] == 73 ? header[2] | header[3] << 8 : header[2] << 8 | header[3];
-        if (magic == 43)
-            throw new InvalidDataException(
-                "BigTIFF is not supported by this decoder; use a classic TIFF COG."
-            );
-        var firstOffset =
-            header[0] == 73
-                ? BinaryPrimitives.ReadUInt32LittleEndian(ReadBytes(stream, 4, 4))
-                : BinaryPrimitives.ReadUInt32BigEndian(ReadBytes(stream, 4, 4));
+        var layout = ReadLayout(stream);
+        long firstOffset;
+        if (layout.BigTiff)
+        {
+            var rest = ReadBytes(stream, 8, 8, "Truncated BigTIFF header.");
+            var offset = ReadUInt(rest.AsSpan(0, 8), layout.LittleEndian, 8);
+            if (offset > long.MaxValue)
+                throw new InvalidDataException("BigTIFF directory offset exceeds the supported range.");
+            firstOffset = (long)offset;
+        }
+        else
+        {
+            var header = ReadBytes(stream, 0, 8, "Truncated TIFF header.");
+            firstOffset = (long)ReadUInt(header.AsSpan(4, 4), layout.LittleEndian, 4);
+        }
+
         PreflightDirectory(stream, firstOffset);
         stream.Position = 0;
         TiffWarningSuppression.EnsureInstalled();
@@ -626,61 +674,85 @@ public sealed class CogReader
     }
 
     // Bound TIFF field allocations before handing a directory to the decoder.
+    // Covers the classic and BigTIFF directory layouts with checked 64-bit
+    // arithmetic; the pinned decoder still performs the actual decode.
     private static long PreflightDirectory(HttpRangeStream stream, long offset)
     {
-        var little = ReadBytes(stream, 0, 2)[0] == 73;
-        if (offset < 8 || offset > stream.Length - 2)
-            throw new InvalidDataException("Invalid TIFF directory offset.");
-        var countBytes = ReadBytes(stream, offset, 2);
-        var count = little
-            ? BinaryPrimitives.ReadUInt16LittleEndian(countBytes)
-            : BinaryPrimitives.ReadUInt16BigEndian(countBytes);
+        var layout = ReadLayout(stream);
+        var countSize = layout.BigTiff ? 8 : 2;
+        var entrySize = layout.BigTiff ? 20 : 12;
+        var nextSize = layout.BigTiff ? 8 : 4;
+        var countFieldSize = layout.BigTiff ? 8 : 4;
+        var valueOffset = layout.BigTiff ? 12 : 8;
+        var valueSize = layout.BigTiff ? 8 : 4;
+        var inlineMax = layout.BigTiff ? 8u : 4u;
+        var headerSize = layout.BigTiff ? 16 : 8;
+        if (offset < headerSize || offset > stream.Length - countSize)
+            throw new InvalidDataException(
+                layout.BigTiff ? "Invalid BigTIFF directory offset." : "Invalid TIFF directory offset."
+            );
+        var countBytes = ReadBytes(stream, offset, countSize);
+        var count = ReadUInt(countBytes, layout.LittleEndian, countSize);
         if (count > 1024)
             throw new InvalidDataException("Remote TIFF directory exceeds 1024 tags.");
-        var entries = ReadBytes(stream, offset + 2, checked(count * 12 + 4));
+        var entries = ReadBytes(
+            stream,
+            offset + countSize,
+            checked((int)(count * (ulong)entrySize + (ulong)nextSize))
+        );
         long total = 0;
-        for (var i = 0; i < count; i++)
+        for (var i = 0; i < (int)count; i++)
         {
-            var entry = entries.AsSpan(i * 12, 12);
-            var type = little
-                ? BinaryPrimitives.ReadUInt16LittleEndian(entry.Slice(2, 2))
-                : BinaryPrimitives.ReadUInt16BigEndian(entry.Slice(2, 2));
-            var n = little
-                ? BinaryPrimitives.ReadUInt32LittleEndian(entry.Slice(4, 4))
-                : BinaryPrimitives.ReadUInt32BigEndian(entry.Slice(4, 4));
+            var entry = entries.AsSpan(i * entrySize, entrySize);
+            var type = (ushort)ReadUInt(entry.Slice(2, 2), layout.LittleEndian, 2);
+            var n = ReadUInt(entry.Slice(4, countFieldSize), layout.LittleEndian, countFieldSize);
             var size = type switch
             {
                 1 or 2 or 6 or 7 => 1,
                 3 or 8 => 2,
                 4 or 9 or 11 or 13 => 4,
                 5 or 10 or 12 => 8,
+                16 or 17 or 18 when layout.BigTiff => 8,
                 _ => throw new InvalidDataException("Unsupported TIFF field type."),
             };
-            var bytes = (long)n * size;
-            total += bytes;
-            if (bytes > 8 * 1024 * 1024 || total > 16 * 1024 * 1024)
+            if (n > (ulong)long.MaxValue / (ulong)size)
                 throw new InvalidDataException(
                     "Remote TIFF directory exceeds its field allocation budget."
                 );
-            if (bytes > 4)
+            var bytes = n * (ulong)size;
+            if (bytes > 8 * 1024 * 1024)
+                throw new InvalidDataException(
+                    "Remote TIFF directory exceeds its field allocation budget."
+                );
+            total += (long)bytes;
+            if (total > 16 * 1024 * 1024)
+                throw new InvalidDataException(
+                    "Remote TIFF directory exceeds its field allocation budget."
+                );
+            if (bytes > inlineMax)
             {
-                var location = little
-                    ? BinaryPrimitives.ReadUInt32LittleEndian(entry.Slice(8, 4))
-                    : BinaryPrimitives.ReadUInt32BigEndian(entry.Slice(8, 4));
-                if (location > stream.Length - bytes)
+                var location = ReadUInt(
+                    entry.Slice(valueOffset, valueSize),
+                    layout.LittleEndian,
+                    valueSize
+                );
+                if (location > (ulong)stream.Length || bytes > (ulong)stream.Length - location)
                     throw new InvalidDataException("TIFF field points outside the remote file.");
+                if (location > long.MaxValue)
+                    throw new InvalidDataException("TIFF field offset exceeds the supported range.");
             }
         }
-        var tail = entries.AsSpan(count * 12, 4);
-        return little
-            ? BinaryPrimitives.ReadUInt32LittleEndian(tail)
-            : BinaryPrimitives.ReadUInt32BigEndian(tail);
+        var tail = entries.AsSpan((int)count * entrySize, nextSize);
+        var next = ReadUInt(tail, layout.LittleEndian, nextSize);
+        if (next > long.MaxValue)
+            throw new InvalidDataException("TIFF directory offset exceeds the supported range.");
+        return (long)next;
     }
 
-    private static byte[] ReadBytes(HttpRangeStream stream, long offset, int length)
+    private static byte[] ReadBytes(HttpRangeStream stream, long offset, int length, string? message = null)
     {
         if (offset < 0 || offset > stream.Length - length)
-            throw new InvalidDataException("Truncated TIFF directory.");
+            throw new InvalidDataException(message ?? "Truncated TIFF directory.");
         var saved = stream.Position;
         try
         {

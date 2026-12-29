@@ -207,13 +207,27 @@ Raw source caching remains independent of placed geometry.
 
 The `terrain-window-check` suite compares windowed and full reads across north-up, rotated, sheared, tiled, compressed-strip, NoData, border, edge, non-overlap and cancellation cases, and pins the ATOM crop equivalence. On a 2048x2048 float32 tiled fixture, a 128x128-sample window measured about 1 ms and 0.75 MB allocated against 27-34 ms and 17.5 MB for the full read, decoding at most 9 of 64 tiles. These are managed allocations on the reading thread, not a native memory guarantee.
 
-## Proposed remote BigTIFF support
+## Remote BigTIFF support
 
-The pinned LibTiff already passes a tiny local BigTIFF test. That does not prove remote tiled imagery/elevation, masks, overviews or offsets above 4 GiB. Begin with a feasibility fixture using the pinned library and existing range stream; change a dependency only if that probe demonstrates a need.
+Little-endian remote BigTIFF is supported with the same bounded range reads as
+classic TIFF. The header/directory preflight validates the BigTIFF layout —
+offset size and reserved fields, 64-bit counts and offsets with checked
+arithmetic, directory cycles, file bounds and metadata-allocation limits —
+before handing directories to the pinned LibTiff decoder, which reads
+little-endian BigTIFF including directories and tiles above 4 GiB. Big-endian
+BigTIFF is rejected with a named diagnostic because the pinned decoder cannot
+open it; big-endian classic TIFF remains supported. Range, representation,
+time, byte and output budgets are unchanged, and there is no whole-file
+download fallback.
 
-Extend the bounded header/directory preflight for the [BigTIFF layout](https://libtiff.gitlab.io/libtiff/specification/bigtiff.html), retaining LibTiff as the decoder. Validate offset size and reserved fields, 64-bit counts/offsets, checked arithmetic, directory cycles, file bounds and metadata-allocation limits before handing directories to the decoder. Keep existing range, representation-validator, time and output budgets. Do not add a whole-file download fallback.
-
-Use a sparse virtual HTTP fixture with selected blocks above 4 GiB, without allocating or downloading a multi-gigabyte file. Test both byte orders, supported image/DEM tiles, masks/overviews, header-only references, malicious counts, truncation, mutation, cancellation and range refusal. Retain classic-TIFF coverage. Correct the current remote error's implication that the decoder itself cannot read BigTIFF; diagnostics should name the actual unsupported path or layout.
+The `remote-bigtiff-check` suite covers sparse virtual fixtures with
+directories and tiles above 4 GiB (no multi-gigabyte allocation or transfer),
+little- and big-endian layouts, image and elevation tiles, internal masks,
+overviews, header-only references, malicious counts, truncation, directory
+cycles, representation mutation, cancellation and range refusal, plus
+classic-TIFF controls. A feasibility probe against the pinned library
+confirmed 64-bit directory and tile offsets decode byte-exactly above 4 GiB
+before the preflight was extended.
 
 ## Validation and measurements
 

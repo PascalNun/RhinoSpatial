@@ -279,7 +279,8 @@ usable overviews/intersecting tiles, preserves masks/NoData and writes only the
 selected PNG window. Status reports resolution, request count and transferred
 bytes. The existing mesh/material/image-path outputs retain affine placement,
 UV clipping and localization. Remote inputs revalidate on a new solve. Reference
-Source reads headers only; saved selections retain priority. BigTIFF, striped
+Source reads headers only; saved selections retain priority. Little-endian
+BigTIFF is read with the same bounded ranges; big-endian BigTIFF, striped
 files, unsupported masks/codecs and range refusal return explicit errors. See
 [the complete budgets and recipes](../examples/REMOTE_RASTERS_AND_GEOPACKAGE.md).
 
@@ -745,8 +746,11 @@ returns an error instead of silently removing points.
 
 See [reader integrity and validation](technical/READER_INTEGRITY.md).
 
-Remote BigTIFF remains unsupported by the COG reader. A basic probe confirmed
-that the shipped decoder can read BigTIFF; bounded 64-bit remote header/directory
-handling is the remaining implementation work, rather than a demonstrated lack
-of basic decoder support. The research separates confirmed cases from proposed
-Rhino units/runtime checks and other follow-ups.
+Remote little-endian BigTIFF is supported: the preflight validates the 64-bit
+header and directory layout with checked arithmetic before the pinned decoder
+reads directories and tiles, including offsets above 4 GiB, within the same
+byte, request and time budgets. Big-endian BigTIFF is rejected with a named
+diagnostic because the pinned decoder cannot open it. The
+`remote-bigtiff-check` suite covers sparse above-4-GiB fixtures, masks,
+overviews, malicious counts, truncation, mutation, cancellation and range
+refusal; see [service reliability](technical/SERVICE_RELIABILITY.md#remote-bigtiff-support).

@@ -106,6 +106,9 @@ jobs:
       - name: Check low-priority compatibility
         run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- low-compatibility-check
 
+      - name: Remote BigTIFF checks
+        run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- remote-bigtiff-check
+
       - name: Check 3D Tiles selection
         run: dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- tiles-selection-check
 

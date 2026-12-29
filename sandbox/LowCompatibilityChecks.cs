@@ -409,7 +409,7 @@ internal static class LowCompatibilityChecks
                 }
             );
             await Check(
-                "BigTIFF has explicit decoder limitation",
+                "Malformed BigTIFF header is rejected with a named diagnostic",
                 async () =>
                 {
                     var big = (byte[])imagery.Clone();
