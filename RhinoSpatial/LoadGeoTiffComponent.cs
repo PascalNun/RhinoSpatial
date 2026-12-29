@@ -193,7 +193,7 @@ namespace RhinoSpatial
             {
                 return new SolveResults
                 {
-                    Status = "The raster footprint does not overlap the selected Spatial Context.",
+                    Status = NoOverlapStatus(rasterInfo),
                     MessageLevel = GH_RuntimeMessageLevel.Warning
                 };
             }
@@ -208,7 +208,7 @@ namespace RhinoSpatial
                 return new SolveResults
                 {
                     ImageFilePath = rasterInfo.LocalFilePath,
-                    Status = $"Loaded GeoTIFF '{Path.GetFileName(rasterInfo.LocalFilePath)}' in {rasterInfo.SrsName}, but it does not overlap the selected Spatial Context area.",
+                    Status = NoOverlapStatus(rasterInfo),
                     MessageLevel = GH_RuntimeMessageLevel.Warning
                 };
             }
@@ -254,11 +254,16 @@ namespace RhinoSpatial
             {
                 return new SolveResults
                 {
-                    Status = ex.Message,
+                    Status = $"Could not load '{Path.GetFileName(requestData.FilePath)}': {ex.Message}",
                     MessageLevel = GH_RuntimeMessageLevel.Error
                 };
             }
         }
+
+        // One honest no-overlap wording for both detection stages: name the
+        // raster, say what is missing and what the user can do next.
+        private static string NoOverlapStatus(GeoReferencedRasterInfo rasterInfo) =>
+            $"No overlap: GeoTIFF '{Path.GetFileName(rasterInfo.LocalFilePath)}' ({rasterInfo.Width}×{rasterInfo.Height}, {rasterInfo.SrsName}) does not intersect the selected Spatial Context area. Move the study area onto the raster footprint or choose a covering source.";
 
         private bool TryGetCachedSolveResult(RequestData requestData, out SolveResults result)
         {
