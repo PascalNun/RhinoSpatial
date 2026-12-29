@@ -298,6 +298,69 @@ internal static class Lod2AtomChecks
                 finally { if (Directory.Exists(terrainDirectory)) Directory.Delete(terrainDirectory, recursive: true); }
             });
 
+            await Check("automatic tile-boundary selection matches manual import of both tiles", async () =>
+            {
+                string BuildingGml(string id, int minX, int minY, int maxX, int maxY) =>
+                    FormattableString.Invariant($$"""
+                    <core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0" xmlns:gml="http://www.opengis.net/gml" xmlns:bldg="http://www.opengis.net/citygml/building/2.0">
+                      <gml:boundedBy><gml:Envelope srsName="EPSG:25833" srsDimension="3"><gml:lowerCorner>{{minX}} {{minY}} 0</gml:lowerCorner><gml:upperCorner>{{maxX}} {{maxY}} 100</gml:upperCorner></gml:Envelope></gml:boundedBy>
+                      <core:cityObjectMember><bldg:Building gml:id="{{id}}"><bldg:boundedBy><bldg:RoofSurface><bldg:lod2MultiSurface><gml:MultiSurface srsName="EPSG:25833" srsDimension="3"><gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList>{{minX}} {{minY}} 20 {{maxX}} {{minY}} 20 {{maxX}} {{maxY}} 20 {{minX}} {{maxY}} 20 {{minX}} {{minY}} 20</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember></gml:MultiSurface></bldg:lod2MultiSurface></bldg:RoofSurface></bldg:boundedBy></bldg:Building></core:cityObjectMember>
+                    </core:CityModel>
+                    """);
+
+                const string envelopeA = "<georss:where><gml:Envelope srsName='EPSG:25833'><gml:lowerCorner>391000 5820000</gml:lowerCorner><gml:upperCorner>391500 5820500</gml:upperCorner></gml:Envelope></georss:where>";
+                const string envelopeB = "<georss:where><gml:Envelope srsName='EPSG:25833'><gml:lowerCorner>391500 5820000</gml:lowerCorner><gml:upperCorner>392000 5820500</gml:upperCorner></gml:Envelope></georss:where>";
+                handler.Xml("https://fixture.test/boundary", Header + TileEntry("boundary-a", envelopeA) + TileEntry("boundary-b", envelopeB) + "</feed>");
+                handler.Bytes("https://fixture.test/boundary-a.zip", Zip(BuildingGml("boundary-a", 391420, 5820100, 391480, 5820160)));
+                handler.Bytes("https://fixture.test/boundary-b.zip", Zip(BuildingGml("boundary-b", 391520, 5820100, 391580, 5820160)));
+
+                var straddling = Context("EPSG:25833", new BoundingBox2D(391400, 5820050, 391600, 5820250));
+                var boundaryClient = new Lod2AtomClient(http, directory);
+                var boundarySelection = (await boundaryClient.TrySelectAsync("https://fixture.test/boundary", straddling))!;
+                Require(boundarySelection.Tiles.Count == 2, "A study area crossing the tile boundary must select both tiles.");
+
+                async Task<List<string>> ReadIds(string filePath, BoundingBox2D filter)
+                {
+                    var ids = new List<string>();
+                    using var archive = ZipFile.OpenRead(filePath);
+                    foreach (var entry in archive.Entries.Where(e => e.FullName.EndsWith(".gml", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        using var stream = entry.Open();
+                        using var reader = new StreamReader(stream);
+                        var gml = await reader.ReadToEndAsync();
+                        ids.AddRange(Lod2GmlReader.ReadBuildings(gml, entry.FullName, filter).Select(b => b.Id));
+                    }
+                    return ids;
+                }
+
+                var downloaded = await boundaryClient.DownloadAsync(boundarySelection);
+                Require(downloaded.Count == 2, "Both boundary tiles must download.");
+                var automatic = new List<string>();
+                foreach (var tile in downloaded)
+                    automatic.AddRange(await ReadIds(tile.FilePath, straddling.RequestBoundingBox));
+
+                // Manual selection: the same two archives imported directly from disk.
+                var manualA = Path.Combine(directory, "manual-a.zip");
+                var manualB = Path.Combine(directory, "manual-b.zip");
+                await File.WriteAllBytesAsync(manualA, Zip(BuildingGml("boundary-a", 391420, 5820100, 391480, 5820160)));
+                await File.WriteAllBytesAsync(manualB, Zip(BuildingGml("boundary-b", 391520, 5820100, 391580, 5820160)));
+                var manual = new List<string>();
+                manual.AddRange(await ReadIds(manualA, straddling.RequestBoundingBox));
+                manual.AddRange(await ReadIds(manualB, straddling.RequestBoundingBox));
+
+                Require(automatic.OrderBy(id => id).SequenceEqual(new[] { "boundary-a", "boundary-b" }),
+                    "Automatic boundary selection returned unexpected buildings: " + string.Join(",", automatic));
+                Require(manual.OrderBy(id => id).SequenceEqual(automatic.OrderBy(id => id)),
+                    "Automatic selection across the tile boundary differs from manual import of both tiles.");
+                Require(handler.Count("https://fixture.test/boundary-a.zip") == 1 && handler.Count("https://fixture.test/boundary-b.zip") == 1,
+                    "Boundary tiles were downloaded more than once.");
+
+                var insideA = Context("EPSG:25833", new BoundingBox2D(391100, 5820050, 391300, 5820250));
+                var insideSelection = (await boundaryClient.TrySelectAsync("https://fixture.test/boundary", insideA))!;
+                Require(insideSelection.Tiles.Count == 1 && insideSelection.Tiles[0].Url.AbsoluteUri.EndsWith("boundary-a.zip", StringComparison.Ordinal),
+                    "An area inside one tile must not select its neighbour.");
+            });
+
             Console.WriteLine($"All {checks} ATOM checks passed.");
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
