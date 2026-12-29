@@ -291,7 +291,7 @@ namespace RhinoSpatial
                     bool ReadLoop(List<Coordinate3D> source)
                     {
                         var points = source;
-                        if (LoD2BoundaryRepair.TryRemoveRetracedSpurs(source, out var cleaned, out _))
+                        if (LoD2BoundaryRepair.TryRemoveRetracedSpurs(source, out var cleaned, out _, token))
                         {
                             points = cleaned;
                             report.RepairedBoundaryCount++;

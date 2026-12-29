@@ -243,6 +243,78 @@ internal static class CorrectnessChecks
                     removed == 1 && cleaned.Count == 3 && cleaned[0] == y && cleaned[1] == x && cleaned[2] == a,
                     "A spur across the ring seam was not removed correctly.");
             });
+            Check("LoD2 linear spur repair matches the reference scan on adversarial rings", () =>
+            {
+                var a = new Coordinate3D(0, 0, 0);
+                var b = new Coordinate3D(4, 0, 0);
+                var c = new Coordinate3D(4, 4, 0);
+                var d = new Coordinate3D(0, 4, 0);
+                var e = new Coordinate3D(2, 2, 0);
+                var adversarial = new[]
+                {
+                    new[] { a, b, c, b, a, d },
+                    new[] { a, b, a, b, a, b, a },
+                    new[] { a, a, a, a, a },
+                    new[] { a, b, a, c, a, d, a, e, a },
+                    new[] { b, c, b, a, d, a },
+                    new[] { a, b, c, d, a, b, c, d },
+                    new[] { a, b, c, d, e, d, c, b, a },
+                    new[] { a, b, a },
+                    new[] { a, b, c },
+                    new[] { a, a, b, a, a }
+                };
+                foreach (var ring in adversarial)
+                {
+                    RequireSameSpurRepair(ring, "adversarial ring [" + string.Join(",", ring.Select(p => $"{p.X},{p.Y}")) + "]");
+                }
+
+                // Random rings over a small coordinate pool force exact repeats,
+                // seam spurs and nested retraces in unpredictable orders.
+                var pool = new[] { a, b, c, d, e, new Coordinate3D(1, 0, 0), new Coordinate3D(0, 1, 0), new Coordinate3D(3, 3, 0) };
+                var random = new Random(20261214);
+                for (var iteration = 0; iteration < 3000; iteration++)
+                {
+                    var ring = new Coordinate3D[random.Next(0, 41)];
+                    for (var i = 0; i < ring.Length; i++)
+                    {
+                        ring[i] = pool[random.Next(pool.Length)];
+                    }
+
+                    RequireSameSpurRepair(ring, $"random ring {iteration}");
+                }
+            });
+            Check("LoD2 linear spur repair is linear on long rings and honors cancellation", () =>
+            {
+                foreach (var size in new[] { 32004, 128004 })
+                {
+                    var ring = LongSpurRing(size, spurEvery: 96);
+                    var referenceWatch = System.Diagnostics.Stopwatch.StartNew();
+                    ReferenceRemoveRetracedSpurs(ring, out var expectedCleaned, out var expectedRemoved);
+                    referenceWatch.Stop();
+                    var linearWatch = System.Diagnostics.Stopwatch.StartNew();
+                    var repaired = LoD2BoundaryRepair.TryRemoveRetracedSpurs(ring, out var actualCleaned, out var actualRemoved);
+                    linearWatch.Stop();
+                    Require(repaired == expectedRemoved > 0 && actualRemoved == expectedRemoved && actualCleaned.SequenceEqual(expectedCleaned),
+                        $"Linear spur repair diverges from the reference on the {size}-vertex ring.");
+                    Require(linearWatch.Elapsed < TimeSpan.FromMilliseconds(500),
+                        $"Linear spur repair took {linearWatch.ElapsedMilliseconds} ms on the {size}-vertex ring (reference {referenceWatch.ElapsedMilliseconds} ms).");
+                    Console.WriteLine($"  spur repair {size} vertices: reference {referenceWatch.ElapsedMilliseconds} ms, linear {linearWatch.ElapsedMilliseconds} ms, {actualRemoved} spurs removed.");
+                }
+
+                using var cancelled = new CancellationTokenSource();
+                cancelled.Cancel();
+                var threw = false;
+                try
+                {
+                    LoD2BoundaryRepair.TryRemoveRetracedSpurs(LongSpurRing(4096, spurEvery: 8), out _, out _, cancelled.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    threw = true;
+                }
+
+                Require(threw, "Spur repair ignored a cancelled token.");
+            });
             Check("LoD2 invalid boundary diagnostics name the actual defect", () =>
             {
                 var reader = new WKTReader();
@@ -295,6 +367,81 @@ internal static class CorrectnessChecks
     private static void Require(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private static void RequireSameSpurRepair(IReadOnlyList<Coordinate3D> ring, string label)
+    {
+        var expected = ReferenceRemoveRetracedSpurs(ring, out var expectedCleaned, out var expectedRemoved);
+        var actual = LoD2BoundaryRepair.TryRemoveRetracedSpurs(ring, out var actualCleaned, out var actualRemoved);
+        Require(expected == actual && expectedRemoved == actualRemoved && expectedCleaned.SequenceEqual(actualCleaned),
+            $"Linear spur repair diverges from the reference scan on {label}.");
+    }
+
+    // Reference copy of the original rescan-from-the-start repair, kept as the
+    // baseline the linear repair must reproduce exactly, including seam and
+    // nested-retrace order.
+    private static bool ReferenceRemoveRetracedSpurs(IReadOnlyList<Coordinate3D> ring, out List<Coordinate3D> cleaned, out int removedSpurs)
+    {
+        cleaned = new List<Coordinate3D>(ring);
+        removedSpurs = 0;
+        if (cleaned.Count > 1 && cleaned[0] == cleaned[^1])
+        {
+            cleaned.RemoveAt(cleaned.Count - 1);
+        }
+
+        var changed = true;
+        while (changed && cleaned.Count >= 3)
+        {
+            changed = false;
+            for (var i = 0; i < cleaned.Count; i++)
+            {
+                var a = cleaned[i];
+                var b = cleaned[(i + 1) % cleaned.Count];
+                var c = cleaned[(i + 2) % cleaned.Count];
+                if (b == a || c != a)
+                {
+                    continue;
+                }
+
+                var first = (i + 1) % cleaned.Count;
+                var second = (i + 2) % cleaned.Count;
+                if (first > second)
+                {
+                    (first, second) = (second, first);
+                }
+
+                cleaned.RemoveAt(second);
+                cleaned.RemoveAt(first);
+                removedSpurs++;
+                changed = true;
+                break;
+            }
+        }
+
+        return removedSpurs > 0;
+    }
+
+    // A long ring with an out-and-back spur planted at a regular interval.
+    private static Coordinate3D[] LongSpurRing(int size, int spurEvery)
+    {
+        var ring = new List<Coordinate3D>(size);
+        var index = 0;
+        while (ring.Count < size)
+        {
+            var point = new Coordinate3D(index % 997, (index / 997) % 997, index % 5);
+            ring.Add(point);
+            index++;
+            if (index % spurEvery == 0 && ring.Count < size)
+            {
+                ring.Add(new Coordinate3D(-1, -1, -1));
+                if (ring.Count < size)
+                {
+                    ring.Add(point);
+                }
+            }
+        }
+
+        return ring.ToArray();
     }
 
     private static void Reject(Action action, string message = "")

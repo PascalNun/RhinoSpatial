@@ -74,6 +74,15 @@ generic conversion failure. The repair and the diagnostics are covered by the
 confirm how many of the six previously unconverted faces the spur repair
 recovers, and the native-versus-managed comparison, remain pending.
 
+Update on `main` — 2026-12-29: the spur repair now runs in linear time in the
+ring size with identical output, verified against the previous scan order on
+3,000 random and adversarial rings plus long rings in the `correctness-check`
+suite (75 cases). In the Release sandbox a 32,004-vertex ring with 326 spurs
+drops from 147 ms to 2 ms and a 128,004-vertex ring with 1,306 spurs from
+541 ms to 8 ms; the repair also honors solve cancellation. The Rhino
+re-measurement of the tile above is still pending and unchanged by this
+sandbox result.
+
 ## First load of a building tile — 2026-12-14
 
 For maintainers comparing builds, use the same local copy of the
