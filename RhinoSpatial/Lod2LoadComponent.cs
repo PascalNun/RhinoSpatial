@@ -24,6 +24,13 @@ namespace RhinoSpatial
         private readonly BuildingApiClient _buildingApi = new();
         private readonly StacBuildingClient _stac = new();
         private readonly CityJsonFeatureApiClient _cityJsonFeatures = new();
+        private readonly SpatialSolveGate _solveGate = new();
+
+        // Component-local lock for slot copy/replace/disposal. Lock order is
+        // SpatialStudyLifetime.Sync before _cacheSync; the study boundary is
+        // only held for short authority checks, never during Brep copies.
+        private readonly object _cacheSync = new();
+        private readonly RepeatCacheSlot<LocalRepeatEntry> _repeatCache;
 
         public class SolveResults
         {
@@ -47,6 +54,8 @@ namespace RhinoSpatial
             public Lod2SourceKind SourceKind { get; init; }
 
             public IReadOnlyList<string>? LocalSourcePaths { get; init; }
+
+            public int SolveGeneration { get; set; }
         }
 
         private sealed record LocalCityGmlCandidate(
@@ -77,6 +86,66 @@ namespace RhinoSpatial
             public GH_Structure<GH_Brep> BrepTree { get; init; } = new();
 
             public RhinoSpatialLod2OutputBuilder.BuildReport BuildReport { get; init; } = null!;
+
+            public double ElevationBase { get; init; }
+        }
+
+        // Everything the local CityGML status message needs except the live
+        // timings and the current context, so a repeat hit can rebuild the same
+        // diagnostics without reparsing the source.
+        private sealed class LocalCityGmlStatusState
+        {
+            public int BuildingCount { get; init; }
+
+            public string SourceLabel { get; init; } = string.Empty;
+
+            public string SourceSrs { get; init; } = string.Empty;
+
+            public bool UseAbsoluteCoordinates { get; init; }
+
+            public BoundingBox2D RequestBoundingBox { get; init; } = null!;
+
+            public long ParsedByteCount { get; init; }
+
+            public string SourcePath { get; init; } = string.Empty;
+
+            public Lod2SourceKind SourceKind { get; init; }
+
+            public int ScannedFileCount { get; init; }
+
+            public int CandidateFileCount { get; init; }
+
+            public int ParsedFileCount { get; init; }
+
+            public int SkippedByBoundsCount { get; init; }
+
+            public int FailedFileCount { get; init; }
+
+            public IReadOnlyList<string> FailedFileNames { get; init; } = Array.Empty<string>();
+
+            public RhinoSpatialLod2OutputBuilder.BuildReport BuildReport { get; init; } = null!;
+        }
+
+        private sealed class LocalCityGmlSolve
+        {
+            public SolveResults Results { get; init; } = null!;
+
+            public LocalCityGmlStatusState? StatusState { get; init; }
+
+            public double ElevationBase { get; init; }
+        }
+
+        // The cache owns its Brep copies; Grasshopper only ever receives
+        // independent duplicates, so downstream changes cannot mutate it.
+        private sealed class LocalRepeatEntry
+        {
+            public GH_Structure<GH_Brep> BrepTree { get; init; } = new();
+
+            public LocalCityGmlStatusState StatusState { get; init; } = null!;
+
+            public int BuildingCount { get; init; }
+
+            public GH_RuntimeMessageLevel? MessageLevel { get; init; }
         }
 
         private enum Lod2SourceKind
@@ -99,6 +168,7 @@ namespace RhinoSpatial
                 "Load aligned LoD2 building geometry for the shared RhinoSpatial spatial context.",
                 "RhinoSpatial", "Sources")
         {
+            _repeatCache = new RepeatCacheSlot<LocalRepeatEntry>(_cacheSync);
             NormalizeComponentLayout();
         }
 
@@ -126,6 +196,20 @@ namespace RhinoSpatial
             NormalizeComponentLayout();
         }
 
+        public override void RemovedFromDocument(GH_Document document)
+        {
+            // Invalidate in-flight solves before releasing the entry, so a late
+            // completion cannot publish after its authority ended.
+            _solveGate.BeginSolve();
+            var removed = _repeatCache.Clear();
+            if (removed is not null)
+            {
+                DisposeBrepTree(removed.BrepTree);
+            }
+
+            base.RemovedFromDocument(document);
+        }
+
         public override bool Read(GH_IReader reader)
         {
             var result = base.Read(reader);
@@ -144,6 +228,10 @@ namespace RhinoSpatial
 
                 if (InPreSolve)
                 {
+                    // The generation begins on the solution thread when the
+                    // request starts, so a superseded request invalidates any
+                    // in-flight store before the background solve publishes.
+                    requestData.SolveGeneration = _solveGate.BeginSolve();
                     var cancellationToken = CancelToken;
                     Task<SolveResults> task = Task.Run(() => ComputeSafe(requestData, cancellationToken), cancellationToken);
                     TaskList.Add(task);
@@ -153,6 +241,7 @@ namespace RhinoSpatial
                 if (CancelToken.IsCancellationRequested) return;
                 if (!GetSolveResults(dataAccess, out SolveResults result))
                 {
+                    requestData.SolveGeneration = _solveGate.BeginSolve();
                     result = ComputeSafe(requestData, CancelToken);
                 }
 
@@ -479,7 +568,147 @@ namespace RhinoSpatial
             return CityJsonReader.IsCityJson(stream);
         }
 
+        // One bounded repeat entry per component serves an unchanged solve of a
+        // normal local CityGML file. The key pins the source revision, selection,
+        // placement, effective elevation baseline and conversion settings; URL
+        // sources never reach this path, so service freshness is unchanged.
+        // Folders, archives and downloaded file lists keep the uncached path
+        // until their revision coverage is proven.
         private SolveResults ComputeLocalCityGmlSource(RequestData requestData, CancellationToken token)
+        {
+            if (requestData.SourceKind != Lod2SourceKind.File || requestData.LocalSourcePaths is not null)
+            {
+                return ComputeLocalCityGmlSourceFresh(requestData, token).Results;
+            }
+
+            var keyWatch = Stopwatch.StartNew();
+            var revision = TryCreateLocalSourceRevision(requestData, token);
+            var baseKey = revision is null
+                ? null
+                : Lod2RepeatKeys.CreateBaseKey("citygml", requestData.SourceKind.ToString(), requestData.LayerName,
+                    revision, Lod2RepeatKeys.CreateContextKey(requestData.SpatialContext));
+            if (baseKey is not null && Lod2RepeatKeys.TryResolveLookupBaseline(requestData.SpatialContext, out var lookupBaseline))
+            {
+                var lookupKey = Lod2RepeatKeys.WithBaseline(baseKey, lookupBaseline);
+                keyWatch.Stop();
+                LocalRepeatEntry? entry = null;
+                GH_Structure<GH_Brep>? reusedTree = null;
+                var copyWatch = Stopwatch.StartNew();
+                try
+                {
+                    lock (_cacheSync)
+                    {
+                        if (_repeatCache.TryGet(lookupKey, out var found) && found is not null)
+                        {
+                            entry = found;
+                            reusedTree = CopyBrepTree(found.BrepTree, token);
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception)
+                {
+                    // A failed copy of the cached tree falls back to a fresh solve.
+                    entry = null;
+                    reusedTree = null;
+                }
+                copyWatch.Stop();
+
+                if (entry is not null && reusedTree is not null)
+                {
+                    var timingsText = $"repeat key {FormatDuration(keyWatch.Elapsed)}, independent result copy {FormatDuration(copyWatch.Elapsed)}";
+                    return ReuseLocalRepeatEntry(entry, reusedTree, requestData, timingsText);
+                }
+            }
+
+            var solve = ComputeLocalCityGmlSourceFresh(requestData, token);
+            TryStoreLocalRepeat(requestData, baseKey, revision, solve, token);
+            return solve.Results;
+        }
+
+        private void TryStoreLocalRepeat(RequestData requestData, string? baseKey, string? revision, LocalCityGmlSolve solve, CancellationToken token)
+        {
+            if (baseKey is null || revision is null || solve.StatusState is null || token.IsCancellationRequested)
+            {
+                return;
+            }
+
+            // Parse failures and dropped source files are never retained; only
+            // deterministic results of fully parsed sources are eligible.
+            if (!Lod2RepeatKeys.IsEligibleForReuse(solve.Results.MessageLevel == GH_RuntimeMessageLevel.Error, solve.StatusState.FailedFileCount))
+            {
+                return;
+            }
+
+            GH_Structure<GH_Brep>? cacheCopy = null;
+            long memory;
+            try
+            {
+                // A source changed during the solve must not be published under
+                // its old revision.
+                if (!string.Equals(TryCreateLocalSourceRevision(requestData, token), revision, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                cacheCopy = CopyBrepTree(solve.Results.BrepTree, token);
+                memory = EstimateBrepMemory(cacheCopy, token);
+            }
+            catch (Exception)
+            {
+                // Caching is best-effort: a cancelled or failed re-stamp, copy or
+                // estimate must not fail the solve itself, and partial copies are
+                // released by CopyBrepTree.
+                if (cacheCopy is not null)
+                {
+                    DisposeBrepTree(cacheCopy);
+                }
+                return;
+            }
+
+            if (!Lod2RepeatKeys.WithinMemoryAdmission(memory))
+            {
+                DisposeBrepTree(cacheCopy);
+                return;
+            }
+
+            var entry = new LocalRepeatEntry
+            {
+                BrepTree = cacheCopy,
+                StatusState = solve.StatusState,
+                BuildingCount = solve.Results.BuildingCount,
+                MessageLevel = solve.Results.MessageLevel
+            };
+            LocalRepeatEntry? replaced = null;
+            var stored = false;
+            lock (SpatialStudyLifetime.Sync)
+            {
+                // Publish only while the study is still open and this solve is
+                // still current; the slot takes the component-local lock inside
+                // this short lifetime guard.
+                var publishAllowed = SpatialStudyLifetime.IsOpen(requestData.SpatialContext.StudyId) &&
+                    _solveGate.IsCurrent(requestData.SolveGeneration);
+                stored = _repeatCache.Store(Lod2RepeatKeys.WithBaseline(baseKey, solve.ElevationBase),
+                    entry, publishAllowed, token, out replaced);
+            }
+
+            if (stored)
+            {
+                if (replaced is not null)
+                {
+                    DisposeBrepTree(replaced.BrepTree);
+                }
+            }
+            else
+            {
+                DisposeBrepTree(cacheCopy);
+            }
+        }
+
+        private LocalCityGmlSolve ComputeLocalCityGmlSourceFresh(RequestData requestData, CancellationToken token)
         {
             var timings = new LocalCityGmlTimings();
             var stopwatch = Stopwatch.StartNew();
@@ -488,10 +717,13 @@ namespace RhinoSpatial
 
             if (candidates.Count == 0)
             {
-                return new SolveResults
+                return new LocalCityGmlSolve
                 {
-                    Status = $"No CityGML/GML/XML building files intersecting the current Spatial Context were found in the LoD2 Source. Scanned {scannedFileCount} candidate file(s); skipped {skippedByBoundsCount} outside the Spatial Context using file bounds. Timings: source scan {FormatDuration(timings.CandidateScan)}.",
-                    MessageLevel = GH_RuntimeMessageLevel.Warning
+                    Results = new SolveResults
+                    {
+                        Status = $"No CityGML/GML/XML building files intersecting the current Spatial Context were found in the LoD2 Source. Scanned {scannedFileCount} candidate file(s); skipped {skippedByBoundsCount} outside the Spatial Context using file bounds. Timings: source scan {FormatDuration(timings.CandidateScan)}.",
+                        MessageLevel = GH_RuntimeMessageLevel.Warning
+                    }
                 };
             }
 
@@ -501,10 +733,13 @@ namespace RhinoSpatial
                 .ToList();
             if (candidateSrsValues.Count > 1)
             {
-                return new SolveResults
+                return new LocalCityGmlSolve
                 {
-                    Status = $"The local LoD2 source contains files with multiple source SRS values ({string.Join(", ", candidateSrsValues)}). Split the source into matching CRS groups for now.",
-                    MessageLevel = GH_RuntimeMessageLevel.Error
+                    Results = new SolveResults
+                    {
+                        Status = $"The local LoD2 source contains files with multiple source SRS values ({string.Join(", ", candidateSrsValues)}). Split the source into matching CRS groups for now.",
+                        MessageLevel = GH_RuntimeMessageLevel.Error
+                    }
                 };
             }
 
@@ -520,10 +755,13 @@ namespace RhinoSpatial
                     ? "none"
                     : string.Join(", ", requestData.SpatialContext.BoundingBoxesBySrs.Keys.OrderBy(key => key));
 
-                return new SolveResults
+                return new LocalCityGmlSolve
                 {
-                    Status = $"The Spatial Context does not include a bounding box for the CityGML source SRS '{sourceSrs}'. Available SRS values: {availableSrs}. If the file uses a different CRS, set the Spatial Context SRS to match or redraw the context with a supported SRS.",
-                    MessageLevel = GH_RuntimeMessageLevel.Error
+                    Results = new SolveResults
+                    {
+                        Status = $"The Spatial Context does not include a bounding box for the CityGML source SRS '{sourceSrs}'. Available SRS values: {availableSrs}. If the file uses a different CRS, set the Spatial Context SRS to match or redraw the context with a supported SRS.",
+                        MessageLevel = GH_RuntimeMessageLevel.Error
+                    }
                 };
             }
 
@@ -572,35 +810,108 @@ namespace RhinoSpatial
                 token);
             timings.BrepOutput = stopwatch.Elapsed;
             var sourceLabel = BuildLocalSourceLabel(requestData.Source, requestData.SourceKind);
+            var statusState = new LocalCityGmlStatusState
+            {
+                BuildingCount = buildings.Count,
+                SourceLabel = sourceLabel,
+                SourceSrs = sourceSrs,
+                UseAbsoluteCoordinates = requestData.SpatialContext.UseAbsoluteCoordinates,
+                RequestBoundingBox = requestBoundingBox,
+                ParsedByteCount = totalByteCount,
+                SourcePath = requestData.Source,
+                SourceKind = requestData.SourceKind,
+                ScannedFileCount = scannedFileCount,
+                CandidateFileCount = candidates.Count,
+                ParsedFileCount = parsedFileCount,
+                SkippedByBoundsCount = skippedByBoundsCount,
+                FailedFileCount = failedFileCount,
+                FailedFileNames = failedFileNames,
+                BuildReport = outputData.BuildReport
+            };
+            GH_RuntimeMessageLevel? messageLevel = buildings.Count == 0
+                ? GH_RuntimeMessageLevel.Warning
+                : HasLod2BuildWarnings(outputData.BuildReport)
+                    ? GH_RuntimeMessageLevel.Remark
+                    : null;
 
+            return new LocalCityGmlSolve
+            {
+                Results = new SolveResults
+                {
+                    BrepTree = outputData.BrepTree,
+                    BuildingCount = buildings.Count,
+                    Status = BuildLocalCityGmlStatusMessage(statusState, FormatLocalTimings(timings), requestData.SpatialContext),
+                    MessageLevel = messageLevel
+                },
+                StatusState = statusState,
+                ElevationBase = outputData.ElevationBase
+            };
+        }
+
+        private SolveResults ReuseLocalRepeatEntry(LocalRepeatEntry entry, GH_Structure<GH_Brep> tree, RequestData requestData, string timingsText)
+        {
+            var status = BuildLocalCityGmlStatusMessage(entry.StatusState, timingsText, requestData.SpatialContext) +
+                " Reused the verified repeat result for the unchanged local source and context; the source was not rescanned, reparsed or rebuilt.";
             return new SolveResults
             {
-                BrepTree = outputData.BrepTree,
-                BuildingCount = buildings.Count,
-                Status = BuildLocalCityGmlStatusMessage(
-                    buildings.Count,
-                    sourceLabel,
-                    sourceSrs,
-                    requestData.SpatialContext.UseAbsoluteCoordinates,
-                    requestData.SpatialContext,
-                    requestBoundingBox,
-                    totalByteCount,
-                    requestData.Source,
-                    requestData.SourceKind,
-                    scannedFileCount,
-                    candidates.Count,
-                    parsedFileCount,
-                    skippedByBoundsCount,
-                    failedFileCount,
-                    failedFileNames,
-                    timings,
-                    outputData.BuildReport),
-                MessageLevel = buildings.Count == 0
-                    ? GH_RuntimeMessageLevel.Warning
-                    : HasLod2BuildWarnings(outputData.BuildReport)
-                        ? GH_RuntimeMessageLevel.Remark
-                        : null
+                BrepTree = tree,
+                BuildingCount = entry.BuildingCount,
+                Status = status,
+                MessageLevel = entry.MessageLevel
             };
+        }
+
+        private static GH_Structure<GH_Brep> CopyBrepTree(GH_Structure<GH_Brep> source, CancellationToken token)
+        {
+            var copy = new GH_Structure<GH_Brep>();
+            try
+            {
+                for (var i = 0; i < source.PathCount; i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var path = source.Paths[i];
+                    copy.EnsurePath(path);
+                    foreach (var item in source.Branches[i])
+                    {
+                        copy.Append(new GH_Brep(item.Value.DuplicateBrep()), path);
+                    }
+                }
+
+                return copy;
+            }
+            catch
+            {
+                // A cancelled or failed copy must not leak the Breps already duplicated.
+                DisposeBrepTree(copy);
+                throw;
+            }
+        }
+
+        private static long EstimateBrepMemory(GH_Structure<GH_Brep> tree, CancellationToken token)
+        {
+            long total = 0;
+            foreach (GH_Brep item in tree.AllData(true))
+            {
+                token.ThrowIfCancellationRequested();
+                total += (long)item.Value.MemoryEstimate();
+            }
+
+            return total;
+        }
+
+        private static void DisposeBrepTree(GH_Structure<GH_Brep> tree)
+        {
+            foreach (GH_Brep item in tree.AllData(true))
+            {
+                item.Value.Dispose();
+            }
+        }
+
+        private string? TryCreateLocalSourceRevision(RequestData requestData, CancellationToken token)
+        {
+            // The repeat cache is scoped to one normal local file; folders,
+            // archives and downloaded file lists never reach this key.
+            return Lod2RepeatKeys.CreateRevision(new[] { requestData.Source }, token);
         }
 
         private SolveResults ComputeSafe(RequestData requestData, CancellationToken cancellationToken)
@@ -805,7 +1116,8 @@ namespace RhinoSpatial
             return new Lod2OutputData
             {
                 BrepTree = brepTree,
-                BuildReport = buildReport
+                BuildReport = buildReport,
+                ElevationBase = elevationBase
             };
         }
 
@@ -931,56 +1243,42 @@ namespace RhinoSpatial
         }
 
         private static string BuildLocalCityGmlStatusMessage(
-            int buildingCount,
-            string sourceLabel,
-            string sourceSrs,
-            bool useAbsoluteCoordinates,
-            SpatialContext2D spatialContext,
-            BoundingBox2D requestBoundingBox,
-            long parsedByteCount,
-            string sourcePath,
-            Lod2SourceKind sourceKind,
-            int scannedFileCount,
-            int candidateFileCount,
-            int parsedFileCount,
-            int skippedByBoundsCount,
-            int failedFileCount,
-            IReadOnlyList<string> failedFileNames,
-            LocalCityGmlTimings timings,
-            RhinoSpatialLod2OutputBuilder.BuildReport buildReport)
+            LocalCityGmlStatusState state,
+            string timingsText,
+            SpatialContext2D spatialContext)
         {
-            if (buildingCount == 0)
+            if (state.BuildingCount == 0)
             {
-                var emptyStatus = $"No usable building parts were found within the selected bounds in '{sourceSrs}' ({FormatBoundingBox2D(requestBoundingBox)}).";
-                return $"{emptyStatus} Scanned {scannedFileCount} file(s), selected {candidateFileCount}, parsed {parsedFileCount}, skipped {skippedByBoundsCount} outside the Spatial Context by file bounds, failed {failedFileCount}. Timings: {FormatLocalTimings(timings)}.";
+                var emptyStatus = $"No usable building parts were found within the selected bounds in '{state.SourceSrs}' ({FormatBoundingBox2D(state.RequestBoundingBox)}).";
+                return $"{emptyStatus} Scanned {state.ScannedFileCount} file(s), selected {state.CandidateFileCount}, parsed {state.ParsedFileCount}, skipped {state.SkippedByBoundsCount} outside the Spatial Context by file bounds, failed {state.FailedFileCount}. Timings: {timingsText}.";
             }
 
-            var alignmentNote = useAbsoluteCoordinates
+            var alignmentNote = state.UseAbsoluteCoordinates
                 ? "with absolute elevation."
                 : "and aligned them to the shared local terrain/building elevation baseline.";
             var diagnosticNote =
-                $" Parsed {buildReport.ParsedBuildingCount} building(s), {buildReport.ParsedSurfaceCount} source surface(s); " +
-                $"created {buildReport.OutputBrepCount} Brep object(s) from {buildReport.ConstructedSurfaceCount} converted surface(s).";
-            diagnosticNote += $" Source files: scanned {scannedFileCount}, selected {candidateFileCount}, parsed {parsedFileCount}, skipped {skippedByBoundsCount} outside the Spatial Context by file bounds, failed {failedFileCount}.";
+                $" Parsed {state.BuildReport.ParsedBuildingCount} building(s), {state.BuildReport.ParsedSurfaceCount} source surface(s); " +
+                $"created {state.BuildReport.OutputBrepCount} Brep object(s) from {state.BuildReport.ConstructedSurfaceCount} converted surface(s).";
+            diagnosticNote += $" Source files: scanned {state.ScannedFileCount}, selected {state.CandidateFileCount}, parsed {state.ParsedFileCount}, skipped {state.SkippedByBoundsCount} outside the Spatial Context by file bounds, failed {state.FailedFileCount}.";
             diagnosticNote += " Selected parts can extend beyond the study boundary.";
-            diagnosticNote += $" Timings: {FormatLocalTimings(timings)}.";
-            diagnosticNote += $" Parsed source size: {FormatByteLength(parsedByteCount)}.";
-            diagnosticNote += $" Source bounds {sourceSrs}: {FormatBoundingBox2D(requestBoundingBox)}.";
+            diagnosticNote += $" Timings: {timingsText}.";
+            diagnosticNote += $" Parsed source size: {FormatByteLength(state.ParsedByteCount)}.";
+            diagnosticNote += $" Source bounds {state.SourceSrs}: {FormatBoundingBox2D(state.RequestBoundingBox)}.";
             diagnosticNote += $" Context local XY bounds: {FormatLocalContextBounds(spatialContext)}.";
-            diagnosticNote += buildReport.TransformedSurfaceBounds.HasValue
-                ? $" Returned CityGML local bounds: {FormatBoundingBox(buildReport.TransformedSurfaceBounds.Value)}."
+            diagnosticNote += state.BuildReport.TransformedSurfaceBounds.HasValue
+                ? $" Returned CityGML local bounds: {FormatBoundingBox(state.BuildReport.TransformedSurfaceBounds.Value)}."
                 : " Returned CityGML local bounds: none.";
-            diagnosticNote += buildReport.OutputBrepBounds.HasValue
-                ? $" Output Brep bounds: {FormatBoundingBox(buildReport.OutputBrepBounds.Value)}."
+            diagnosticNote += state.BuildReport.OutputBrepBounds.HasValue
+                ? $" Output Brep bounds: {FormatBoundingBox(state.BuildReport.OutputBrepBounds.Value)}."
                 : " Output Brep bounds: none.";
 
-            if (failedFileNames.Count > 0)
+            if (state.FailedFileNames.Count > 0)
             {
-                diagnosticNote += $" Example failed file(s): {string.Join(", ", failedFileNames)}.";
+                diagnosticNote += $" Example failed file(s): {string.Join(", ", state.FailedFileNames)}.";
             }
 
-            diagnosticNote += FormatConversionReport(buildReport);
-            return $"Loaded {buildingCount} local CityGML building Brep set(s) from {FormatLocalSourceKind(sourceKind)} '{BuildLocalSourceLabel(sourcePath, sourceKind)}' as '{sourceLabel}' using source SRS '{sourceSrs}' {alignmentNote}{diagnosticNote}";
+            diagnosticNote += FormatConversionReport(state.BuildReport);
+            return $"Loaded {state.BuildingCount} local CityGML building Brep set(s) from {FormatLocalSourceKind(state.SourceKind)} '{BuildLocalSourceLabel(state.SourcePath, state.SourceKind)}' as '{state.SourceLabel}' using source SRS '{state.SourceSrs}' {alignmentNote}{diagnosticNote}";
         }
 
         private static string ResolveLocalCityGmlSrs(string fileSrs, SpatialContext2D spatialContext)

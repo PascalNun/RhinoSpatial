@@ -83,6 +83,67 @@ drops from 147 ms to 2 ms and a 128,004-vertex ring with 1,306 spurs from
 re-measurement of the tile above is still pending and unchanged by this
 sandbox result.
 
+Update on `main` — 2026-12-29: the pending Rhino re-measurement ran in an
+isolated Rhino 8.16 session on macOS (metre model, 1 mm tolerance, the same
+49,838,412-byte tile and full bounds) against `df5c5b7`, the same repair with
+the old scan (`1cf524d`) and the pre-repair build (`6570f89`). The current
+build returns 986 branches and 4,493 valid Breps: 2,595 closed solids, 79
+unjoined parts, 2 skipped duplicates and 4 conversion failures, down from 6
+before the repair. The recovered faces are DENILD4300009VT3 part 3 faces 14
+and 26; the repair moved no corner and closed no additional part. Per-branch
+ordered Brep DataCRC and face/loop/edge/vertex counts are identical before and
+after the linear algorithm change, on unchanged recomputes and after returning
+from a small area. The four remaining conversion failures are known and
+unchanged; this update does not fix them. Full-tile solve times were 5.74 s
+first, 5.21 s and 7.32 s on repeats (parsing 459–540 ms, Brep output
+4.75–6.85 s); the variability precludes claiming a speedup from the linear
+repair. A 13-building selection solved in 0.365 s and the same bounds shifted
+10 m east in 0.505 s, matching a fresh document at the shifted bounds.
+
+The same session ran [check_lod2_geometry.py](check_lod2_geometry.py) with two
+test-only corrections, after which the full synthetic suite passed natively.
+Its ambiguous-face case now expects the observed behavior: the exact spur is
+repaired rather than failed, so the case keeps two valid area-100 Breps (floor
+and repaired roof), exactly two failures (faces 2 and 4) and one repair
+(face 3, no corner moved). The Python 3 host constructs
+`System.Threading.CancellationToken(False)` because the `None` static property
+is not reachable through `getattr` there; the constructor form is valid in both
+scripting modes, and the recorded native pass ran in the Python 3 host. No test
+was weakened and no production behavior changed.
+
+## LoD2 repeat solve reuse — 2026-12-29
+
+Development build: an unchanged solve of a normal local CityGML file reuses one
+bounded, verified repeat result per component; the behavior, key and limits are
+described in the [component reference](../docs/COMPONENT_REFERENCE.md#filtering-and-performance).
+The `lod2-repeat-check` suite passes 33 cases covering source-revision keys
+(replacement, add, remove, unreadable file), context, baseline and settings key
+parts, the parse-failure and memory-admission gates, and the single-entry slot
+(solves without publish authority and cancelled solves cannot store). All 24
+console suites pass and the Release build completes with zero warnings.
+
+In an isolated Rhino 8.16 session on macOS, the full Niedersachsen tile took
+5.64 s on the first Grasshopper solve and 0.16 s and 0.20 s on unchanged
+repeats. All three produced 986 branches and the same 4,493 valid Breps.
+Ordered geometry signatures and `Status` diagnostics matched after excluding
+timings and the cache-use notice. The test used a metre model, a 1 mm tolerance
+and a working copy of the 49,838,412-byte reference tile. The updated
+[geometry checks](check_lod2_geometry.py) also passed in the same session.
+
+Moving the small study area 10 m east took 0.36 s and returned the same 31
+valid Breps as a fresh import. Repeating that selection took 3 ms. Returning
+to the full area rebuilt the original geometry. Switching to absolute
+coordinates, raising the source elevations by 10 m, and restoring the
+original file each triggered a fresh solve. The next unchanged solve reused
+the restored geometry in 0.21 s.
+
+An earlier measurement put the full tile at about 98 MiB of estimated Brep
+memory. It fits within the 128 MiB budget for each component's cached result.
+The budget excludes Grasshopper overhead and temporary copies. One earlier
+repeat took 3.8 s, so report timings alongside the machine and study area.
+These measurements exclude viewport redraw. Native Windows and Rhino 9 checks
+remain pending.
+
 ## First load of a building tile — 2026-12-14
 
 For maintainers comparing builds, use the same local copy of the

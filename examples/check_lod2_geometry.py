@@ -15,7 +15,9 @@ def check_solids(plugin, core):
     read = next(m for m in reader.GetMethods() if m.Name == 'ReadBuildings'
                 and m.GetParameters()[0].ParameterType == clr.GetClrType(String))
     units = plugin.GetType('RhinoSpatial.RhinoSpatialModelUnits').GetMethod('Tree')
-    token = getattr(System.Threading.CancellationToken, 'None')
+    # CancellationToken(False) works in both the IronPython and the Python 3
+    # host; the None static property is not reachable through getattr there.
+    token = System.Threading.CancellationToken(False)
 
     def square(a, b, z):
         return [[a, a, z], [b, a, z], [b, b, z], [a, b, z]]
@@ -99,13 +101,32 @@ def check_solids(plugin, core):
                  [882.846, 162.410, 76.274], [882.508, 162.398, 76.516]])
     print('PASS Original corners and short edges')
 
-    # Keep the valid floor alongside a crossing, a spike and a falsely wound opening.
+    # Keep the valid floor alongside a crossing, a spike and a falsely wound
+    # opening. The spike is an exact out-and-back spur: it is repaired without
+    # moving a corner, so the floor and the repaired roof both survive.
     invalid = [box[0], [[4, 6, 5, 7]], [[4, 5, 13, 5, 6, 7]], [[4, 5, 6, 7, 4, 12, 13, 14, 15, 12]]]
     tree, report = build(vertices, {'house': house(invalid, 'MultiSurface')})
     examples = report.GetType().GetProperty('FailedFaceExamples').GetValue(report)
-    if (tree.DataCount != 1 or abs(list(tree.AllData(True))[0].Value.GetArea() - 100) > 1e-7
-            or examples.Count != 3 or 'house (part 1, shell 1, face 2' not in examples[0]):
+    repairs = report.GetType().GetProperty('RepairedBoundaryExamples').GetValue(report)
+    repair_count = report.GetType().GetProperty('RepairedBoundaryCount').GetValue(report)
+    shapes = [item.Value for item in tree.AllData(True)]
+    if (tree.DataCount != 2 or any(not shape.IsValid for shape in shapes)
+            or any(abs(shape.GetArea() - 100) > 1e-7 for shape in shapes)
+            or examples.Count != 2
+            or 'house (part 1, shell 1, face 2' not in examples[0]
+            or 'house (part 1, shell 1, face 4' not in examples[1]
+            or repair_count != 1 or repairs.Count != 1
+            or 'house (part 1, shell 1, face 3' not in repairs[0]):
         raise Exception('Ambiguous faces must be identified without losing adjacent geometry.')
+    # The repair removes only the retraced spur: the floor stays at Z 0 below
+    # the roof at Z 5, and every output corner is an exact source vertex.
+    heights = sorted(shape.GetBoundingBox(True).Min.Z for shape in shapes)
+    if any(abs(height - expected) > 1e-7 for height, expected in zip(heights, [0.0, 5.0])):
+        raise Exception('The spur repair moved a corner or dropped a face.')
+    for shape in shapes:
+        for vertex in shape.Vertices:
+            if not any(vertex.Location.DistanceTo(Rhino.Geometry.Point3d(*xyz)) < 1e-7 for xyz in vertices):
+                raise Exception('The spur repair moved a corner.')
     print('PASS Invalid boundaries')
 
     # Cross the 16-building batch boundary with a mix of closed and open parts.

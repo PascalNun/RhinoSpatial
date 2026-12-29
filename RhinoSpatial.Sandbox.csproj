@@ -24,6 +24,7 @@
     <Compile Include="RhinoSpatial/SpatialTerrainCache.cs" Link="SpatialTerrainCache.cs" />
     <Compile Include="RhinoSpatial/SpatialSolveGate.cs" Link="SpatialSolveGate.cs" />
     <Compile Include="RhinoSpatial/SpatialStudyLifetime.cs" Link="SpatialStudyLifetime.cs" />
+    <Compile Include="RhinoSpatial/Lod2RepeatCache.cs" Link="Lod2RepeatCache.cs" />
   </ItemGroup>
 
   <ItemGroup>

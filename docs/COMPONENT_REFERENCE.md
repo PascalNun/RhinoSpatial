@@ -488,6 +488,27 @@ For large files, start with a small study area. RhinoSpatial can skip files
 whose published extent lies outside the selection. It still needs to read
 each intersecting tile, even if you only need one building.
 
+An unchanged solve of a normal local CityGML file reuses its previous verified
+result. Each component keeps one bounded repeat entry, keyed on the source
+file's path, length and write time, the resolved selection and placement, the
+shared elevation baseline, the layer label and the source format. Solving again
+with identical inputs skips the scan, parse and Brep construction; `Status`
+says the result was reused and reports the repeat key and copy time instead of
+the original timings. Grasshopper receives independent copies of the cached
+Breps, so downstream edits cannot mutate the cache and Rhino model-unit
+conversion still applies at the output. Changing the source file, study area,
+context or layer label solves fresh. Only complete solves of fully parsed
+sources are retained — a parse failure or dropped file is never cached, while
+deterministic conversion diagnostics (failed faces, open parts) on valid
+sources are reused with their warning details. An entry is admitted only when
+its native Brep memory (`MemoryEstimate`) fits a 128 MiB per-component budget;
+the measured reference tile needs about 98 MiB. The revision is re-checked
+after the solve, so a file changed mid-solve is not stored. The precise
+limitation: a replacement that preserves the file's exact byte length and
+last-write time is not detected. Folders, ZIP archives, downloaded tiles, WFS,
+ATOM, STAC and building API sources always revalidate and never use this entry;
+local CityJSON solves are not cached yet.
+
 RhinoSpatial reads CityGML files and ZIP entries one building at a time.
 The loader keeps the original branch order when processing several buildings
 together. It selects each part by its horizontal bounds, so a roof or wall

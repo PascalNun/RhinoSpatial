@@ -62,6 +62,7 @@ dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- contex
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- terrain-cache-check
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- terrain-window-check
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- lod2-atom-check
+dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- lod2-repeat-check
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- source-compatibility-check
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- medium-compatibility-check
 dotnet run --project RhinoSpatial.Sandbox.csproj -c Release --no-build -- low-compatibility-check

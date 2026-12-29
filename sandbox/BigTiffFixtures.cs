@@ -40,7 +40,6 @@ internal sealed class SparseTiffFixture
     public bool BigTiff = true;
     public bool LittleEndian = true;
     public long TileBase = 65536;
-    public long IfdBase;
     public long? LengthOverride;
     public readonly List<Page> Pages = new();
     public readonly SortedDictionary<long, byte[]> Segments = new();
@@ -175,7 +174,7 @@ internal sealed class SparseTiffFixture
                     : tag.Data;
 
         // Directory locations.
-        cursor = IfdBase != 0 ? IfdBase : HeaderSize;
+        cursor = HeaderSize;
         foreach (var page in Pages)
         {
             var size = CountSize + page.Tags.Count * EntrySize + NextSize;

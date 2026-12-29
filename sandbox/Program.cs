@@ -56,6 +56,12 @@ namespace RhinoSpatial.Sandbox
                 return;
             }
 
+            if (args.Length > 0 && string.Equals(args[0], "lod2-repeat-check", StringComparison.OrdinalIgnoreCase))
+            {
+                Lod2RepeatCacheChecks.Run();
+                return;
+            }
+
             if (args.Length > 0 && string.Equals(args[0], "lod2atom", StringComparison.OrdinalIgnoreCase))
             {
                 try { await Lod2AtomChecks.ProbeAsync(args); }
