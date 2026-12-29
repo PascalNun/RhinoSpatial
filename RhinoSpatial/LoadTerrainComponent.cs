@@ -206,13 +206,15 @@ namespace RhinoSpatial
             {
                 var remote = await new CogReader().ReadTerrainAsync(source.BaseUrl, spatialContext, cancellationToken).ConfigureAwait(false);
                 var raster = remote.Raster; var bounds = raster.GeoTransform!.Bounds(raster.Width, raster.Height);
-                var mesh = BuildTerrainMesh(raster, bounds, spatialContext, out var baseline, cancellationToken, generation);
+                var data = StageTerrainMesh(raster, bounds, spatialContext, out var candidateBase, cancellationToken);
+                var missingNote = BuildMissingElevationNote(raster, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
-                _solveGate.TryStoreTerrain(spatialContext, generation, _requestSourceSignature, raster.SrsName, bounds, raster, baseline);
+                var baseline = _solveGate.CommitTerrain(spatialContext, generation, _requestSourceSignature, raster.SrsName, bounds, raster, candidateBase, cancellationToken);
+                var mesh = MaterializeTerrainMesh(data, candidateBase - baseline);
                 return new SolveResults
                 {
                     TerrainMeshes = new List<Mesh> { mesh },
-                    Status = $"Loaded remote COG DEM window {raster.Width}×{raster.Height} ({raster.SrsName}), {remote.RangeRequests} range request(s), {remote.TransferredBytes:N0} bytes transferred. " + BuildTerrainAlignmentNote(spatialContext.UseAbsoluteCoordinates) + BuildMissingElevationNote(raster, cancellationToken),
+                    Status = $"Loaded remote COG DEM window {raster.Width}×{raster.Height} ({raster.SrsName}), {remote.RangeRequests} range request(s), {remote.TransferredBytes:N0} bytes transferred. " + BuildTerrainAlignmentNote(spatialContext.UseAbsoluteCoordinates) + missingNote,
                     MessageLevel = GH_RuntimeMessageLevel.Remark
                 };
             }
@@ -248,13 +250,15 @@ namespace RhinoSpatial
                 finally { System.Threading.Volatile.Write(ref progressActive, 0); }
                 if (atom is not null)
                 {
-                    var terrain = BuildTerrainMesh(atom.Raster, atom.Bounds, spatialContext, out var baseline, cancellationToken, generation);
+                    var data = StageTerrainMesh(atom.Raster, atom.Bounds, spatialContext, out var candidateBase, cancellationToken);
+                    var missingNote = BuildMissingElevationNote(atom.Raster, cancellationToken);
                     cancellationToken.ThrowIfCancellationRequested();
-                    _solveGate.TryStoreTerrain(spatialContext, generation, _requestSourceSignature, atom.Raster.SrsName, atom.Bounds, atom.Raster, baseline);
+                    var baseline = _solveGate.CommitTerrain(spatialContext, generation, _requestSourceSignature, atom.Raster.SrsName, atom.Bounds, atom.Raster, candidateBase, cancellationToken);
+                    var terrain = MaterializeTerrainMesh(data, candidateBase - baseline);
                     return new SolveResults
                     {
                         TerrainMeshes = new List<Mesh> { terrain },
-                        Status = atom.Status + " " + BuildTerrainAlignmentNote(spatialContext.UseAbsoluteCoordinates) + BuildMissingElevationNote(atom.Raster, cancellationToken),
+                        Status = atom.Status + " " + BuildTerrainAlignmentNote(spatialContext.UseAbsoluteCoordinates) + missingNote,
                         MessageLevel = GH_RuntimeMessageLevel.Remark
                     };
                 }
@@ -302,19 +306,21 @@ namespace RhinoSpatial
 
                 var coverage = await _wcsClient.DownloadCoverageAsync(options, cancellationToken);
 
-                var mesh = BuildTerrainMesh(
+                var data = StageTerrainMesh(
                     coverage.Raster,
                     requestBoundingBox,
                     spatialContext,
-                    out var elevationBase, cancellationToken, generation);
+                    out var candidateBase, cancellationToken);
+                var status = BuildStatusMessage(coverageId, spatialContext.UseAbsoluteCoordinates, coverage.UsedCachedFile)
+                    + BuildMissingElevationNote(coverage.Raster, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
-                _solveGate.TryStoreTerrain(spatialContext, generation, _requestSourceSignature,
+                var elevationBase = _solveGate.CommitTerrain(spatialContext, generation, _requestSourceSignature,
                     description.NativeSrs,
                     requestBoundingBox,
                     coverage.Raster,
-                    elevationBase);
-                var status = BuildStatusMessage(coverageId, spatialContext.UseAbsoluteCoordinates, coverage.UsedCachedFile)
-                    + BuildMissingElevationNote(coverage.Raster, cancellationToken);
+                    candidateBase,
+                    cancellationToken);
+                var mesh = MaterializeTerrainMesh(data, candidateBase - elevationBase);
 
                 return new SolveResults
                 {
@@ -364,19 +370,22 @@ namespace RhinoSpatial
 
             var raster = TerrainRasterReader.ReadRaster(source.BaseUrl, coverageId, rasterInfo.SrsName, cancellationToken);
 
-            var mesh = BuildTerrainMesh(raster, rasterInfo.BoundingBox, spatialContext, out var elevationBase, cancellationToken, generation);
+            var data = StageTerrainMesh(raster, rasterInfo.BoundingBox, spatialContext, out var candidateBase, cancellationToken);
+            var missingNote = BuildMissingElevationNote(raster, cancellationToken);
 
             cancellationToken.ThrowIfCancellationRequested();
-            _solveGate.TryStoreTerrain(spatialContext, generation, _requestSourceSignature,
+            var elevationBase = _solveGate.CommitTerrain(spatialContext, generation, _requestSourceSignature,
                 rasterInfo.SrsName,
                 rasterInfo.BoundingBox,
                 raster,
-                elevationBase);
+                candidateBase,
+                cancellationToken);
+            var mesh = MaterializeTerrainMesh(data, candidateBase - elevationBase);
 
             return new SolveResults
             {
                 TerrainMeshes = new List<Mesh> { mesh },
-                Status = $"{source.CreateStatusPrefix()}Loaded local terrain GeoTIFF '{Path.GetFileName(source.BaseUrl)}' ({rasterInfo.Width}x{rasterInfo.Height}, {rasterInfo.SrsName}) {BuildTerrainAlignmentNote(spatialContext.UseAbsoluteCoordinates)}{BuildMissingElevationNote(raster, cancellationToken)}",
+                Status = $"{source.CreateStatusPrefix()}Loaded local terrain GeoTIFF '{Path.GetFileName(source.BaseUrl)}' ({rasterInfo.Width}x{rasterInfo.Height}, {rasterInfo.SrsName}) {BuildTerrainAlignmentNote(spatialContext.UseAbsoluteCoordinates)}{missingNote}",
                 MessageLevel = GH_RuntimeMessageLevel.Remark
             };
         }
@@ -417,19 +426,22 @@ namespace RhinoSpatial
                 };
             }
 
-            var mesh = BuildTerrainMesh(readResult.Raster, readResult.BoundingBox, spatialContext, out var elevationBase, cancellationToken, generation);
+            var data = StageTerrainMesh(readResult.Raster, readResult.BoundingBox, spatialContext, out var candidateBase, cancellationToken);
+            var missingNote = BuildMissingElevationNote(readResult.Raster, cancellationToken);
 
             cancellationToken.ThrowIfCancellationRequested();
-            _solveGate.TryStoreTerrain(spatialContext, generation, _requestSourceSignature,
+            var elevationBase = _solveGate.CommitTerrain(spatialContext, generation, _requestSourceSignature,
                 readResult.SourceSrs,
                 readResult.BoundingBox,
                 readResult.Raster,
-                elevationBase);
+                candidateBase,
+                cancellationToken);
+            var mesh = MaterializeTerrainMesh(data, candidateBase - elevationBase);
 
             return new SolveResults
             {
                 TerrainMeshes = new List<Mesh> { mesh },
-                Status = $"{source.CreateStatusPrefix()}Loaded local terrain {readResult.FormatLabel} '{Path.GetFileName(source.BaseUrl)}' ({readResult.Raster.Width}x{readResult.Raster.Height}, {readResult.SourceSrs}) {BuildTerrainAlignmentNote(spatialContext.UseAbsoluteCoordinates)}{BuildMissingElevationNote(readResult.Raster, cancellationToken)}",
+                Status = $"{source.CreateStatusPrefix()}Loaded local terrain {readResult.FormatLabel} '{Path.GetFileName(source.BaseUrl)}' ({readResult.Raster.Width}x{readResult.Raster.Height}, {readResult.SourceSrs}) {BuildTerrainAlignmentNote(spatialContext.UseAbsoluteCoordinates)}{missingNote}",
                 MessageLevel = GH_RuntimeMessageLevel.Remark
             };
         }
@@ -471,20 +483,22 @@ namespace RhinoSpatial
                     + "Connect an explicit terrain source for this area.");
             }
 
-            var mesh = BuildTerrainMesh(
+            var data = StageTerrainMesh(
                 raster,
                 spatialContext.Wgs84BoundingBox,
                 spatialContext,
-                out var elevationBase, cancellationToken, generation);
-            cancellationToken.ThrowIfCancellationRequested();
-            _solveGate.TryStoreTerrain(spatialContext, generation, _requestSourceSignature,
-                raster.SrsName,
-                spatialContext.Wgs84BoundingBox,
-                raster,
-                elevationBase);
+                out var candidateBase, cancellationToken);
             var status = BuildStatusMessage(raster.CoverageId, spatialContext.UseAbsoluteCoordinates, false)
                 + BuildMissingElevationNote(raster, cancellationToken)
                 + " The built-in fallback is intended for quick context; use explicit terrain for project-grade elevation.";
+            cancellationToken.ThrowIfCancellationRequested();
+            var elevationBase = _solveGate.CommitTerrain(spatialContext, generation, _requestSourceSignature,
+                raster.SrsName,
+                spatialContext.Wgs84BoundingBox,
+                raster,
+                candidateBase,
+                cancellationToken);
+            var mesh = MaterializeTerrainMesh(data, candidateBase - elevationBase);
 
             return new SolveResults
             {
@@ -548,34 +562,29 @@ namespace RhinoSpatial
             return new BoundingBox2D(minX, minY, maxX, maxY);
         }
 
-        private Mesh BuildTerrainMesh(
+        // Stages the mesh data against the raster's own lowest sample without
+        // publishing anything. The shared baseline is resolved and the raster
+        // committed only when the solve completes successfully (CommitTerrain),
+        // so a cancelled, superseded or closing solve leaves no shared state.
+        private TerrainMeshData StageTerrainMesh(
             TerrainRasterData raster,
             BoundingBox2D sampleBounds,
             SpatialContext2D spatialContext,
-            out double elevationBase, CancellationToken cancellationToken,
-            int generation)
+            out double candidateBase,
+            CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var candidateBase = spatialContext.UseAbsoluteCoordinates ? 0.0 : ResolveElevationBase(raster, cancellationToken);
-            var data = TerrainMeshBuilder.Build(
+            candidateBase = spatialContext.UseAbsoluteCoordinates ? 0.0 : ResolveElevationBase(raster, cancellationToken);
+            return TerrainMeshBuilder.Build(
                 raster,
                 sampleBounds,
                 spatialContext,
                 Math.Clamp(InternalGridSize, 64, DefaultMaxGridSizeLimit),
                 candidateBase, cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-            if (spatialContext.UseAbsoluteCoordinates)
-            {
-                elevationBase = 0.0;
-            }
-            else
-            {
-                // The baseline write is ownership-checked under the solve gate;
-                // a superseded or closed-study solve only reads the established
-                // value, so it cannot establish shared state of its own.
-                elevationBase = _solveGate.ResolveBaseline(spatialContext, generation, candidateBase);
-            }
-            var elevationAdjustment = candidateBase - elevationBase;
+        }
+
+        private static Mesh MaterializeTerrainMesh(TerrainMeshData data, double elevationAdjustment)
+        {
             var mesh = new Mesh();
             foreach (var vertex in data.Vertices)
             {

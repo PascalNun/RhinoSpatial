@@ -1,3 +1,4 @@
+using System.Threading;
 using RhinoSpatial.Core;
 
 namespace RhinoSpatial
@@ -39,43 +40,42 @@ namespace RhinoSpatial
             }
         }
 
-        // The one effective baseline for this solve. The candidate is established
-        // only while the solve is current and the study is open; a superseded or
-        // closed solve reads the established value without writing, so the mesh
-        // and the sampler always agree on one baseline.
-        public double ResolveBaseline(SpatialContext2D spatialContext, int generation, double candidateBaseline)
-        {
-            lock (SpatialStudyLifetime.Sync)
-            {
-                if (_generation != generation || !SpatialStudyLifetime.IsOpen(spatialContext.StudyId))
-                {
-                    return SpatialElevationBaselineCache.TryGet(spatialContext, out var existing) ? existing : candidateBaseline;
-                }
-
-                return SpatialElevationBaselineCache.ResolveOrStore(spatialContext, candidateBaseline);
-            }
-        }
-
-        // Publishes the raster with the solve's effective baseline only while the
-        // solve is current and the study is open.
-        public bool TryStoreTerrain(
+        // Commits a staged terrain solve: the shared elevation baseline is
+        // resolved and the raster is stored only while the solve is current,
+        // the study is live and the request is not cancelled, all under one
+        // boundary hold. Returns the effective baseline for the staged mesh;
+        // a refused solve reads the established value without writing, so its
+        // mesh still agrees with any sampler that reads the cache.
+        public double CommitTerrain(
             SpatialContext2D spatialContext,
             int generation,
             string sourceSignature,
             string terrainSrs,
             BoundingBox2D boundingBox,
             TerrainRasterData raster,
-            double elevationBase)
+            double candidateBaseline,
+            CancellationToken cancellationToken)
         {
             lock (SpatialStudyLifetime.Sync)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+
                 if (_generation != generation || !SpatialStudyLifetime.IsOpen(spatialContext.StudyId))
                 {
-                    return false;
+                    return spatialContext.UseAbsoluteCoordinates
+                        ? 0.0
+                        : SpatialElevationBaselineCache.TryGet(spatialContext, out var existing) ? existing : candidateBaseline;
                 }
 
-                SpatialTerrainCache.Store(spatialContext, sourceSignature, terrainSrs, boundingBox, raster, elevationBase);
-                return true;
+                if (spatialContext.UseAbsoluteCoordinates)
+                {
+                    SpatialTerrainCache.Store(spatialContext, sourceSignature, terrainSrs, boundingBox, raster, 0.0);
+                    return 0.0;
+                }
+
+                var effectiveBaseline = SpatialElevationBaselineCache.ResolveOrStore(spatialContext, candidateBaseline);
+                SpatialTerrainCache.Store(spatialContext, sourceSignature, terrainSrs, boundingBox, raster, effectiveBaseline);
+                return effectiveBaseline;
             }
         }
     }

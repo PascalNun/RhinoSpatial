@@ -9,14 +9,6 @@ namespace RhinoSpatial
         // identical selections in separate definitions never share a baseline.
         private static readonly ConcurrentDictionary<string, ConcurrentDictionary<string, double>> BaselinesByStudy = new();
 
-        // Studies closed by document removal; an in-flight solve must not
-        // re-establish their baselines after the caches were released.
-        private static readonly ConcurrentDictionary<string, byte> ClosedStudies = new();
-
-        // Serializes baseline writes against study close (same ordering as the
-        // terrain cache: solve gate lock first, then this lock).
-        private static readonly object SyncRoot = new();
-
         private static ConcurrentDictionary<string, double> StudyBaselines(SpatialContext2D spatialContext)
         {
             return BaselinesByStudy.GetOrAdd(spatialContext.StudyId ?? string.Empty, _ => new ConcurrentDictionary<string, double>());
@@ -38,9 +30,13 @@ namespace RhinoSpatial
                 return 0.0;
             }
 
-            lock (SyncRoot)
+            // Direct writers (LoD2, Google reference placement) resolve through
+            // the same lifetime boundary as the terrain solve gate. A closed
+            // study gets its candidate back without any write, and a closed
+            // identity leaves no state behind in this cache.
+            lock (SpatialStudyLifetime.Sync)
             {
-                if (ClosedStudies.ContainsKey(spatialContext.StudyId ?? string.Empty))
+                if (!SpatialStudyLifetime.IsOpen(spatialContext.StudyId))
                 {
                     return candidateBaseline;
                 }
@@ -77,7 +73,7 @@ namespace RhinoSpatial
 
         internal static void Remove(SpatialContext2D spatialContext)
         {
-            lock (SyncRoot)
+            lock (SpatialStudyLifetime.Sync)
             {
                 if (BaselinesByStudy.TryGetValue(spatialContext.StudyId ?? string.Empty, out var baselines))
                 {
@@ -86,28 +82,13 @@ namespace RhinoSpatial
             }
         }
 
+        // Releases every baseline of one study. Called under the lifetime
+        // boundary when the owning document closes; removals are always safe.
         internal static void RemoveStudy(string studyId)
         {
-            lock (SyncRoot)
+            lock (SpatialStudyLifetime.Sync)
             {
                 BaselinesByStudy.TryRemove(studyId, out _);
-            }
-        }
-
-        internal static void CloseStudy(string studyId)
-        {
-            lock (SyncRoot)
-            {
-                ClosedStudies[studyId] = 0;
-                BaselinesByStudy.TryRemove(studyId, out _);
-            }
-        }
-
-        internal static void ReopenStudy(string studyId)
-        {
-            lock (SyncRoot)
-            {
-                ClosedStudies.TryRemove(studyId, out _);
             }
         }
 

@@ -17,14 +17,6 @@ namespace RhinoSpatial
         // identical selections in separate definitions never share a raster.
         private static readonly ConcurrentDictionary<string, ConcurrentDictionary<string, Entry>> EntriesByStudy = new();
 
-        // Studies closed by document removal; an in-flight solve must not
-        // repopulate their entries after the caches were released.
-        private static readonly ConcurrentDictionary<string, byte> ClosedStudies = new();
-
-        // Serializes store/evict against study close so a closing document
-        // cannot be repopulated between the closed-check and the write.
-        private static readonly object SyncRoot = new();
-
         private static ConcurrentDictionary<string, Entry> StudyEntries(SpatialContext2D spatialContext)
         {
             return EntriesByStudy.GetOrAdd(spatialContext.StudyId ?? string.Empty, _ => new ConcurrentDictionary<string, Entry>());
@@ -38,9 +30,13 @@ namespace RhinoSpatial
             TerrainRasterData raster,
             double elevationBase)
         {
-            lock (SyncRoot)
+            // The open-study check and the write are one atomic step under the
+            // shared lifetime boundary: a closing document cannot be repopulated
+            // between the check and the write, and a closed identity leaves no
+            // state behind in this cache.
+            lock (SpatialStudyLifetime.Sync)
             {
-                if (ClosedStudies.ContainsKey(spatialContext.StudyId ?? string.Empty)) return;
+                if (!SpatialStudyLifetime.IsOpen(spatialContext.StudyId)) return;
                 var key = SpatialContextIdentity.CreateKey(spatialContext);
                 StudyEntries(spatialContext)[key] = new Entry(sourceSignature, raster.GeoTransform is null ? terrainSrs : raster.SrsName, raster.GeoTransform?.Bounds(raster.Width,raster.Height) ?? boundingBox, raster, elevationBase);
             }
@@ -52,7 +48,7 @@ namespace RhinoSpatial
         // old survey's raster.
         public static void RemoveIfSourceChanged(SpatialContext2D spatialContext, string sourceSignature)
         {
-            lock (SyncRoot)
+            lock (SpatialStudyLifetime.Sync)
             {
                 if (EntriesByStudy.TryGetValue(spatialContext.StudyId ?? string.Empty, out var entries) &&
                     entries.TryGetValue(SpatialContextIdentity.CreateKey(spatialContext), out var entry) &&
@@ -65,7 +61,7 @@ namespace RhinoSpatial
 
         public static void Remove(SpatialContext2D spatialContext)
         {
-            lock (SyncRoot)
+            lock (SpatialStudyLifetime.Sync)
             {
                 if (EntriesByStudy.TryGetValue(spatialContext.StudyId ?? string.Empty, out var entries))
                 {
@@ -74,28 +70,13 @@ namespace RhinoSpatial
             }
         }
 
+        // Releases every entry of one study. Called under the lifetime boundary
+        // when the owning document closes; removals are always safe.
         public static void RemoveStudy(string studyId)
         {
-            lock (SyncRoot)
+            lock (SpatialStudyLifetime.Sync)
             {
                 EntriesByStudy.TryRemove(studyId, out _);
-            }
-        }
-
-        public static void CloseStudy(string studyId)
-        {
-            lock (SyncRoot)
-            {
-                ClosedStudies[studyId] = 0;
-                EntriesByStudy.TryRemove(studyId, out _);
-            }
-        }
-
-        internal static void ReopenStudy(string studyId)
-        {
-            lock (SyncRoot)
-            {
-                ClosedStudies.TryRemove(studyId, out _);
             }
         }
 

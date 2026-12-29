@@ -42,6 +42,19 @@ Components capture each solve's token and check it before fallback or publicatio
 Map reference work has a separate deadline and stops when superseded or removed.
 WFS metadata shares the bounded helper used during reference discovery.
 
+Terrain publication uses one study-lifetime boundary. Each open Grasshopper
+document registers a study identity, and every cache mutation — raster stores,
+elevation-baseline resolves, source-change evictions — takes that boundary
+together with the open-study check, so the check and the write are one atomic
+step. A terrain solve stages its raster read and mesh data against the survey's
+own lowest sample and commits only at successful completion: current request,
+live study, not cancelled. The commit resolves the shared elevation baseline and
+stores the raster together; a refused solve reads the established baseline
+without writing, so its mesh still agrees with any sampler. Closing a document
+forgets its study identity and releases its entries — no closed identity is
+retained, so long sessions do not accumulate closed-study state. Contexts
+without a study identity keep the legacy shared scope.
+
 ### Request and publication rules
 
 1. Injectable HTTP clients and token-aware overloads preserve existing public signatures. Protocol parsing and retry decisions remain in the source clients.
