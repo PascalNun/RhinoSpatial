@@ -33,7 +33,7 @@ If a saved definition reports an IO archive warning, check that the installed pl
 
 ## Additional workflows on main
 
-These recipes use **RhinoSpatial 0.5.0 Beta**.
+These recipes use **RhinoSpatial 0.6.0 Beta**.
 
 | What you want to try | Guide and sample data |
 | --- | --- |

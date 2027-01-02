@@ -111,6 +111,18 @@ A successful metadata check means the source can be identified; it does not prov
 
 <a id="release-and-development-features"></a>
 
+## Changes in 0.6.0 Beta
+
+| Area | Changed in 0.6.0 |
+| --- | --- |
+| OpenStreetMap | `Load OSM` uses vector tiles. Leave `OSM URL` empty to use OpenFreeMap. If a saved definition supplies an Overpass endpoint, clear it or enter a TileJSON URL or `{z}/{x}/{y}` tile template. Existing connections are preserved. Cached tiles can be reused. |
+| Terrain | Supported ATOM terrain reads intersecting elevation blocks. Open definitions keep their terrain and elevation references separate. |
+| 3D buildings | Unchanged local CityGML files reuse their geometry on repeat solves. The loader repairs exact retraces in building boundaries and reports remaining face defects in `Status`. |
+| Remote rasters | Little-endian BigTIFF imagery and elevation files can be read in bounded ranges, including tiles above 4 GiB. |
+| GeoTIFF imagery | Moving the study area off the raster clears the mesh, material and image path. |
+
+See the [changelog](../CHANGELOG.md) and [Rhino 8 package checks](../examples/VALIDATION.md#060-beta-package-checks--2027-01-02) for details.
+
 ## Changes in 0.5.0 Beta
 
 **0.5.0 Beta** adds the following options to the existing Grasshopper components.

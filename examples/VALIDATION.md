@@ -4,11 +4,11 @@ This is the maintainer checklist for a release. For ordinary use, start with the
 [visual workflow](../docs/SHOWCASE.md) or [project-data guide](../docs/WORKING_WITH_PROJECT_DATA.md).
 Each result describes what was tested. Automated checks also run on macOS
 and Windows. Unchecked native items remain pending and are not implied by a successful
-console or CI run. The public package is 0.5.0 Beta. Dated OSM entries before
+console or CI run. GitHub offers 0.6.0 Beta. Rhino Package Manager currently offers 0.5.0 Beta. Dated OSM entries before
 2026-12-20 describe the retired Overpass query path; the current source is
 pre-rendered vector tiles (see [OSM context from vector tiles](../docs/technical/OSM_VECTOR_TILES.md)).
 
-## 0.6.0 Beta candidate
+## 0.6.0 Beta package checks — 2027-01-02
 
 Rhino 8.16 on macOS loaded the Yak after a clean install and after an upgrade
 from the published 0.5.0 Yak. The 0.5.0 reference definition opened without

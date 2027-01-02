@@ -8,7 +8,7 @@ RhinoSpatial is organized around one rule:
 
 Every loader consumes the same `Spatial Context`, so maps, vector data, terrain, buildings, rasters, OSM context, and visual reference layers can share one Rhino and Grasshopper study space.
 
-This reference covers **RhinoSpatial 0.5.0 Beta**.
+This reference covers **RhinoSpatial 0.6.0 Beta**.
 
 For everyday source selection and troubleshooting, start with
 [Working with project data](WORKING_WITH_PROJECT_DATA.md). This page keeps the

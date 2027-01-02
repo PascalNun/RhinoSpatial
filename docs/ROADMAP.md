@@ -10,16 +10,15 @@ you can use today, see [Working with project data](WORKING_WITH_PROJECT_DATA.md)
 
 ## Current release
 
-[0.5.0 Beta](https://github.com/PascalNun/RhinoSpatial/releases/tag/v0.5.0)
-is available through Rhino’s Package Manager, Food4Rhino and GitHub. It covers
+[0.6.0 Beta](https://github.com/PascalNun/RhinoSpatial/releases/tag/v0.6.0)
+is available on GitHub. Rhino Package Manager currently offers 0.5.0 Beta. RhinoSpatial covers
 maps, project imagery, terrain, vectors, 3D buildings and OSM in one shared
-`Spatial Context`. The [package checks](../examples/VALIDATION.md#050-beta-package-checks--2026-12-14)
+`Spatial Context`. The [package checks](../examples/VALIDATION.md#060-beta-package-checks--2027-01-02)
 record the macOS installation, upgrade and example results.
 
-The development version on `main` uses [vector tiles for OSM](technical/OSM_VECTOR_TILES.md)
-and can reuse complete road and water surfaces. The [changelog](../CHANGELOG.md)
-distinguishes these changes from the published beta. The priorities below
-describe proposed work and checks for future releases.
+The beta uses [vector tiles for OSM](technical/OSM_VECTOR_TILES.md) and can
+reuse complete road and water surfaces. See the [changelog](../CHANGELOG.md)
+for the full list of changes.
 
 ## First priority — reliable placement and recovery
 
