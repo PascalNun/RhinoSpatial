@@ -1,6 +1,6 @@
 # Food4Rhino listing copy
 
-Listing text for RhinoSpatial 0.5.0 Beta.
+Listing text for RhinoSpatial 0.6.0 Beta.
 
 ## Title
 
@@ -16,11 +16,17 @@ RhinoSpatial brings maps, terrain, buildings and project data into Rhino and Gra
 
 For a first site study, you might start with an aerial photograph and building outlines. Add terrain and 3D buildings to look at the relationship between the street, the site and the surrounding roofs. You can also bring in your own survey or planning data.
 
-### What’s new in 0.5.0 Beta
+### What’s new in 0.6.0 Beta
 
-Connect a supported building service and RhinoSpatial downloads the data for your study area. Complete LoD2 buildings can come in as closed polysurfaces, including buildings with courtyards. Where a part cannot close, the available faces stay together. The Status output helps you find the parts to check.
+OpenStreetMap context now loads from pre-rendered vector tiles instead of Overpass queries. The built-in source needs no API key, tiles are cached on disk, and repeat loads of the same area — or switching categories — need no network at all, so everyday context loads are much faster and a loaded area keeps working offline. One change to note: the `OSM URL` input now takes a tile source (a TileJSON address or a `{z}/{x}/{y}` tile template), not an Overpass endpoint. A definition that still supplies an Overpass address there fails with a clear error naming that source and produces no geometry. To migrate, clear the input to use the built-in source, or enter a tile source for a self-hosted or paid provider. Component names, connections and saved areas are unchanged.
 
-The beta also adds GeoPackage layers, WMTS maps, images with world files and terrain tile feeds. Larger building files load in smaller batches, and you can switch OpenStreetMap categories while reusing recently downloaded data.
+Terrain is more dependable: only the elevation blocks your study area needs are decoded, cached terrain stays separate between open definitions, and a cancelled or superseded solve can no longer publish into a newer one.
+
+LoD2 buildings recover more faces from official tiles — retraced boundary spikes are repaired exactly and any remaining defect is named in `Status` — and an unchanged local CityGML file reuses its previous result, so solving the same tile again takes a fraction of a second instead of rescanning and rebuilding the geometry.
+
+Remote rasters now include little-endian BigTIFF COGs, read with the same bounded byte ranges as classic TIFF, including directories and tiles above 4 GiB. Big-endian BigTIFF is rejected with a named message, and no whole-file download fallback was added.
+
+`Load GeoTIFF` now clears its previous mesh, material and image file when the study area moves off the raster, instead of leaving them next to the new no-overlap status. Cancelled solves keep their previous output as before.
 
 ### Data sources
 
@@ -69,7 +75,7 @@ Rhino Package Manager:
 
 Manual installation package
 
-- `RhinoSpatial-0.5.0.zip`
+- `RhinoSpatial-0.6.0.zip`
 
 ## Repository
 

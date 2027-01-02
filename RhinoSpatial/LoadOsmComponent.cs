@@ -108,9 +108,41 @@ namespace RhinoSpatial
 
         public override bool Read(GH_IO.Serialization.GH_IReader reader)
         {
-            var result = base.Read(reader);
-            NormalizeInputConfiguration();
-            return result;
+            const int legacyInputCount = 7;
+            const int legacyOutputCount = 6;
+            // Grasshopper reads fixed ports by index. Restore the published layout
+            // while reading its archive so existing parameter IDs and wires survive.
+            var legacyLayout = Params.Input.Count == 9 && Params.Output.Count == 8
+                && Enumerable.Range(0, legacyInputCount).All(index => reader.ChunkExists("param_input", index))
+                && Enumerable.Range(0, legacyOutputCount).All(index => reader.ChunkExists("param_output", index))
+                && !reader.ChunkExists("param_input", 7) && !reader.ChunkExists("param_input", 8)
+                && !reader.ChunkExists("param_output", 6) && !reader.ChunkExists("param_output", 7);
+            if (!legacyLayout)
+            {
+                var current = base.Read(reader);
+                NormalizeInputConfiguration();
+                return current;
+            }
+
+            var inputs = Params.Input.Skip(legacyInputCount).ToArray();
+            var outputs = Params.Output.Skip(legacyOutputCount).ToArray();
+            foreach (var input in inputs)
+                Params.UnregisterInputParameter(input, true);
+            foreach (var output in outputs)
+                Params.UnregisterOutputParameter(output, true);
+            try
+            {
+                return base.Read(reader);
+            }
+            finally
+            {
+                foreach (var input in inputs)
+                    Params.RegisterInputParam(input);
+                foreach (var output in outputs)
+                    Params.RegisterOutputParam(output);
+                NormalizeInputConfiguration();
+                Params.OnParametersChanged();
+            }
         }
 
         protected override void RegisterOutputParams(GH_OutputParamManager pManager)

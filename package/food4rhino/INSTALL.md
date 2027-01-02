@@ -1,6 +1,6 @@
 # Install RhinoSpatial
 
-RhinoSpatial 0.5.0 Beta targets Rhino 8 and Grasshopper on macOS and Windows.
+RhinoSpatial 0.6.0 Beta targets Rhino 8 and Grasshopper on macOS and Windows.
 
 ## Package Manager
 

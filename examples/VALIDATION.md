@@ -8,6 +8,25 @@ console or CI run. The public package is 0.5.0 Beta. Dated OSM entries before
 2026-12-20 describe the retired Overpass query path; the current source is
 pre-rendered vector tiles (see [OSM context from vector tiles](../docs/technical/OSM_VECTOR_TILES.md)).
 
+## 0.6.0 Beta candidate
+
+Rhino 8.16 on macOS loaded the Yak after a clean install and after an upgrade
+from the published 0.5.0 Yak. The 0.5.0 reference definition opened without
+archive errors. Load OSM kept its original ports and wires. Connecting the
+new Plan Curves and attribute ports, saving, and reopening preserved all four
+new connections as well.
+
+Load GeoTIFF cleared the mesh, material and image path when the study area
+moved off the raster, then restored them when it returned. Load Terrain
+returned a valid mesh from a local elevation grid. Load OSM returned valid
+building and road geometry from the default tile source on a small study.
+
+The 49.8 MB CityGML tile returned 4,493 valid Breps, including 2,595 solids.
+The first solve took 5.10 s. Two unchanged solves took 0.159 and 0.147 s, with
+identical geometry and branch order. The published 0.5.0 Yak took 4.55 s on
+each repeat. These are local-file solves in Rhino. Native Windows Rhino
+testing remains pending.
+
 ## 0.5.0 Beta package checks — 2026-12-14
 
 Rhino 8.16 on macOS loaded the local Yak package after a clean installation
@@ -621,6 +640,10 @@ workflow across sources; the cases below retain exact inputs for regression work
 - confirm raster placement aligns to the same `Spatial Context`
 - confirm image/material behavior is usable in Rhino / Grasshopper
 - confirm alpha/transparency handling still behaves sensibly
+- after a successful load, move the study area off the raster footprint: confirm the no-overlap `Status` appears and the `Image Mesh`, `Material` and `Image File` outputs are empty, with no stale mesh or material in the outputs or the viewport preview
+- repeat the same no-overlap solve: confirm the outputs stay empty and the status is unchanged
+- move the study area back onto the raster: confirm the image loads again with mesh, material and image file restored
+- cancel a solve mid-load: confirm the component shows `Cancelled` and keeps its previous output, and that solving again retries the read
 
 ## OSM
 

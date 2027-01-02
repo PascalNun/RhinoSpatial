@@ -2,7 +2,7 @@
 
 Bring maps, terrain, imagery, buildings and project vectors into one aligned Rhino site study. Choose an area once with `Spatial Context`, then connect the sources needed for site analysis, context modeling or early-stage design.
 
-This package is **RhinoSpatial 0.5.0 Beta** for Rhino 8 and Grasshopper.
+This package is **RhinoSpatial 0.6.0 Beta** for Rhino 8 and Grasshopper.
 
 ## Install
 

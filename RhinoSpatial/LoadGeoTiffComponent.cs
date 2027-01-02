@@ -300,17 +300,29 @@ namespace RhinoSpatial
             if (result.ImageMesh is not null)
             {
                 dataAccess.SetData(0, imageMesh);
-            }
 
-            var material = GetOrCreateOutputMaterial(result.ImageFilePath);
-            if (result.ImageMesh is not null && material is not null)
-            {
-                dataAccess.SetData(1, material);
-            }
+                var material = GetOrCreateOutputMaterial(result.ImageFilePath);
+                if (material is not null)
+                {
+                    dataAccess.SetData(1, material);
+                }
 
-            if (!string.IsNullOrWhiteSpace(result.ImageFilePath))
+                if (!string.IsNullOrWhiteSpace(result.ImageFilePath))
+                {
+                    dataAccess.SetData(2, result.ImageFilePath);
+                }
+            }
+            else if (result.MessageLevel != GH_RuntimeMessageLevel.Error)
             {
-                dataAccess.SetData(2, result.ImageFilePath);
+                // A completed solve without an image (for example no overlap
+                // with the selected area) must not keep exposing the previous
+                // solve's mesh, material and image file: Grasshopper retains
+                // output data a solve does not set, and the output params also
+                // preview that stale data. Failed and cancelled solves keep
+                // their previous outputs deliberately.
+                Params.Output[0].ClearData();
+                Params.Output[1].ClearData();
+                Params.Output[2].ClearData();
             }
 
             dataAccess.SetData(3, result.Status);
